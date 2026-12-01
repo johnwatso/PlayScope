@@ -117,7 +117,8 @@ jobs:
           docker tag playscope:test playscope:${GITHUB_REF_NAME#v}
           docker save playscope:${GITHUB_REF_NAME#v} | gzip > dist/playscope-docker-linux-amd64.tar.gz
           printf '%s\n' 'ghcr.io/johnwatso/playscope@${{ steps.image.outputs.digest }}' > dist/docker-image.txt
-          cp compose.yaml .env.example dist/
+          cp compose.yaml dist/
+          cp .env.example dist/env.example
       - uses: actions/upload-artifact@v4
         with:
           name: docker
@@ -144,5 +145,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp README.md dist/README.md
-          (cd dist && sha256sum playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml .env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* dist/.env.example --title "PlayScope $GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+          (cd dist && sha256sum playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag

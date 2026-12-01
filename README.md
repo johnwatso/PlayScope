@@ -56,11 +56,13 @@ The data flow is **Windows app → InfluxDB 2.x → PlayScope dashboard**. Docke
 
 ### Option A: Docker Compose
 
-Install Docker with the Compose plugin (or Docker Desktop). Download `compose.yaml` and `.env.example` from the release into an empty folder. Alternatively, clone this repository and run the commands from its root.
+Install Docker with the Compose plugin (or Docker Desktop). Download `compose.yaml` and `env.example` from the release into an empty folder, then create your local configuration:
 
 ```sh
-cp .env.example .env
+cp env.example .env
 ```
+
+If you cloned the repository instead, its template is named `.env.example`; run `cp .env.example .env` from the repository root.
 
 Edit `.env` before starting:
 
