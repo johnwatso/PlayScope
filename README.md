@@ -169,6 +169,24 @@ Use your actual organization and bucket if you changed them. The URL must be the
 
 Change **Tuning profile** in Server settings before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
 
+## Diagnostics and dashboard
+
+The dashboard includes a session chart, mobile match cards, keyboard-accessible sorting, network callouts, and driver/profile comparisons with a selectable baseline. Filter comparisons by region and profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational.
+
+The updated Windows collector records the following at match start on a separate helper process:
+
+- CPU model, core/thread count, usable RAM, Windows build and active power-plan name or identifier.
+- Known tuning/monitoring tools from Windows uninstall registry entries, plus which known tools are running. Detection covers MSI Afterburner, Fan Control, AMD Software, Ryzen Master, Intel XTU, HWiNFO, GPU Tweak, EVGA Precision, RTSS and LibreHardwareMonitor. Portable tools are detected when their known process is running; installation detection is not exhaustive.
+- Available fan RPM readings (up to eight named channels), GPU fan percentage, GPU memory temperature and memory load, alongside existing clocks, voltage, power and temperatures. These require the optional LibreHardwareMonitor library and hardware support.
+
+This is read-only: PlayScope does not change clocks, voltages, fan speeds or curves. Installed tools do not prove that OC/UV is active; label your tuning profile in Server settings. The match details page shows the captured diagnostics and available fan timelines. Older matches show that the diagnostic inventory was not recorded.
+
+CPU/GPU/memory sensors retain the existing two-second polling cadence; motherboard fan hardware is updated every ten seconds. Tool detection runs once per match, not on every sample. USB fan-controller and storage probing stay disabled. `sensor_poll_ms` records elapsed sensor-read time so overhead can be evaluated on the gaming PC; zero performance impact is not guaranteed. The helper runs outside the sampler thread at below-normal priority.
+
+`C:\ProgramData\Hopwatch\diagnostics-latest.json` contains the latest inventory locally. With uploads enabled, the allowlisted diagnostic fields and numeric sensor readings are uploaded with match/per-second telemetry. Full software and process lists, usernames, serial numbers and installation paths are not included. Existing matches are not backfilled. Use a newly built Windows executable to collect these fields; updating the web container alone does not update the PC collector.
+
+For a source installation, build the web image from this repository (`PLAYSCOPE_IMAGE=playscope:local docker compose build web`) and start it with `PLAYSCOPE_IMAGE=playscope:local docker compose up -d --no-deps web`. An existing bind mount over `/app` must be removed when switching to the packaged image so that it cannot hide the image's source files. Keep the existing database volumes and environment configuration.
+
 ## Updates, backups, and troubleshooting
 
 - **Windows update:** exit the tray app, replace `playscope.exe`, then restart it as administrator. Keep optional helper files alongside it. Data and settings remain in `C:\ProgramData\Hopwatch`.

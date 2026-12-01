@@ -133,6 +133,8 @@ def summary(ms: list[dict]) -> dict:
         "cpu_busy_ms": wavg(ms, "pm_cpu_busy_ms_avg"),
         "display_latency_ms": wavg(lat, "pm_display_latency_avg"),
         "click_to_photon_ms": wavg(ms, "pm_click_to_photon_latency_ms_avg"),
+        "display_latency_count": len(lat),
+        "click_to_photon_count": sum(isinstance(m.get("pm_click_to_photon_latency_ms_avg"), (int, float)) for m in ms),
         "cpu_temp_max": max((m["cpu_temp_max"] for m in ms if isinstance(m.get("cpu_temp_max"), (int, float))), default=None),
         "gpu_hotspot_max": max((m["gpu_hotspot_max"] for m in ms if isinstance(m.get("gpu_hotspot_max"), (int, float))), default=None),
         "gpu_power_avg": wavg(ms, "gpu_power_avg"),
@@ -161,9 +163,19 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
         row.update(summary(g))
         row["first"] = min(m["start"] for m in g)
         row["last"] = max(m["start"] for m in g)
-        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low")] for m in g]
+        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"]] for m in g]
         out.append(row)
     return sorted(out, key=lambda r: -r["last"])
+
+
+def comparison_data(ms: list[dict], key: str, params: dict) -> dict:
+    # Keep option lists independent of selected filters so a filter is always reversible.
+    fields = ("region", "profile") if key == "gpu_driver" else ("region", "gpu_driver")
+    options = {field: sorted({str(m.get(field) or "") for m in ms}) for field in fields}
+    selected = {field: params.get(field, [""])[0] for field in fields}
+    filtered = [m for m in ms if all(not v or str(m.get(k) or "") == v for k, v in selected.items())]
+    return {"drivers" if key == "gpu_driver" else "profiles": grouped(filtered, "game", key),
+            "games": sorted({m["game"] for m in ms}), "options": options}
 
 
 def match_detail(mid: int) -> dict | None:
@@ -250,13 +262,13 @@ class Handler(BaseHTTPRequestHandler):
                 d = match_detail(int(u.path.rsplit("/", 1)[1]))
                 self.json(d if d else {"error": "not found"}, 200 if d else 404)
             elif u.path == "/api/games":
-                self.json({"games": grouped(matches(days_param(p)), "game")})
+                self.json({"games": grouped(matches(days_param(p)), "game"), "session_gap_min": SESSION_GAP // 60})
             elif u.path == "/api/drivers":
                 ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json({"drivers": grouped(ms, "game", "gpu_driver"), "games": sorted({m["game"] for m in ms})})
+                self.json(comparison_data(ms, "gpu_driver", p))
             elif u.path == "/api/profiles":
                 ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json({"profiles": grouped(ms, "game", "profile"), "games": sorted({m["game"] for m in ms})})
+                self.json(comparison_data(ms, "profile", p))
             elif u.path == "/api/live":
                 self.json(live())
             elif u.path.startswith("/api/"):

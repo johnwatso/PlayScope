@@ -227,7 +227,8 @@ fn append(name: &str, header: &str, line: &str) {
 const SECONDS_HEADER: &str = "time,server,rx_pps,tx_pps,max_rx_gap_ms,max_tx_gap_ms,fps,max_frametime_ms,\
     cpu_temp,cpu_power,cpu_load,gpu_temp,gpu_hotspot,gpu_power,gpu_clock,gpu_load,gpu_vram_mb,\
     fps_displayed,dropped_frames,gpu_busy_ms,cpu_busy_ms,display_latency_ms,present_mode,\
-    gpu_voltage,gpu_mem_clock,gpu_fan_rpm,cpu_clock,cpu_clock_eff,cpu_vid_max";
+    gpu_voltage,gpu_mem_clock,gpu_fan_rpm,cpu_clock,cpu_clock_eff,cpu_vid_max,\
+    gpu_fan_pct,gpu_memory_temp,ram_load,sensor_poll_ms,fan_1_rpm,fan_2_rpm,fan_3_rpm,fan_4_rpm,fan_5_rpm,fan_6_rpm,fan_7_rpm,fan_8_rpm";
 
 /// The tuning profile from push.ini ("profile=uv-1050mV"), tagged on every match so the UI can compare
 /// stock vs undervolt etc. Read when a match starts. Empty = unlabelled.
@@ -300,6 +301,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or("");
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
+    let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
         .filter_map(|(k, v)| Some((k, v?))).collect();
@@ -314,8 +316,10 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
         ("fps_displayed_avg", fps_shown.map(N)), ("pm_frames", (frames > 0).then_some(I(frames as i64))),
         ("pm_dropped", (frames > 0).then_some(I(dropped as i64))), ("dropped_pct", dropped_pct.map(N)),
         ("end_unix", Some(I(start_unix + m.secs as i64))),
+        ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
     ].into_iter().chain(sensor_avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
+     .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .chain(modes.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .collect::<Vec<_>>(), start_unix));
 }

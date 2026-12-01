@@ -1,3 +1,14 @@
+## Unreleased
+
+- Redesigned dashboard with a desktop sidebar, session chart, responsive match cards and readable metric explanations.
+- Driver/profile baseline selection, region filters and filters for the other tuning dimension; session gaps break game trend lines.
+- Keyboard sorting and match links, latency coverage, network callouts and expandable raw metrics with minimum/maximum labels.
+- Read-only PC diagnostics: known tuning-tool detection, CPU/memory/Windows/power-plan inventory, available fan RPM and GPU fan percentage. Inventory is captured once per match; existing two-second CPU/GPU polling is retained, with motherboard fans polled every ten seconds.
+- Diagnostic metadata and available fan timelines in match details. Sensor-read timing is recorded to evaluate overhead on the PC. New diagnostic fields require an updated Windows collector; historical matches are unchanged.
+- Added dashboard aggregation/helper checks and PowerShell inventory checks to release validation.
+
+## 0.5.1
+
 The first packaged PlayScope release brings the former Hopwatch Windows collector and Gamestats dashboard together under one name.
 
 ### Install
