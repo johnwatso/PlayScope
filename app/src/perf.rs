@@ -1,0 +1,484 @@
+// FPS (PresentMon) and hardware sensors (LibreHardwareMonitor) during a match. Both are optional:
+// each one runs only when its files sit next to playscope.exe:
+//   PresentMon.exe                    -> every PresentMon metric (FPS, lows, CPU/GPU busy, display and input latency,
+//                                        dropped frames, present mode...). Reads Windows' own ETW present events, never
+//                                        touches the game. The raw per-frame CSV is kept in frames\ for recent matches.
+//   lhm\LibreHardwareMonitorLib.dll   -> CPU / GPU temps, power, clocks, load, plus the GPU driver version
+// Pure logic tests run on any OS: rustc --edition 2021 --test src/perf.rs -o /tmp/perf && /tmp/perf
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+const PM_SESSION: &str = "HopwatchFPS";
+const FRAMES_CAP: u64 = 2 << 30; // raw per-frame CSVs kept until frames\ passes 2 GB (oldest go first)
+
+/// Every capture option that works without extra hardware ("all of PresentMon's data").
+const PM_ARGS: &[&str] = &["--output_stdout", "--no_console_stats", "--terminate_on_proc_exit", "--stop_existing_session",
+    "--track_gpu_video", "--track_frame_type", "--track_app_timing", "--track_pc_latency", "--track_hybrid_present",
+    "--write_display_metadata"];
+
+/// PresentMon columns that are ids or timestamps rather than per-frame measurements.
+const PM_SKIP: &[&str] = &["Application", "ProcessID", "SwapChainAddress", "PresentFlags", "CPUStartTime", "CPUStartQPC",
+    "CPUStartQPCTime", "CPUStartDateTime", "CPUStartTimeInMs", "AnimationTime", "VidPnSourceId", "LayerIndex", "PresentId",
+    "TimeInSeconds", "TimeInMs"];
+
+/// Sensor keys, in CSV column order. The PowerShell side maps LibreHardwareMonitor names onto these.
+pub const SENSORS: [&str; 9] =
+    ["cpu_temp", "cpu_power", "cpu_load", "gpu_temp", "gpu_hotspot", "gpu_power", "gpu_clock", "gpu_load", "gpu_vram_mb"];
+/// Added later (for checking undervolts); their CSV columns sit at the end of each row.
+pub const SENSORS_EXTRA: [&str; 6] = ["gpu_voltage", "gpu_mem_clock", "gpu_fan_rpm", "cpu_clock", "cpu_clock_eff", "cpu_vid_max"];
+pub fn all_sensors() -> impl Iterator<Item = &'static str> { SENSORS.iter().chain(SENSORS_EXTRA.iter()).copied() }
+/// Voltages need 3 decimals; everything else 1.
+pub fn fmt_sensor(key: &str, v: Option<f64>) -> String {
+    if key.contains("volt") || key.contains("vid") { v.map(|v| format!("{v:.3}")).unwrap_or_default() } else { fmt1(v) }
+}
+
+// ---------- frame times ----------
+
+/// Frame-time histogram in 0.1 ms bins up to 250 ms, so a long match at 480 fps costs 10 KB, not megabytes.
+pub struct Frames { bins: Vec<u32>, pub n: u64, total_ms: f64 }
+
+impl Frames {
+    pub fn new() -> Self { Frames { bins: vec![0; 2501], n: 0, total_ms: 0.0 } }
+    pub fn add(&mut self, ms: f32) {
+        if !(ms > 0.0) { return }
+        self.bins[((ms * 10.0) as usize).min(2500)] += 1;
+        self.n += 1;
+        self.total_ms += ms as f64;
+    }
+    /// Frames presented / time spent presenting them.
+    pub fn avg_fps(&self) -> Option<f64> { (self.n > 0).then(|| self.n as f64 * 1000.0 / self.total_ms) }
+    /// "1% low" = FPS at the 99th-percentile frame time (pct = 1.0); 0.1% low with pct = 0.1.
+    pub fn low_fps(&self, pct: f64) -> Option<f64> {
+        if self.n == 0 { return None }
+        let want = (self.n as f64 * (1.0 - pct / 100.0)).ceil().max(1.0) as u64;
+        let mut seen = 0u64;
+        for (i, &c) in self.bins.iter().enumerate() {
+            seen += c as u64;
+            if seen >= want { return Some(1000.0 / ((i as f64 + 0.5) / 10.0)) }
+        }
+        None
+    }
+}
+
+/// PresentMon CSV: finds the columns by name, so v1 and v2 output (and new columns) all work.
+pub struct PmCsv { pub names: Vec<String>, swap: usize, ms: usize, shown: Option<usize> }
+
+impl PmCsv {
+    pub fn header(line: &str) -> Option<Self> {
+        let names: Vec<String> = line.trim().split(',').map(|c| c.trim().to_string()).collect();
+        let at = |n: &str| names.iter().position(|c| c.eq_ignore_ascii_case(n));
+        // A frame that never reached the screen has "NA" in its display columns.
+        let shown = at("DisplayedTime").or(at("MsUntilDisplayed")).or(at("DisplayLatency"));
+        Some(PmCsv { swap: at("SwapChainAddress")?, ms: at("MsBetweenPresents")?, shown, names })
+    }
+    /// (swap chain, all fields)
+    pub fn row(&self, line: &str) -> Option<(String, Vec<String>)> {
+        let f: Vec<String> = line.trim().split(',').map(str::to_string).collect();
+        if f.len() < self.names.len().min(self.ms + 1) { return None }
+        Some((f.get(self.swap)?.clone(), f))
+    }
+}
+
+/// "MsGPUBusy" -> "pm_gpu_busy_ms", "PresentMode" -> "pm_present_mode".
+pub fn pm_key(col: &str) -> String {
+    let (base, ms) = match col.strip_prefix("Ms") { Some(r) if r.starts_with(|c: char| c.is_ascii_uppercase()) => (r, true), _ => (col, false) };
+    let c: Vec<char> = base.chars().collect();
+    let mut out = String::from("pm_");
+    for (i, &ch) in c.iter().enumerate() {
+        let prev_lower = i > 0 && (c[i - 1].is_ascii_lowercase() || c[i - 1].is_ascii_digit());
+        let next_lower = c.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+        if ch.is_ascii_uppercase() && i > 0 && (prev_lower || (c[i - 1].is_ascii_uppercase() && next_lower)) { out.push('_') }
+        out.push(ch.to_ascii_lowercase());
+    }
+    if ms { out.push_str("_ms") }
+    out
+}
+
+/// One second of one swap chain, every column summarised.
+#[derive(Default)]
+pub struct PmSecond {
+    pub frame_ms: Vec<f32>,                 // MsBetweenPresents per frame
+    pub num: Vec<(String, f64, f64)>,       // (key, mean, max) for every numeric column
+    pub text: Vec<(String, String)>,        // (key, most common value) for text columns (present mode, runtime...)
+    pub frames: usize,
+    pub dropped: usize,                     // frames that never reached the screen
+}
+
+impl PmSecond {
+    pub fn mean(&self, keys: &[&str]) -> Option<f64> {
+        keys.iter().find_map(|k| self.num.iter().find(|n| n.0 == *k).map(|n| n.1))
+    }
+    pub fn text(&self, key: &str) -> Option<&str> { self.text.iter().find(|t| t.0 == key).map(|t| t.1.as_str()) }
+}
+
+/// The busiest swap chain is the game (overlays and launchers present too); summarise its frames.
+pub fn summarise(csv: &PmCsv, rows: &[(String, Vec<String>)]) -> PmSecond {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for (s, _) in rows { *count.entry(s).or_default() += 1 }
+    let Some(top) = count.into_iter().max_by_key(|c| c.1).map(|c| c.0.to_string()) else { return PmSecond::default() };
+    let rows: Vec<&Vec<String>> = rows.iter().filter(|r| r.0 == top).map(|r| &r.1).collect();
+    let mut out = PmSecond { frames: rows.len(), ..Default::default() };
+    for r in &rows {
+        if let Some(ms) = r.get(csv.ms).and_then(|v| v.parse().ok()) { out.frame_ms.push(ms) }
+        if csv.shown.is_some_and(|i| r.get(i).is_some_and(|v| v == "NA")) { out.dropped += 1 }
+    }
+    for (i, name) in csv.names.iter().enumerate() {
+        if PM_SKIP.iter().any(|s| s.eq_ignore_ascii_case(name)) { continue }
+        let vals: Vec<&str> = rows.iter().filter_map(|r| r.get(i).map(|v| v.as_str())).filter(|v| !v.is_empty() && *v != "NA").collect();
+        if vals.is_empty() { continue }
+        let nums: Vec<f64> = vals.iter().filter_map(|v| v.parse().ok()).collect();
+        if nums.len() == vals.len() {
+            let mean = nums.iter().sum::<f64>() / nums.len() as f64;
+            out.num.push((pm_key(name), mean, nums.iter().cloned().fold(f64::MIN, f64::max)));
+        } else {
+            let mut c: HashMap<&str, usize> = HashMap::new();
+            for v in &vals { *c.entry(v).or_default() += 1 }
+            let mode = c.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).unwrap().0;
+            out.text.push((pm_key(name), mode.to_string()));
+        }
+    }
+    out
+}
+
+/// "k=v\tk=v" -> map (the sensor helper's output format).
+pub fn kv(line: &str) -> HashMap<String, String> {
+    line.split('\t').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect()
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { s.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }) }
+    }
+    s
+}
+
+// ---------- child processes ----------
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    cmd
+}
+
+pub fn stop_pm_session() {
+    let _ = hidden(Command::new("logman").args(["stop", PM_SESSION, "-ets"])).output();
+}
+
+/// Runs a child and feeds each stdout line to `f` on its own thread.
+fn spawn_lines(cmd: &mut Command, mut f: impl FnMut(&str) + Send + 'static) -> Option<Child> {
+    let mut child = hidden(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
+    let out = child.stdout.take()?;
+    std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { f(&line) });
+    Some(child)
+}
+
+// LibreHardwareMonitor via Windows PowerShell 5.1 (.NET Framework, so the net472 build of the library).
+// Prints "info\t..." once, then "s\tkey=value..." every 2 s. Exits by itself if PlayScope goes away.
+const SENSOR_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$inv = [Globalization.CultureInfo]::InvariantCulture
+function Say($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
+# Prefer the graphics card over the CPU's built-in graphics ("AMD Radeon(TM) Graphics").
+$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'Radeon|GeForce|Arc' })
+$gpu = @($gpus | Where-Object { $_.Name -match 'RX |GeForce|Arc' }) + $gpus | Select-Object -First 1
+$adr = ''
+try {
+  $adr = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+    Where-Object { $_.DriverDesc -eq $gpu.Name } | Select-Object -First 1).RadeonSoftwareVersion
+} catch {}
+Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr)
+# PowerShell only looks for dependencies in its own folder, so load every DLL in lhm\ up front and answer
+# lookups (including other versions of the same library) from those.
+$loaded = @{}
+foreach ($f in Get-ChildItem '__DIR__' -Filter *.dll) {
+  try { $a = [Reflection.Assembly]::LoadFrom($f.FullName); $loaded[$a.GetName().Name] = $a } catch {}
+}
+[AppDomain]::CurrentDomain.add_AssemblyResolve({ param($s, $e) $loaded[(New-Object Reflection.AssemblyName $e.Name).Name] })
+$c = New-Object LibreHardwareMonitor.Hardware.Computer
+$c.IsCpuEnabled = $true; $c.IsGpuEnabled = $true
+$c.Open()
+foreach ($h in $c.Hardware) { $h.Update() }
+# Every sensor name, so the mapping below can be checked against this PC.
+$c.Hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name } } |
+  Set-Content -Path '__DATA__\sensors-found.txt' -ErrorAction SilentlyContinue
+$map = @(
+  @('cpu_temp',    'Cpu',  'Temperature', @('Core (Tctl/Tdie)', 'Core (Tctl)', 'CPU Package', 'Package')),
+  @('cpu_power',   'Cpu',  'Power',       @('Package', 'CPU Package')),
+  @('cpu_load',    'Cpu',  'Load',        @('CPU Total')),
+  @('gpu_temp',    'Gpu*', 'Temperature', @('GPU Core')),
+  @('gpu_hotspot', 'Gpu*', 'Temperature', @('GPU Hot Spot')),
+  @('gpu_power',   'Gpu*', 'Power',       @('GPU Package', 'GPU Power')),
+  @('gpu_clock',   'Gpu*', 'Clock',       @('GPU Core')),
+  @('gpu_load',    'Gpu*', 'Load',        @('GPU Core')),
+  @('gpu_vram_mb', 'Gpu*', 'SmallData',   @('GPU Memory Used', 'D3D Dedicated Memory Used')),
+  @('gpu_voltage', 'Gpu*', 'Voltage',     @('GPU Core')),
+  @('gpu_mem_clock', 'Gpu*', 'Clock',     @('GPU Memory')),
+  @('gpu_fan_rpm', 'Gpu*', 'Fan',         @('GPU Fan')),
+  @('cpu_clock',   'Cpu',  'Clock',       @('Cores (Average)')),
+  @('cpu_clock_eff', 'Cpu', 'Clock',      @('Cores (Average Effective)'))
+)
+# Highest requested core voltage (VID) across the CPU's cores.
+$vids = @($c.Hardware | Where-Object { "$($_.HardwareType)" -eq 'Cpu' } | ForEach-Object { $_.Sensors } |
+  Where-Object { "$($_.SensorType)" -eq 'Voltage' -and $_.Name -like 'Core #* VID' })
+$dgpu = @($c.Hardware | Where-Object { "$($_.HardwareType)" -like 'Gpu*' -and $_.Name -eq $gpu.Name })
+$pick = @{}
+foreach ($m in $map) {
+  foreach ($n in $m[3]) {
+    $hw = if ($m[1] -eq 'Gpu*' -and $dgpu.Count) { $dgpu } else { $c.Hardware | Where-Object { "$($_.HardwareType)" -like $m[1] } }
+    $s = $hw | ForEach-Object { $_.Sensors } |
+      Where-Object { "$($_.SensorType)" -eq $m[2] -and $_.Name -eq $n } | Select-Object -First 1
+    if ($s) { $pick[$m[0]] = $s; break }
+  }
+}
+while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) {
+  foreach ($h in $c.Hardware) { $h.Update() }
+  $parts = @(foreach ($k in $pick.Keys) { $v = $pick[$k].Value; if ($v -ne $null) { $k + '=' + ([double]$v).ToString('0.000', $inv) } })
+  $vmax = ($vids | ForEach-Object { $_.Value } | Where-Object { $_ -ne $null } | Measure-Object -Maximum).Maximum
+  if ($vmax -ne $null) { $parts += 'cpu_vid_max=' + ([double]$vmax).ToString('0.000', $inv) }
+  Say ("s`t" + ($parts -join "`t"))
+  Start-Sleep -Seconds 2
+}
+$c.Close()
+"#;
+
+#[derive(Default)]
+struct Shared {
+    csv: Option<Arc<PmCsv>>,
+    frames: Vec<(String, Vec<String>)>,
+    sensors: HashMap<String, f64>,
+    info: HashMap<String, String>,
+}
+
+/// FPS + sensors for one match. Dropping it stops both helpers.
+pub struct Session {
+    pm: Option<Child>,
+    lhm: Option<Child>,
+    shared: Arc<Mutex<Shared>>,
+    pub frames: Frames,
+    peak: HashMap<String, f64>,
+    sum: HashMap<String, (f64, u32)>,
+    pm_text: HashMap<String, HashMap<String, u32>>,
+    pub pm_frames: u64,
+    pub pm_dropped: u64,
+}
+
+pub struct Second { pub fps: Option<f64>, pub max_ms: Option<f32>, pub sensors: HashMap<String, f64>, pub pm: PmSecond }
+
+impl Second {
+    pub fn empty() -> Self { Second { fps: None, max_ms: None, sensors: HashMap::new(), pm: PmSecond::default() } }
+}
+
+/// Keeps frames\ under FRAMES_CAP by deleting the oldest files (names start with the match time).
+fn prune_frames(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(String, std::path::PathBuf, u64)> = rd.filter_map(|e| e.ok())
+        .filter_map(|e| Some((e.file_name().to_string_lossy().to_string(), e.path(), e.metadata().ok()?.len()))).collect();
+    files.sort();
+    let mut total: u64 = files.iter().map(|f| f.2).sum();
+    for (_, p, len) in files {
+        if total <= FRAMES_CAP { break }
+        let _ = std::fs::remove_file(p);
+        total -= len;
+    }
+}
+
+impl Session {
+    /// `dir` = folder of playscope.exe, `data` = C:\ProgramData\Hopwatch, `pid` = the game,
+    /// `label` = file name for this match's raw frames, e.g. "2026-11-28 153231 Modern Warfare 4".
+    pub fn start(dir: &Path, data: &Path, pid: u32, label: &str) -> Session {
+        let shared: Arc<Mutex<Shared>> = Default::default();
+        let pm_exe = dir.join("PresentMon.exe");
+        let pm = pm_exe.exists().then(|| {
+            stop_pm_session(); // leftover from a crash
+            let frames_dir = data.join("frames");
+            let _ = std::fs::create_dir_all(&frames_dir);
+            prune_frames(&frames_dir);
+            let raw_path = frames_dir.join(format!("{label}.csv"));
+            let mut raw: Option<std::io::BufWriter<std::fs::File>> = None; // created on the first frame, so no empty files
+            let sh = shared.clone();
+            let mut csv: Option<Arc<PmCsv>> = None;
+            let mut raw_header: Option<String> = None;
+            spawn_lines(Command::new(&pm_exe).args(["--process_id", &pid.to_string(), "--session_name", PM_SESSION]).args(PM_ARGS), move |line| {
+                match &csv {
+                    None => if let Some(c) = PmCsv::header(line) {
+                        raw_header = Some(line.to_string());
+                        let c = Arc::new(c);
+                        sh.lock().unwrap().csv = Some(c.clone());
+                        csv = Some(c);
+                    },
+                    Some(c) => if let Some(r) = c.row(line) {
+                        if raw.is_none() {
+                            raw = std::fs::File::create(&raw_path).ok().map(std::io::BufWriter::new);
+                            if let (Some(w), Some(h)) = (raw.as_mut(), raw_header.take()) { let _ = writeln!(w, "{h}"); }
+                        }
+                        if let Some(w) = raw.as_mut() { let _ = writeln!(w, "{line}"); }
+                        sh.lock().unwrap().frames.push(r)
+                    },
+                }
+            })
+        }).flatten();
+        let lhm_dir = dir.join("lhm");
+        let lhm = lhm_dir.join("LibreHardwareMonitorLib.dll").exists().then(|| {
+            let script = SENSOR_SCRIPT.replace("__DIR__", &lhm_dir.to_string_lossy())
+                .replace("__DATA__", &data.to_string_lossy()).replace("__PARENT__", &std::process::id().to_string());
+            let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let sh = shared.clone();
+            spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-EncodedCommand", &b64(&utf16)]), move |line| {
+                let mut s = sh.lock().unwrap();
+                if let Some(rest) = line.strip_prefix("info\t") { s.info = kv(rest) }
+                else if let Some(rest) = line.strip_prefix("s\t") {
+                    s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
+                }
+            })
+        }).flatten();
+        Session { pm, lhm, shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
+            pm_frames: 0, pm_dropped: 0 }
+    }
+
+    pub fn active(&self) -> bool { self.pm.is_some() || self.lhm.is_some() }
+
+    /// Call once a second: this second's FPS plus the latest sensor readings.
+    pub fn second(&mut self) -> Second {
+        let (raw, sensors, csv) = {
+            let mut s = self.shared.lock().unwrap();
+            (std::mem::take(&mut s.frames), s.sensors.clone(), s.csv.clone())
+        };
+        let pm = csv.map(|c| summarise(&c, &raw)).unwrap_or_default();
+        let ft = &pm.frame_ms;
+        for &ms in ft { self.frames.add(ms) }
+        let total: f32 = ft.iter().sum();
+        self.pm_frames += pm.frames as u64;
+        self.pm_dropped += pm.dropped as u64;
+        // Per-match averages of every PresentMon column (each second counts once).
+        let means: Vec<(String, f64)> = pm.num.iter().map(|n| (n.0.clone(), n.1)).collect();
+        for (k, v) in &means {
+            let a = self.sum.entry(k.clone()).or_default();
+            a.0 += v;
+            a.1 += 1;
+        }
+        for (k, v) in &pm.text { *self.pm_text.entry(k.clone()).or_default().entry(v.clone()).or_default() += 1 }
+        for (k, &v) in &sensors {
+            let p = self.peak.entry(k.clone()).or_insert(v);
+            *p = p.max(v);
+            let a = self.sum.entry(k.clone()).or_default();
+            a.0 += v;
+            a.1 += 1;
+        }
+        Second {
+            fps: (total > 0.0).then(|| ft.len() as f64 * 1000.0 / total as f64),
+            max_ms: ft.iter().cloned().reduce(f32::max),
+            sensors,
+            pm,
+        }
+    }
+
+    /// Every PresentMon column's match average, as (key + "_avg", value).
+    pub fn pm_avgs(&self) -> Vec<(String, f64)> {
+        let mut v: Vec<(String, f64)> = self.sum.iter().filter(|(k, _)| k.starts_with("pm_"))
+            .map(|(k, (s, n))| (format!("{k}_avg"), s / *n as f64)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+    /// Most common value of a PresentMon text column over the match (e.g. present mode).
+    pub fn pm_mode(&self, key: &str) -> Option<String> {
+        self.pm_text.get(key)?.iter().max_by_key(|e| e.1).map(|e| e.0.clone())
+    }
+    pub fn pm_text_keys(&self) -> Vec<String> { let mut k: Vec<String> = self.pm_text.keys().cloned().collect(); k.sort(); k }
+
+    pub fn info(&self) -> HashMap<String, String> { self.shared.lock().unwrap().info.clone() }
+    pub fn peak(&self, k: &str) -> Option<f64> { self.peak.get(k).copied() }
+    pub fn avg(&self, k: &str) -> Option<f64> { self.sum.get(k).map(|(s, n)| s / *n as f64) }
+    /// Adrenalin version if it's an AMD card, else the Windows driver version.
+    pub fn driver(&self) -> String {
+        let i = self.info();
+        i.get("adrenalin").filter(|s| !s.is_empty()).or(i.get("driver")).cloned().unwrap_or_default()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.pm.take() { let _ = c.kill(); let _ = c.wait(); stop_pm_session(); }
+        if let Some(mut c) = self.lhm.take() { let _ = c.kill(); let _ = c.wait(); }
+    }
+}
+
+pub fn fmt1(v: Option<f64>) -> String { v.map(|v| format!("{v:.1}")).unwrap_or_default() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lows_from_histogram() {
+        let mut f = Frames::new();
+        for _ in 0..990 { f.add(4.0) } // 250 fps
+        for _ in 0..10 { f.add(20.0) } // 1% of frames at 50 fps
+        assert!((f.avg_fps().unwrap() - 1000.0 * 1000.0 / (990.0 * 4.0 + 200.0)).abs() < 0.01);
+        assert!((f.low_fps(1.0).unwrap() - 1000.0 / 4.05).abs() < 0.5); // 99th pct is still a 4 ms frame
+        assert!((f.low_fps(0.1).unwrap() - 1000.0 / 20.05).abs() < 0.5);
+        assert_eq!(Frames::new().avg_fps(), None);
+    }
+
+    #[test]
+    fn presentmon_columns() {
+        let h = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,CPUStartTime,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange";
+        let c = PmCsv::header(h).unwrap();
+        let row = |l: &str| c.row(l).unwrap();
+        let rows = vec![
+            row("cod.exe,1234,0xA,DXGI,0,512,1,Hardware: Independent Flip,12.5,2.1,2.0,2.10"),
+            row("cod.exe,1234,0xA,DXGI,0,512,1,Hardware: Independent Flip,14.5,2.1,4.0,NA"),
+            row("overlay.exe,99,0xB,DXGI,1,0,0,Composed: Flip,13.0,16,16.6,16.6"),
+        ];
+        let s = summarise(&c, &rows);
+        assert_eq!((s.frames, s.frame_ms.clone()), (2, vec![2.0, 4.0]));
+        assert_eq!(s.mean(&["pm_between_presents_ms"]), Some(3.0));
+        assert_eq!(s.mean(&["pm_between_display_change_ms"]), Some(2.1)); // NA skipped
+        assert_eq!(s.text("pm_present_mode"), Some("Hardware: Independent Flip"));
+        assert!(s.mean(&["pm_cpu_start_time"]).is_none()); // timestamps skipped
+        assert!(PmCsv::header("Application,ProcessID").is_none());
+        let d = PmCsv::header("SwapChainAddress,MsBetweenPresents,DisplayedTime").unwrap();
+        assert_eq!(summarise(&d, &[d.row("0xA,2.0,NA").unwrap(), d.row("0xA,2.0,1.9").unwrap()]).dropped, 1);
+    }
+
+    #[test]
+    fn real_presentmon_2_6_row() {
+        // Captured on Lumi (dwm.exe) with every tracking option on.
+        let h = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,VidPnSourceId,LayerIndex,AllowsTearing,PresentMode,FrameType,HybridPresent,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,MsPCLatency,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,MsVideoBusy,MsAnimationError,AnimationTime,MsFlipDelay,MsAllInputToPhotonLatency,MsClickToPhotonLatency,MsInstrumentedLatency,PresentId";
+        let r = "dwm.exe,1916,0x0,Other,-1,0,0,0,0,Hardware: Legacy Flip,Application,0,13.4298,NA,4.43960000000000,4.04760000000000,0.00000000000000,0.43520000000000,3.1275,NA,8.9902,4.4396,4.4396,0.0000,0.2904,4.5844,0.5317,4.0527,0.0000,-0.0889,8.9902,NA,NA,NA,NA,1167";
+        let c = PmCsv::header(h).unwrap();
+        let s = summarise(&c, &[c.row(r).unwrap()]);
+        assert_eq!(s.frame_ms, vec![4.4396]);
+        assert_eq!(s.mean(&["pm_until_displayed_ms"]), Some(3.1275));
+        assert_eq!(s.mean(&["pm_gpu_busy_ms"]), Some(0.5317));
+        assert_eq!(s.text("pm_present_mode"), Some("Hardware: Legacy Flip"));
+        assert_eq!(s.text("pm_frame_type"), Some("Application"));
+        assert!(s.mean(&["pm_time_in_ms"]).is_none() && s.mean(&["pm_cpu_start_time_in_ms"]).is_none() && s.mean(&["pm_present_id"]).is_none());
+        assert_eq!(s.dropped, 0);
+    }
+
+    #[test]
+    fn column_keys() {
+        assert_eq!(pm_key("MsGPUBusy"), "pm_gpu_busy_ms");
+        assert_eq!(pm_key("MsClickToPhotonLatency"), "pm_click_to_photon_latency_ms");
+        assert_eq!(pm_key("PresentMode"), "pm_present_mode");
+        assert_eq!(pm_key("DisplayLatency"), "pm_display_latency");
+        assert_eq!(pm_key("MsPCLatency"), "pm_pc_latency_ms");
+        assert_eq!(pm_key("Msx"), "pm_msx");
+    }
+
+    #[test]
+    fn helper_output() {
+        let m = kv("gpu=AMD Radeon RX 9070 XT\tdriver=32.0.21030.2001\tadrenalin=25.11.1");
+        assert_eq!(m["gpu"], "AMD Radeon RX 9070 XT");
+        assert_eq!(m["adrenalin"], "25.11.1");
+        assert_eq!(b64(b"hi!"), "aGkh");
+        assert_eq!(b64(b"hi"), "aGk=");
+    }
+}

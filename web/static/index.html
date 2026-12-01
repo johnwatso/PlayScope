@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PlayScope · Lumi</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="/app.css?v=6">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/"><img src="/icon.svg" alt=""><span>PlayScope</span><small>Lumi</small></a>
+    <nav id="nav">
+      <a href="#/" data-r="overview">Overview</a>
+      <a href="#/matches" data-r="matches">Matches</a>
+      <a href="#/games" data-r="games">Games</a>
+      <a href="#/drivers" data-r="drivers">Drivers</a>
+      <a href="#/profiles" data-r="profiles">Profiles</a>
+    </nav>
+    <div id="livepill" class="livepill" hidden><span class="dot"></span><span id="livetext">Live</span></div>
+  </header>
+  <main id="app"><div class="loading">Loading…</div></main>
+  <script src="/echarts.min.js"></script>
+  <script src="/app.js?v=7"></script>
+</body>
+</html>

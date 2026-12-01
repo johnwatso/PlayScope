@@ -1,0 +1,6 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[env]
+RAVEN_LIB_DIR = { value = "../raven-src/build-win", relative = true }
+RAVEN_STATIC = "1"

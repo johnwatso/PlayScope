@@ -1,0 +1,280 @@
+"""PlayScope web: a small read-only API over InfluxDB plus the static UI. Python stdlib only.
+
+Data comes from PlayScope (formerly Hopwatch) on Lumi (hopwatch_match = one row per match, hopwatch_second = one row per second).
+Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN.
+Run locally: INFLUX_URL=http://192.168.1.10:8086 INFLUX_TOKEN=... python3 server.py
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import statistics
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/")
+ORG = os.environ.get("INFLUX_ORG", "home")
+BUCKET = os.environ.get("INFLUX_BUCKET", "hopwatch")
+TOKEN = os.environ.get("INFLUX_TOKEN", "")
+PORT = int(os.environ.get("PORT", "8080"))
+SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
+LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
+STATIC = Path(__file__).parent / "static"
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+
+
+# ---------- InfluxDB ----------
+
+def flux(query: str) -> list[dict]:
+    """Runs a Flux query, returns rows as dicts with numbers converted."""
+    body = json.dumps({"query": query, "type": "flux",
+                       "dialect": {"header": True, "annotations": [], "delimiter": ","}}).encode()
+    req = urllib.request.Request(f"{INFLUX}/api/v2/query?org={ORG}", body, {
+        "Authorization": f"Token {TOKEN}", "Content-Type": "application/json", "Accept": "application/csv"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        text = r.read().decode()
+    rows = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):  # each table has its own header
+        if not block.strip():
+            continue
+        for row in csv.DictReader(io.StringIO(block)):
+            out = {}
+            for k, v in row.items():
+                if k in ("", "result", "table", "_start", "_stop", "_measurement") or v == "" or k is None:
+                    continue
+                out[k] = num(v)
+            rows.append(out)
+    return rows
+
+
+def num(v: str):
+    try:
+        f = float(v)
+        return int(f) if f.is_integer() and "." not in v and "e" not in v.lower() else f
+    except ValueError:
+        return v
+
+
+def q(s: str) -> str:
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def to_unix(t) -> int:
+    # Influx RFC3339 -> unix seconds
+    from datetime import datetime
+    return int(datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp())
+
+
+# ---------- matches, sessions, groups ----------
+
+def matches(days: float | None = None, game: str | None = None) -> list[dict]:
+    rng = f"-{int(days * 86400)}s" if days else "0"
+    filt = f' and r.game == {q(game)}' if game else ""
+    rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
+      |> filter(fn: (r) => r._measurement == "hopwatch_match"{filt})
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+      |> group() |> sort(columns: ["_time"])''')
+    for m in rows:
+        m["start"] = to_unix(m.pop("_time"))
+        m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
+        m["id"] = m["start"]
+        m.setdefault("region", "")
+        m.setdefault("gpu_driver", "unknown")
+        m["profile"] = m.get("profile") or "unlabelled"
+    return rows
+
+
+def sessions_of(ms: list[dict]) -> list[dict]:
+    out, cur = [], None
+    for m in sorted(ms, key=lambda m: m["start"]):
+        if cur is None or m["start"] - cur["end"] > SESSION_GAP:
+            cur = {"id": m["start"], "start": m["start"], "end": m["end"], "matches": []}
+            out.append(cur)
+        cur["matches"].append(m)
+        cur["end"] = max(cur["end"], m["end"])
+    for s in out:
+        s.update(summary(s["matches"]))
+        s["games"] = sorted({m["game"] for m in s["matches"]})
+        s["drivers"] = sorted({str(m["gpu_driver"]) for m in s["matches"]})
+        s["profiles"] = sorted({str(m["profile"]) for m in s["matches"]})
+    return sorted(out, key=lambda s: -s["start"])
+
+
+def wavg(ms, key):
+    """Average of a per-match value, weighted by match length."""
+    pts = [(float(m[key]), float(m.get("minutes") or 0)) for m in ms if isinstance(m.get(key), (int, float))]
+    w = sum(p[1] for p in pts)
+    if not pts:
+        return None
+    return sum(v * mw for v, mw in pts) / w if w > 0 else statistics.fmean(p[0] for p in pts)
+
+
+def summary(ms: list[dict]) -> dict:
+    minutes = sum(float(m.get("minutes") or 0) for m in ms)
+    lat = [m for m in ms if m.get("pm_display_latency_avg") is not None or m.get("pm_until_displayed_ms_avg") is not None]
+    for m in lat:
+        m.setdefault("pm_display_latency_avg", m.get("pm_until_displayed_ms_avg"))
+    return {
+        "count": len(ms),
+        "minutes": round(minutes, 1),
+        "fps_avg": wavg(ms, "fps_avg"),
+        "fps_1pct_low": wavg(ms, "fps_1pct_low"),
+        "fps_01pct_low": wavg(ms, "fps_01pct_low"),
+        "fps_displayed_avg": wavg(ms, "fps_displayed_avg"),
+        "dropped_pct": wavg(ms, "dropped_pct"),
+        "gpu_busy_ms": wavg(ms, "pm_gpu_busy_ms_avg"),
+        "cpu_busy_ms": wavg(ms, "pm_cpu_busy_ms_avg"),
+        "display_latency_ms": wavg(lat, "pm_display_latency_avg"),
+        "click_to_photon_ms": wavg(ms, "pm_click_to_photon_latency_ms_avg"),
+        "cpu_temp_max": max((m["cpu_temp_max"] for m in ms if isinstance(m.get("cpu_temp_max"), (int, float))), default=None),
+        "gpu_hotspot_max": max((m["gpu_hotspot_max"] for m in ms if isinstance(m.get("gpu_hotspot_max"), (int, float))), default=None),
+        "gpu_power_avg": wavg(ms, "gpu_power_avg"),
+        "gpu_hotspot_avg": wavg(ms, "gpu_hotspot_avg"),
+        "gpu_temp_max": max((m["gpu_temp_max"] for m in ms if isinstance(m.get("gpu_temp_max"), (int, float))), default=None),
+        "gpu_clock_avg": wavg(ms, "gpu_clock_avg"),
+        "gpu_voltage_avg": wavg(ms, "gpu_voltage_avg"),
+        "gpu_mem_clock_avg": wavg(ms, "gpu_mem_clock_avg"),
+        "gpu_fan_rpm_avg": wavg(ms, "gpu_fan_rpm_avg"),
+        "cpu_power_avg": wavg(ms, "cpu_power_avg"),
+        "cpu_temp_avg": wavg(ms, "cpu_temp_avg"),
+        "cpu_clock_eff_avg": wavg(ms, "cpu_clock_eff_avg"),
+        "cpu_vid_max_avg": wavg(ms, "cpu_vid_max_avg"),
+        "stalls_per_hour": (sum(m.get("stalls", 0) for m in ms) * 60 / minutes) if minutes else None,
+        "lost_per_hour": (sum(m.get("lost_packets", 0) for m in ms) * 60 / minutes) if minutes else None,
+    }
+
+
+def grouped(ms: list[dict], *keys: str) -> list[dict]:
+    groups: dict[tuple, list] = {}
+    for m in ms:
+        groups.setdefault(tuple(str(m.get(k, "")) for k in keys), []).append(m)
+    out = []
+    for k, g in groups.items():
+        row = dict(zip(keys, k))
+        row.update(summary(g))
+        row["first"] = min(m["start"] for m in g)
+        row["last"] = max(m["start"] for m in g)
+        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low")] for m in g]
+        out.append(row)
+    return sorted(out, key=lambda r: -r["last"])
+
+
+def match_detail(mid: int) -> dict | None:
+    ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {mid}, stop: {mid + 1})
+      |> filter(fn: (r) => r._measurement == "hopwatch_match")
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
+    if not ms:
+        return None
+    m = ms[0]
+    m["start"] = to_unix(m.pop("_time"))
+    m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
+    m["id"] = m["start"]
+    secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))})
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+      |> group() |> sort(columns: ["_time"])''')
+    cols: list[str] = []
+    for s in secs:
+        s["t"] = to_unix(s.pop("_time"))
+        for k in s:
+            if k not in cols:
+                cols.append(k)
+    # Column-oriented: smaller and what the charts want.
+    series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile")}
+    return {"match": m, "series": series}
+
+
+def live() -> dict:
+    # Lumi's clock can drift from the server's, so "live" allows a generous window.
+    rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -{LIVE_WINDOW + 30}s)
+      |> filter(fn: (r) => r._measurement == "hopwatch_second")
+      |> last() |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()
+      |> sort(columns: ["_time"], desc: true) |> limit(n: 1)''')
+    if not rows:
+        return {"live": False}
+    r = rows[0]
+    r["t"] = to_unix(r.pop("_time"))
+    hist = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -3m)
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "fps" or r._field == "gpu_hotspot" or r._field == "rx_pps"))
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group() |> sort(columns: ["_time"])''')
+    return {"live": time.time() - r["t"] < LIVE_WINDOW, "now": r, "lag_s": round(time.time() - r["t"]),
+            "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
+
+
+# ---------- HTTP ----------
+
+def days_param(p) -> float | None:
+    d = p.get("days", ["30"])[0]
+    return None if d in ("all", "0") else float(d)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # quiet; errors are printed below
+        pass
+
+    def send(self, code, body: bytes, ctype: str, cache: str = "no-store"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, obj, code=200):
+        self.send(code, json.dumps(obj, default=str).encode(), "application/json")
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        p = parse_qs(u.query)
+        try:
+            if u.path == "/api/overview":
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"summary": summary(ms), "sessions": sessions_of(ms)[:30],
+                           "games": sorted({m["game"] for m in ms}), "session_gap_min": SESSION_GAP // 60})
+            elif u.path == "/api/matches":
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"matches": sorted(ms, key=lambda m: -m["start"])})
+            elif u.path.startswith("/api/session/"):
+                sid = int(u.path.rsplit("/", 1)[1])
+                ms = matches(None)
+                s = next((s for s in sessions_of(ms) if s["id"] == sid), None)
+                self.json(s if s else {"error": "not found"}, 200 if s else 404)
+            elif u.path.startswith("/api/match/"):
+                d = match_detail(int(u.path.rsplit("/", 1)[1]))
+                self.json(d if d else {"error": "not found"}, 200 if d else 404)
+            elif u.path == "/api/games":
+                self.json({"games": grouped(matches(days_param(p)), "game")})
+            elif u.path == "/api/drivers":
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"drivers": grouped(ms, "game", "gpu_driver"), "games": sorted({m["game"] for m in ms})})
+            elif u.path == "/api/profiles":
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"profiles": grouped(ms, "game", "profile"), "games": sorted({m["game"] for m in ms})})
+            elif u.path == "/api/live":
+                self.json(live())
+            elif u.path.startswith("/api/"):
+                self.json({"error": "unknown endpoint"}, 404)
+            else:
+                f = (STATIC / u.path.lstrip("/")).resolve() if u.path != "/" else STATIC / "index.html"
+                if not str(f).startswith(str(STATIC.resolve())) or not f.is_file():
+                    f = STATIC / "index.html"  # client-side routes
+                cache = "public, max-age=86400" if f.name == "echarts.min.js" else "no-cache"
+                self.send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), cache)
+        except urllib.error.URLError as e:
+            print("influx error:", e, flush=True)
+            self.json({"error": f"InfluxDB: {e}"}, 502)
+        except Exception as e:  # keep serving; show the cause in the UI
+            print("error:", repr(e), flush=True)
+            self.json({"error": repr(e)}, 500)
+
+
+if __name__ == "__main__":
+    print(f"PlayScope web on :{PORT} -> {INFLUX} ({ORG}/{BUCKET})", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

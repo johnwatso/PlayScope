@@ -1,0 +1,26 @@
+# Build outputs and local caches
+**/target/
+**/build-win/
+**/build/
+**/build-*/
+**/__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+.DS_Store
+
+# Local configuration, data, and backups
+.env
+.env.*
+!.env.example
+push.ini
+*.bak*
+*.log
+*.csv
+*.lp
+/route-report-*.txt
