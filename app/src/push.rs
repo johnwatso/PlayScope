@@ -76,6 +76,20 @@ fn post(c: &Config, body: &str) -> Result<(), (bool, String)> { // Err((retry la
     }
 }
 
+/// Tests the same write endpoint used for uploads with a separate diagnostic point.
+pub fn test_connection(config: &Config) -> Result<(), String> {
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    post(config, &format!("playscope_connection_check value=1i {ts}")).map_err(|(_, error)| {
+        if error.starts_with("HTTP 401") || error.starts_with("HTTP 403") {
+            "Authorization failed. Check your write-only token and bucket permissions.".into()
+        } else if error.starts_with("HTTP 404") {
+            "Server or bucket not found. Check the InfluxDB URL, organization, and bucket.".into()
+        } else {
+            format!("Connection failed: {error}")
+        }
+    })
+}
+
 /// What the window shows, e.g. "Live push: on" / "Live push: 1,234 rows queued (server unreachable)".
 #[derive(Clone, Default, PartialEq)]
 pub struct State { pub enabled: bool, pub queued: u64, pub error: String }

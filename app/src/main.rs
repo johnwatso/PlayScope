@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 mod perf;
 mod push;
 mod week;
+mod settings;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -456,7 +457,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
 // ---------- window + tray (Raven) ----------
 
 const WINDOW_XML: &str = r##"
-<Window Title="PlayScope" Width="420" Height="490" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope" Width="420" Height="540" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="18">
     <HBox Spacing="8">
       <Border Name="dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
@@ -499,8 +500,132 @@ const WINDOW_XML: &str = r##"
       <Label Name="week" Text="No matches in the last 7 days" TextSize="12"/>
     </VBox>
     <Label Name="push" Text=" " TextSize="11" Color="#8A909C"/>
+    <Button Text="Server settings" OnClicked="settings.open"/>
   </VBox>
 </Window>"##;
+
+const SETTINGS_XML: &str = r##"
+<Window Title="PlayScope · Server settings" Width="540" Height="720" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+  <VBox Spacing="10" Slot.Padding="24">
+    <Label Text="Connect your dashboard" TextSize="22"/>
+    <Label Text="Use your InfluxDB server address and a write-only API token." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <Checkbox Name="enabled" Text="Upload gaming and network performance"/>
+    <Label Text="InfluxDB server URL" TextSize="12"/>
+    <TextInput Name="url" Placeholder="http://192.168.1.10:8086" MaxLength="256" Height="34"/>
+    <Label Text="HTTP on your LAN or VPN. Use port 8086, not the dashboard port." Wrap="true" TextSize="11" Color="#A6ADB9"/>
+    <Label Text="Organization" TextSize="12"/>
+    <TextInput Name="org" MaxLength="256" Height="34"/>
+    <Label Text="Bucket" TextSize="12"/>
+    <TextInput Name="bucket" MaxLength="256" Height="34"/>
+    <Label Text="Write-only API token" TextSize="12"/>
+    <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
+    <Label Text="Tuning profile (optional)" TextSize="12"/>
+    <TextInput Name="profile" Placeholder="stock or undervolt" MaxLength="128" Height="34"/>
+    <Label Text="The profile is applied from the start of your next match." TextSize="11" Color="#A6ADB9"/>
+    <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
+    <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
+    <HBox Spacing="8">
+      <Button Name="test" Text="Test connection" OnClicked="settings.test"/>
+      <Spacer Slot.Fill="1"/>
+      <Button Text="Close" OnClicked="settings.close"/>
+      <Button Text="Save settings" Style="Primary" OnClicked="settings.save"/>
+    </HBox>
+  </VBox>
+</Window>"##;
+
+static SETTINGS_WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
+static SETTINGS_TEST: OnceLock<Mutex<Option<std::sync::mpsc::Receiver<String>>>> = OnceLock::new();
+
+fn settings_form() -> settings::Form {
+    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    let text = |name| unsafe {
+        let ptr = Rtext_input_get_text(widget_find(window, name));
+        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+    };
+    settings::Form {
+        enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
+        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), profile: text("profile"),
+    }
+}
+
+fn settings_message(message: &str) {
+    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    if window != R_INVALID_ID { set_label(widget_find(window, "message"), message); }
+}
+
+fn save_settings() {
+    match settings_form().save(&data_dir().join("push.ini")) {
+        Ok(()) => settings_message("Saved. Upload settings apply within seconds; profile changes apply to the next match."),
+        Err(error) => settings_message(&error),
+    }
+}
+
+fn test_settings() {
+    let receiver = SETTINGS_TEST.get_or_init(Default::default);
+    if receiver.lock().unwrap().is_some() { return }
+    let form = settings_form();
+    let config = match form.config() {
+        Ok(config) => config,
+        Err(error) => { settings_message(&error); return }
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    *receiver.lock().unwrap() = Some(rx);
+    unsafe { Rwidget_set_enabled(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "test"), R_FALSE); }
+    settings_message("Testing server access…");
+    std::thread::spawn(move || {
+        let result = match push::test_connection(&config) {
+            Ok(()) => format!("Connected to {}. Write access confirmed. Save settings to apply this configuration.", form.url.trim()),
+            Err(error) => error,
+        };
+        let _ = tx.send(result);
+    });
+}
+
+fn poll_settings_test() {
+    let mut receiver = SETTINGS_TEST.get_or_init(Default::default).lock().unwrap();
+    if let Some(rx) = receiver.as_ref() {
+        let result = match rx.try_recv() {
+            Ok(message) => Some(message),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("Connection test stopped. Try again.".into()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(message) = result {
+            settings_message(&message);
+            unsafe { Rwidget_set_enabled(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "test"), R_TRUE); }
+            *receiver = None;
+        }
+    }
+}
+
+fn show_settings() {
+    unsafe {
+        let mut window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+        if window == R_INVALID_ID {
+            window = window_from_xml(SETTINGS_XML);
+            SETTINGS_WINDOW.store(window, Ordering::Relaxed);
+            let icon = icon_rgba();
+            Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
+            Rwindow_set_close_callback(window, Some(on_close), std::ptr::null_mut());
+        }
+        let form = match std::fs::read_to_string(data_dir().join("push.ini")) {
+            Ok(text) => settings::Form::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
+            Err(error) => {
+                settings_message(&format!("Could not read settings: {error}. Existing values have not been replaced."));
+                Rwindow_show(window);
+                return;
+            }
+        };
+        Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile)] {
+            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
+        }
+        if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
+            settings_message("No server? Leave uploads off and use PlayScope on its own.");
+        }
+        Rwindow_show(window);
+    }
+}
 
 static WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static STATUS: OnceLock<Arc<Mutex<Status>>> = OnceLock::new();
@@ -539,16 +664,7 @@ unsafe extern "C" fn on_open_log(_: Rid, _: *mut c_void) {
 unsafe extern "C" fn on_open_folder(_: Rid, _: *mut c_void) {
     let _ = std::process::Command::new("explorer.exe").arg(data_dir()).spawn();
 }
-unsafe extern "C" fn on_push_settings(_: Rid, _: *mut c_void) {
-    let p = data_dir().join("push.ini");
-    if !p.exists() {
-        let _ = std::fs::write(&p, "# Live push to InfluxDB (see README). Saved changes apply within a few seconds.\r\n\
-            # Set enabled=false (or delete this file) to turn it off.\r\nenabled=true\r\nurl=http://192.168.1.10:8086\r\n\
-            org=home\r\nbucket=hopwatch\r\ntoken=\r\n\
-            # Tuning profile tagged on each match from its start (e.g. stock, uv-1050mV); compare them in the UI.\r\nprofile=\r\n");
-    }
-    let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
-}
+unsafe extern "C" fn on_push_settings(_: Rid, _: *mut c_void) { show_settings(); }
 unsafe extern "C" fn on_quit(_: Rid, _: *mut c_void) {
     perf::stop_pm_session(); // PresentMon exits when its trace stops
     Rquit(0)
@@ -588,7 +704,7 @@ fn main() {
         item("Copy server IP", on_copy);
         item("Open log", on_open_log);
         item("Open log folder", on_open_folder);
-        item("Live push settings", on_push_settings);
+        item("Server settings", on_push_settings);
         Rmenu_add_separator(menu);
         item("Quit", on_quit);
         Rtray_set_menu(tray, menu);
@@ -605,9 +721,19 @@ fn main() {
         let copied_at: Rc<Cell<Option<Instant>>> = Default::default();
         { let c = copied_at.clone(); action_bind("copy", move |_, _| { copy_ip(); c.set(Some(Instant::now())) }); }
 
+        action_bind("settings.open", |_, _| show_settings());
+        action_bind("settings.save", |_, _| save_settings());
+        action_bind("settings.test", |_, _| test_settings());
+        action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
+        if !data_dir().join("push.ini").exists() {
+            Rwindow_show(window);
+            show_settings();
+        }
+
         let mut shown: Option<Status> = None;
         let mut copied_shown = false;
         while Rwait_frame(0.5) != 0 {
+            poll_settings_test();
             let copied = copied_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
             if copied != copied_shown {
                 Rbutton_set_text(copy, cstr(if copied { "Copied" } else { "Copy IP" }).as_ptr());

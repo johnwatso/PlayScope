@@ -12,8 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Windows cross compiler
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y mingw-w64 cmake
+          sudo apt-get update -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
@@ -21,6 +21,10 @@ jobs:
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
+      - name: Test settings and connection checks
+        run: |
+          rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
+          /tmp/test-settings
       - name: Build Windows executable
         run: scripts/build-windows.sh
       - name: Check Windows dependencies and package
@@ -65,7 +69,7 @@ jobs:
           from pathlib import Path
           import secrets
           p=Path('.env')
-          s=p.read_text().replace('ghcr.io/johnwatso/playscope:0.5.0','playscope:test')
+          s=p.read_text().replace('ghcr.io/johnwatso/playscope:0.5.1','playscope:test')
           s=s.replace('replace-with-a-long-random-password',secrets.token_hex(24))
           s=s.replace('replace-with-a-long-random-admin-token',secrets.token_hex(32))
           p.write_text(s)

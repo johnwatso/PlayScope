@@ -6,7 +6,7 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 
 ## What is supported?
 
-- **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). The release is an unsigned portable executable, not an installer.
+- **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). A Vulkan-capable graphics driver is required for the tray window. The release is an unsigned portable executable, not an installer.
 - **Games:** The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, currently labelled Modern Warfare 4). Other games are not detected yet. Server regions use a static snapshot and may be missing or outdated.
 - **Dashboard server:** Python 3.10+ with InfluxDB **2.x**, or Docker Compose. The dashboard Docker image supports Linux AMD64 and ARM64. InfluxDB 3 is not compatible with the current Flux queries.
 - **Network metrics:** Server address, packet rates, gaps/stalls, and local match history. This is passive monitoring, not a ping/latency probe. A packet gap alone does not prove packet loss or its cause.
@@ -15,8 +15,9 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 ## 1. Install the Windows app
 
 1. Download `playscope-windows-x64.zip` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and extract it to a permanent folder, for example `C:\Program Files\PlayScope`. The standalone `playscope.exe` asset is also available; the ZIP includes third-party notices.
-2. Right-click `playscope.exe` and choose **Run as administrator**. It appears in the system tray. Windows may prompt about the unsigned application.
-3. Start a supported game and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
+2. Right-click `playscope.exe` and choose **Run as administrator**. It appears in the system tray and opens **Server settings** on first launch. Windows may prompt about the unsigned application.
+3. If you only want local monitoring, leave **Upload gaming and network performance** off and click **Save settings**. If you already have a server, enter its settings as described in step 3 below.
+4. Start a supported game and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -68,7 +69,7 @@ Edit `.env` before starting:
 - Leave the temporary `INFLUX_READ_TOKEN` placeholder until you create the database token below.
 - For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
-**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope:0.5.0`. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
+**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope:0.5.1`. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
 
 ```sh
 docker login ghcr.io -u YOUR_GITHUB_USERNAME
@@ -78,7 +79,7 @@ You can also load the release's standalone **Linux AMD64** image without registr
 
 ```sh
 gunzip -c playscope-docker-linux-amd64.tar.gz | docker load
-# Set PLAYSCOPE_IMAGE=playscope:0.5.0 in .env afterwards.
+# Set PLAYSCOPE_IMAGE=playscope:0.5.1 in .env afterwards.
 ```
 
 For ARM64, use the multi-platform registry image or build from source: clone the repository and run `docker compose build web`, then `docker compose up -d --pull never` when starting the full stack. The build uses the image name configured in `.env`.
@@ -142,7 +143,16 @@ The repository and release are currently private. Other people need GitHub repos
 
 ## 3. Connect the Windows app to the dashboard
 
-In the tray menu, select **Live push settings** to create and open `C:\ProgramData\Hopwatch\push.ini`. Set:
+Open **Server settings** from the tray menu or the main window (it opens automatically on first launch):
+
+1. Enter your **InfluxDB server URL**, **Organization**, **Bucket**, and **Write-only API token**. The token is masked in the form.
+2. Optionally enter a tuning profile such as `stock` or `undervolt`.
+3. Click **Test connection**. This confirms write access by adding one `playscope_connection_check` diagnostic point to the bucket; it does not appear as a match.
+4. Enable **Upload gaming and network performance** and click **Save settings**. The settings take effect within seconds, and profile changes apply from the next match.
+
+The Windows app configures uploads to an existing InfluxDB server. Database creation and dashboard hosting are covered in step 2. A server is optional; keep uploads off for standalone use.
+
+For advanced users, the same settings are stored in `C:\ProgramData\Hopwatch\push.ini` and remain compatible with older installations:
 
 ```ini
 enabled=true
@@ -155,7 +165,7 @@ profile=stock
 
 Use your actual organization and bucket if you changed them. The URL must be the InfluxDB server address reachable from the gaming PC, **not** the dashboard port or a Docker service name. Settings reload within seconds. Join a match: per-second metrics appear in the live view, with the match summary after the match ends. Existing local CSV history is not automatically uploaded.
 
-Change `profile` before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
+Change **Tuning profile** in Server settings before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
 
 ## Updates, backups, and troubleshooting
 
@@ -188,6 +198,8 @@ for module in week perf push; do
   rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
   "/tmp/test-$module"
 done
+rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
+/tmp/test-settings
 ```
 
 Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.

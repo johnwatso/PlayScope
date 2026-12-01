@@ -333,7 +333,7 @@ async function viewProfiles() {
   const rows = d.profiles.filter((r) => r.game === state.tab).sort((a, b) => a.first - b.first);
   const base = rows.find((r) => /^stock$/i.test(r.profile)) || rows[0];
   const dl = (a, b, hi = true) => (base && a !== b ? pctDelta(a, b, hi) : "");
-  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Set <span class="mono">profile=</span> in PlayScope’s push settings (tray → Live push settings) before a match, e.g. <span class="mono">stock</span> or <span class="mono">uv-1050mV</span>. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
+  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Set a tuning profile in PlayScope’s Server settings before a match, e.g. <span class="mono">stock</span> or <span class="mono">uv-1050mV</span>. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
     <div class="tabs">${games.map((g) => `<button class="${g === state.tab ? "on" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div>
     ${rows.length ? `<div class="card pad" style="margin-bottom:14px"><h2>${esc(state.tab)} by profile <span class="muted">for a fair test, play the same mode a few times on each</span></h2><div class="chart tall" id="pc"></div></div>
     <div class="card tablewrap"><table><thead><tr><th class="l">Profile</th><th>Matches</th><th>Played</th><th>Avg FPS</th><th>1% low</th><th>0.1% low</th><th>GPU clock</th><th>GPU V</th><th>GPU W</th><th>Hotspot avg / max</th><th>GPU fan</th><th>CPU W</th><th>CPU clock</th><th>CPU max</th><th>Latency</th></tr></thead><tbody>

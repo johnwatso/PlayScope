@@ -22,7 +22,7 @@ services:
       retries: 30
       start_period: 15s
   web:
-    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:0.5.0}
+    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:0.5.1}
     build: .
     restart: unless-stopped
     ports:
