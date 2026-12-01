@@ -1,0 +1,11 @@
+FROM python:3.13-slim
+LABEL org.opencontainers.image.title="PlayScope" \
+      org.opencontainers.image.description="Gaming and network performance dashboard" \
+      org.opencontainers.image.source="https://github.com/johnwatso/PlayScope"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080
+WORKDIR /app
+COPY web/ ./
+USER 65532:65532
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3).read()"]
+CMD ["python", "server.py"]

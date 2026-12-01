@@ -1,0 +1,140 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows cross compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mingw-w64 cmake
+          rustup target add x86_64-pc-windows-gnu
+      - name: Test collector logic
+        run: |
+          for module in week perf push; do
+            rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
+            "/tmp/test-$module"
+          done
+      - name: Build Windows executable
+        run: scripts/build-windows.sh
+      - name: Check Windows dependencies and package
+        run: |
+          mkdir -p dist/windows/licenses
+          cp app/target/x86_64-pc-windows-gnu/release/playscope.exe dist/playscope.exe
+          x86_64-w64-mingw32-objdump -p dist/playscope.exe | grep 'DLL Name:' | tee dist/windows-dependencies.txt
+          if grep -Ei 'libgcc|libstdc\+\+|libwinpthread|raven\.dll' dist/windows-dependencies.txt; then
+            echo 'Unexpected non-system DLL dependency'; exit 1
+          fi
+          cp dist/playscope.exe dist/windows/
+          cp README.md dist/windows/
+          cp raven-src/LICENSE dist/windows/licenses/Raven-LICENSE
+          cp raven-src/NOTICE raven-src/THIRD_PARTY.md dist/windows/licenses/
+          find raven-src/third_party -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) -print0 | while IFS= read -r -d '' file; do
+            dest="dist/windows/licenses/${file#raven-src/}"
+            mkdir -p "$(dirname "$dest")"
+            cp "$file" "$dest"
+          done
+          (cd dist/windows && zip -r ../playscope-windows-x64.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/playscope.exe
+            dist/playscope-windows-x64.zip
+            dist/windows-dependencies.txt
+  docker:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and test the Docker installation
+        run: |
+          docker build -t playscope:test .
+          cp .env.example .env
+          python3 - <<'PY'
+          from pathlib import Path
+          import secrets
+          p=Path('.env')
+          s=p.read_text().replace('ghcr.io/johnwatso/playscope:0.5.0','playscope:test')
+          s=s.replace('replace-with-a-long-random-password',secrets.token_hex(24))
+          s=s.replace('replace-with-a-long-random-admin-token',secrets.token_hex(32))
+          p.write_text(s)
+          PY
+          docker compose up -d influxdb --wait
+          docker compose exec -T influxdb sh -c 'influx auth create --org "$DOCKER_INFLUXDB_INIT_ORG" --read-buckets --json' > /tmp/read-auth.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('.env'); p.write_text(p.read_text().replace('replace-after-influxdb-setup',json.loads(Path('/tmp/read-auth.json').read_text())['token']))
+          PY
+          docker compose up -d web --wait
+          curl -fsS http://127.0.0.1:3060/ | grep PlayScope
+          curl -fsS http://127.0.0.1:3060/api/overview | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["sessions"] == []'
+          curl -fsS http://127.0.0.1:3060/api/live | python3 -m json.tool
+      - name: Stop test stack
+        if: always()
+        run: docker compose down -v
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/johnwatso/playscope
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha
+      - name: Publish AMD64 and ARM64 image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Package standalone Docker image
+        run: |
+          mkdir -p dist
+          docker tag playscope:test playscope:${GITHUB_REF_NAME#v}
+          docker save playscope:${GITHUB_REF_NAME#v} | gzip > dist/playscope-docker-linux-amd64.tar.gz
+          printf '%s\n' 'ghcr.io/johnwatso/playscope@${{ steps.image.outputs.digest }}' > dist/docker-image.txt
+          cp compose.yaml .env.example dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker
+          path: dist/
+          include-hidden-files: true
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, docker]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp README.md dist/README.md
+          (cd dist && sha256sum playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml .env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* dist/.env.example --title "PlayScope $GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag

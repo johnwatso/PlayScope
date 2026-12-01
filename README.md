@@ -1,57 +1,197 @@
 # PlayScope
 
-Gaming and network performance tracking: a Windows tray app and web dashboard.
+PlayScope tracks gaming and network performance. A Windows tray app detects your game server, records packet timing and match history, and optionally collects frame times and hardware sensors. An optional web dashboard lets you review sessions, compare drivers and tuning profiles, and watch a live match.
 
-The Windows app shows which game server **The Finals** or **Modern Warfare 4** is connected to, and logs how clean each match was. Keeps the last 7 days in `C:\ProgramData\Hopwatch`:
+**Start here:** [Download the latest release](https://github.com/johnwatso/PlayScope/releases/latest). You can use the Windows app on its own. The dashboard needs a server and InfluxDB 2.x; setup is below.
 
-- `matches.csv`: one row per match (start, game, server, minutes, stalls, worst stall). A stall is a gap of 50 ms or more between packets from the server; the window shows the 7-day summary per game.
-- `hopwatch-seconds.csv`: one row per second in a match (packets each way, longest gap each way). A gap in received packets while sent packets keep flowing means the network or server stalled, not the PC.
-- `hopwatch-log.txt`: every server joined.
+## What is supported?
 
-Installed on Lumi at `C:\Program Files\Hopwatch\hopwatch.exe`, started at login by the scheduled task "Hopwatch" (run with highest privileges, no time limit). Pure logic tests: `rustc --edition 2021 --test app/src/week.rs -o /tmp/week && /tmp/week`.
+- **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). The release is an unsigned portable executable, not an installer.
+- **Games:** The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, currently labelled Modern Warfare 4). Other games are not detected yet. Server regions use a static snapshot and may be missing or outdated.
+- **Dashboard server:** Python 3.10+ with InfluxDB **2.x**, or Docker Compose. The dashboard Docker image supports Linux AMD64 and ARM64. InfluxDB 3 is not compatible with the current Flux queries.
+- **Network metrics:** Server address, packet rates, gaps/stalls, and local match history. This is passive monitoring, not a ping/latency probe. A packet gap alone does not prove packet loss or its cause.
+- **Optional metrics:** FPS/frame times via PresentMon; temperatures, clocks, power, and driver information via LibreHardwareMonitor.
 
-It doesn't ping. It reads Windows' own kernel network events (ETW, the same data Resource Monitor shows), so it needs admin and never opens the game process.
+## 1. Install the Windows app
 
-## FPS, temps and live push (optional, added 2026-11-28)
+1. Download `playscope-windows-x64.zip` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and extract it to a permanent folder, for example `C:\Program Files\PlayScope`. The standalone `playscope.exe` asset is also available; the ZIP includes third-party notices.
+2. Right-click `playscope.exe` and choose **Run as administrator**. It appears in the system tray. Windows may prompt about the unsigned application.
+3. Start a supported game and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
 
-Each part switches on by itself when its files are present; without them PlayScope works exactly as before.
+Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
-- **FPS and every PresentMon metric**: put Intel's `PresentMon.exe` (2.6.0 console build, renamed) next to `playscope.exe`. For each match PlayScope runs it against the game's process id with every tracking option that needs no extra hardware (GPU video, frame type, app timing, PC latency, hybrid present, display metadata). It reads Windows' present events (ETW), so it never opens the game. Every column is summarised per second (mean and worst) and per match (average, plus FPS 1% / 0.1% lows and dropped frames). The raw per-frame CSV of each match is kept in `frames\` until that folder passes 2 GB.
-- **Temps, power, load, driver**: put the net472 build of LibreHardwareMonitor's `LibreHardwareMonitorLib.dll` (and `HidSharp.dll`) in `lhm\` next to `playscope.exe`. A hidden Windows PowerShell helper reads the sensors every 2 s during a match and exits if PlayScope quits. It uses the same PawnIO driver as FanControl. Every sensor name it found goes to `sensors-found.txt` in the data folder, for checking the mapping in `app/src/perf.rs`.
-- **Tuning profiles and voltages**: set `profile=` in `push.ini` (e.g. `stock`, `undervolt`) and every match from then on is tagged with it; the UI's Profiles page compares them. Sensors also log GPU core voltage, memory clock and fan rpm, and CPU average/effective clock and highest core VID.
-- **Live push**: tray menu > *Live push settings* creates and opens `push.ini`. Fill in the write-only token; edits apply within seconds, and `enabled=false` turns it off. Rows go to InfluxDB on JohnStudio (`~/Docker/gamestats`, Grafana at http://192.168.1.10:3050). While the server can't be reached, they wait in `push-queue.lp` (up to 50 MB).
+| File | Contents |
+| --- | --- |
+| `matches.csv` | One summary per match |
+| `hopwatch-seconds.csv` | Per-second network and optional performance metrics |
+| `hopwatch-log.txt` | Servers joined and diagnostic messages |
+| `push.ini` | Optional dashboard upload configuration |
+| `push-queue.lp` | Uploads waiting for the server |
+| `frames\` | Optional raw PresentMon frame captures |
 
-**Web UI**: `web/` (Python stdlib server + one-page app, ECharts) runs on JohnStudio as the `gamestats-web` container, http://192.168.1.10:3060. Views: overview with a live card, play sessions (a 45-min gap starts a new one), matches, each match in detail (frame rate, frame-time breakdown, latency, temps, power, network, every PresentMon column), games, and drivers (change against the previous driver). Deploy: `scp -r web/server.py web/static john@192.168.1.10:Docker/gamestats/web/` then `docker compose restart gamestats-web` in `~/Docker/gamestats`. Bump the `?v=` in `static/index.html` after changing the CSS or JS.
+The app keeps seven days of CSV/log history. Raw frame captures are capped at approximately 2 GB. Pending uploads are capped at 50 MB; beyond that cap, new uploads may be dropped, while local CSV recording continues.
 
-The new columns are added on the right of `matches.csv` and `hopwatch-seconds.csv`. Old headers are rewritten at startup. Pure logic tests: `rustc --edition 2021 --test app/src/perf.rs -o /tmp/perf && /tmp/perf` (same for `push.rs`).
+### Start automatically at sign-in (optional)
 
-## Build (from macOS)
+Open **Task Scheduler → Create Task**. Name it `PlayScope`, select **Run only when user is logged on** and **Run with highest privileges**. Add an **At log on** trigger for your account and a **Start a program** action pointing to the full path of `playscope.exe`. Under Settings, disable the execution time limit and choose **Do not start a new instance** if it is already running.
 
-Needs Rust (`x86_64-pc-windows-gnu` target), `brew install mingw-w64 cmake`.
+If upgrading from Hopwatch, exit the old tray app and disable its scheduled task before starting PlayScope. Run only one copy: the collector retains the old ETW session names and data folder.
 
-```bash
-# 1. Raven UI library (vendored in raven-src, upstream commit 32722ad)
-cmake -S raven-src -B raven-src/build-win -DCMAKE_SYSTEM_NAME=Windows \
-  -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
-  -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres -DCMAKE_BUILD_TYPE=Release \
-  -DRAVEN_BUILD_EXAMPLES=OFF -DRAVEN_BUILD_TESTS=OFF -DRAVEN_BUILD_TOOLS=OFF -DRAVEN_BUILD_WEB=OFF
-cmake --build raven-src/build-win --parallel
+### Add FPS and frame-time metrics (optional)
 
-# 2. PlayScope
-cd app && cargo build --release --target x86_64-pc-windows-gnu
+Download the **2.6.0 x64 console build** from [Intel PresentMon releases](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0), rename the console executable to `PresentMon.exe`, and place it next to `playscope.exe`. Restart PlayScope and join a new match.
+
+PlayScope starts PresentMon for the detected game process and records FPS averages, 1%/0.1% lows, frame-time breakdowns, dropped frames, and other available columns. PresentMon is downloaded separately and is not bundled in the PlayScope release.
+
+### Add hardware sensors (optional)
+
+Download a release of [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases) containing its **net472** library. Create `lhm` next to `playscope.exe` and put `LibreHardwareMonitorLib.dll`, `HidSharp.dll`, and the distribution's required accompanying files there. Restart PlayScope. The hidden Windows PowerShell sensor helper runs during matches. Driver availability, permissions, and hardware support determine which sensors are available; see `sensors-found.txt` in the data folder if values are missing.
+
+These tools are optional, third-party downloads. The base release includes the network collector and tray UI.
+
+## 2. Set up the dashboard (optional)
+
+The data flow is **Windows app → InfluxDB 2.x → PlayScope dashboard**. Docker runs the dashboard and database, not the Windows collector. Grafana is not required.
+
+### Option A: Docker Compose
+
+Install Docker with the Compose plugin (or Docker Desktop). Download `compose.yaml` and `.env.example` from the release into an empty folder. Alternatively, clone this repository and run the commands from its root.
+
+```sh
+cp .env.example .env
 ```
 
-Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`.
+Edit `.env` before starting:
 
-## Notes
+- Set `INFLUX_ADMIN_PASSWORD` to a unique password of at least eight characters.
+- Set `INFLUX_ADMIN_TOKEN` to a long random value (for example, the output of `openssl rand -hex 32`).
+- Leave the temporary `INFLUX_READ_TOKEN` placeholder until you create the database token below.
+- For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
-- MW4's exe name is assumed to be `cod.exe`. If MW4 never shows, check Task Manager > Details and edit `game_for` in `app/src/main.rs`.
-- The Finals region labels come from FinalMon's server registry (July 2026); a moved server just shows no region.
+**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope:0.5.0`. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
 
-## Rename and deployment status
+```sh
+docker login ghcr.io -u YOUR_GITHUB_USERNAME
+```
 
-PlayScope was previously called Hopwatch (Windows app), Gamestats (dashboard), and PingPing (local project folder). Source lives in `app/` and `web/`. New builds produce `playscope.exe`; existing local binaries and cached build outputs predate the rename and are excluded from Git.
+You can also load the release's standalone **Linux AMD64** image without registry access:
 
-The running installation on Lumi still uses `C:\Program Files\Hopwatch\hopwatch.exe` and the Hopwatch scheduled task. The deployed dashboard remains at https://gamestats.example.com, in `~/Docker/gamestats` on JohnStudio. Updating this source does not redeploy either installation.
+```sh
+gunzip -c playscope-docker-linux-amd64.tar.gz | docker load
+# Set PLAYSCOPE_IMAGE=playscope:0.5.0 in .env afterwards.
+```
 
-For compatibility, PlayScope continues using `C:\ProgramData\Hopwatch`, the existing CSV/log filenames, ETW session names, the `hopwatch` InfluxDB bucket, and `hopwatch_match` / `hopwatch_second` measurements. Container names and the public hostname also retain their existing names. Existing history, push settings, and queued uploads remain in place.
+For ARM64, use the multi-platform registry image or build from source: clone the repository and run `docker compose build web`, then `docker compose up -d --pull never` when starting the full stack. The build uses the image name configured in `.env`.
+
+Start just the database first:
+
+```sh
+docker compose up -d influxdb
+```
+
+Open `http://YOUR_SERVER_IP:8086` (or `http://localhost:8086`) and sign in with `INFLUX_ADMIN_USER` / `INFLUX_ADMIN_PASSWORD`. The first startup creates the `home` organization and `hopwatch` bucket by default.
+
+Under **Load Data → API Tokens**, generate two **custom API tokens**, scoped to your bucket:
+
+1. **Read-only token:** put its value in `.env` as `INFLUX_READ_TOKEN`.
+2. **Write-only token:** save it for the Windows app's `push.ini` in step 3.
+
+Then start the dashboard:
+
+```sh
+docker compose up -d web
+docker compose ps
+```
+
+Open **`http://YOUR_SERVER_IP:3060`**. An empty dashboard is expected until you play a match with live push enabled. Named Docker volumes preserve the database through container updates. Do not run `docker compose down -v` unless you intend to delete those volumes. Influx initialization environment variables only apply to a new, empty database; changing them later does not rotate existing credentials.
+
+### Option B: Python and an existing InfluxDB server
+
+Install Python **3.10+** and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). Create an organization, a bucket, and separate read-only/write-only tokens as above. Download the release source archive or clone this repository; Python has no extra package requirements.
+
+On Linux/macOS:
+
+```sh
+export INFLUX_URL=http://YOUR_INFLUX_SERVER:8086
+export INFLUX_ORG=home
+export INFLUX_BUCKET=hopwatch
+# Set your actual read-only token here, locally.
+export INFLUX_TOKEN=YOUR_READ_ONLY_TOKEN
+export PORT=3060
+python3 web/server.py
+```
+
+In Windows PowerShell:
+
+```powershell
+$env:INFLUX_URL = 'http://YOUR_INFLUX_SERVER:8086'
+$env:INFLUX_ORG = 'home'
+$env:INFLUX_BUCKET = 'hopwatch'
+$env:INFLUX_TOKEN = 'YOUR_READ_ONLY_TOKEN'
+$env:PORT = '3060'
+python web/server.py
+```
+
+The server listens on all interfaces; use your firewall to control access. Keep the process running, or configure your OS service manager for persistent use.
+
+### Access and privacy
+
+The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads fonts from Google Fonts; charts are served locally.
+
+The repository and release are currently private. Other people need GitHub repository access to download them, and package access to pull a private registry image. Publishing this release does not make the project public.
+
+## 3. Connect the Windows app to the dashboard
+
+In the tray menu, select **Live push settings** to create and open `C:\ProgramData\Hopwatch\push.ini`. Set:
+
+```ini
+enabled=true
+url=http://YOUR_SERVER_LAN_IP:8086
+org=home
+bucket=hopwatch
+token=YOUR_WRITE_ONLY_TOKEN
+profile=stock
+```
+
+Use your actual organization and bucket if you changed them. The URL must be the InfluxDB server address reachable from the gaming PC, **not** the dashboard port or a Docker service name. Settings reload within seconds. Join a match: per-second metrics appear in the live view, with the match summary after the match ends. Existing local CSV history is not automatically uploaded.
+
+Change `profile` before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
+
+## Updates, backups, and troubleshooting
+
+- **Windows update:** exit the tray app, replace `playscope.exe`, then restart it as administrator. Keep optional helper files alongside it. Data and settings remain in `C:\ProgramData\Hopwatch`.
+- **Docker update:** download the new Compose file, select the new image version in `.env`, then run `docker compose pull` and `docker compose up -d`. For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
+- **Back up InfluxDB:** `docker compose exec influxdb influx backup /tmp/playscope-backup`, then `docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup`. Store the backup, your `.env`, and Windows data folder securely.
+- **No game detected:** check the process name in Task Manager, run as administrator, and exit any older Hopwatch/PlayScope instance.
+- **No FPS/sensors:** check helper locations and `hopwatch-log.txt` / `sensors-found.txt`; join a new match after restarting.
+- **Live push disabled/unauthorized:** check the LAN address, firewall, bucket/org, `enabled=true`, and write-only token. The tray window shows push state and queued rows. Authentication errors cannot be retried successfully until configuration is fixed.
+- **Dashboard empty or showing an error:** check `docker compose logs web influxdb`, verify the read-only token, and confirm a new match has been uploaded. Changing `.env` requires recreating the web container with `docker compose up -d web`.
+- **Port conflict:** change `WEB_PORT` in `.env`. An existing InfluxDB installation can be used through Option B; do not run a second copy on the same port.
+
+## Build from source
+
+The Windows executable is cross-compiled on Linux/macOS using Rust, CMake, and MinGW-w64. Raven's source and license are vendored in `raven-src/`.
+
+```sh
+# Debian/Ubuntu: sudo apt-get install mingw-w64 cmake
+# macOS: brew install mingw-w64 cmake
+rustup target add x86_64-pc-windows-gnu
+scripts/build-windows.sh
+```
+
+Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`. Use a fresh checkout if old CMake build caches contain paths from before the project rename.
+
+Collector logic tests can run on any Rust host:
+
+```sh
+for module in week perf push; do
+  rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
+  "/tmp/test-$module"
+done
+```
+
+Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.
+
+## Compatibility and project history
+
+PlayScope was previously called Hopwatch (Windows client), Gamestats (dashboard), and PingPing (project folder). Existing data paths, CSV filenames, ETW sessions, the `hopwatch` bucket, and `hopwatch_match` / `hopwatch_second` measurement names remain compatible. Existing deployments are upgraded explicitly; creating a release does not change their containers, hostnames, or scheduled tasks.

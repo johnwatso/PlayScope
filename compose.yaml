@@ -1,0 +1,42 @@
+name: playscope
+services:
+  influxdb:
+    image: influxdb:2.7
+    restart: unless-stopped
+    ports:
+      - "${INFLUX_BIND_ADDRESS:-127.0.0.1}:8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_ADMIN_USER:-admin}
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_ADMIN_PASSWORD:?Set INFLUX_ADMIN_PASSWORD in .env}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-home}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-hopwatch}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_ADMIN_TOKEN:?Set INFLUX_ADMIN_TOKEN in .env}
+    volumes:
+      - influx-data:/var/lib/influxdb2
+      - influx-config:/etc/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+  web:
+    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:0.5.0}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3060}:8080"
+    environment:
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_ORG: ${INFLUX_ORG:-home}
+      INFLUX_BUCKET: ${INFLUX_BUCKET:-hopwatch}
+      INFLUX_TOKEN: ${INFLUX_READ_TOKEN:?Set INFLUX_READ_TOKEN in .env}
+      SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
+      LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
+    depends_on:
+      influxdb:
+        condition: service_healthy
+volumes:
+  influx-data:
+  influx-config:
