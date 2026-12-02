@@ -509,7 +509,7 @@ const WINDOW_XML: &str = r##"
 </Window>"##;
 
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope · Server settings" Width="540" Height="720" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope · Server settings" Width="540" Height="760" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="10" Slot.Padding="24">
     <Label Text="Connect your dashboard" TextSize="22"/>
     <Label Text="Use your InfluxDB server address and a write-only API token." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -523,8 +523,14 @@ const SETTINGS_XML: &str = r##"
     <TextInput Name="bucket" MaxLength="256" Height="34"/>
     <Label Text="Write-only API token" TextSize="12"/>
     <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
-    <Label Text="Tuning profile (optional)" TextSize="12"/>
-    <TextInput Name="profile" Placeholder="stock or undervolt" MaxLength="128" Height="34"/>
+    <Label Text="Tuning tag (optional)" TextSize="12"/>
+    <TextInput Name="profile" Placeholder="stock, undervolt, overclock or a custom tag" MaxLength="128" Height="34"/>
+    <HBox Spacing="6">
+      <Button Text="Stock" OnClicked="tag.stock"/>
+      <Button Text="Undervolt" OnClicked="tag.undervolt"/>
+      <Button Text="Overclock" OnClicked="tag.overclock"/>
+      <Button Text="OC + UV" OnClicked="tag.combined"/>
+    </HBox>
     <Label Text="The profile is applied from the start of your next match." TextSize="11" Color="#A6ADB9"/>
     <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
     <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
@@ -727,6 +733,12 @@ fn main() {
 
         action_bind("settings.open", |_, _| show_settings());
         action_bind("settings.save", |_, _| save_settings());
+        for (action, tag) in [("tag.stock", "stock"), ("tag.undervolt", "undervolt"), ("tag.overclock", "overclock"), ("tag.combined", "overclock + undervolt")] {
+            action_bind(action, move |_, _| {
+                Rtext_input_set_text(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "profile"), cstr(tag).as_ptr());
+                settings_message("Tag selected. Save settings to apply it to future matches.");
+            });
+        }
         action_bind("settings.test", |_, _| test_settings());
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
         if !data_dir().join("push.ini").exists() {

@@ -13,8 +13,8 @@ test('trend breaks after a session gap, using match end rather than start', () =
   assert.deepEqual(result, [[1000000,200],[6000000,210],[6500001,null],[10000000,190]]);
 });
 test('missing input latency does not infer absence of input', () => {
-  assert.equal(run('c2p(null)'), 'Click→photon unavailable');
-  assert.equal(run('c2p(0)'), 'Click→photon 0.0 ms');
+  assert.equal(run('c2p(null)'), 'Mouse click latency unavailable');
+  assert.equal(run('c2p(0)'), 'Mouse click→display 0.0 ms');
 });
 test('comparison baseline defaults to stock and recovers when filtered out', () => {
   run('comparisonControls("profiles", {}, [{profile:"undervolt"},{profile:"stock"}], "profile")');
@@ -30,4 +30,14 @@ test('callouts escape game names and diagnostic inventory escapes metadata', () 
 });
 test('old matches have a clear diagnostic inventory state', () => {
   assert.ok(run('diagnosticsPanel({})').includes('This match predates diagnostic inventory'));
+});
+
+test('game charts omit inactive days by default and preserve an elapsed-time option', () => {
+  const option = run('gameTrendOption({game:"Test",trend:[[1000,200,150,1100],[200000,210,160,200100]]},45,"matches")');
+  assert.equal(option.xAxis.type, 'category');
+  assert.equal(option.xAxis.data.length, 2);
+  assert.equal(option.series[0].data.length, 2);
+  const timed = run('gameTrendOption({game:"Test",trend:[[1000,200,150,1100],[200000,210,160,200100]]},45,"time")');
+  assert.equal(timed.xAxis.type, 'time');
+  assert.equal(timed.series[0].data[1][1], null);
 });

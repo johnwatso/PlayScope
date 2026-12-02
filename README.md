@@ -173,6 +173,14 @@ Change **Tuning profile** in Server settings before a match to label tuning conf
 
 The dashboard includes a session chart, mobile match cards, keyboard-accessible sorting, network callouts, and driver/profile comparisons with a selectable baseline. Filter comparisons by region and profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational.
 
+On **Games**, charts default to **By match**, which spaces matches evenly and omits inactive days. **Elapsed time** restores proportional gaps.
+
+Tuning tags (`stock`, `undervolt`, `overclock`, `overclock + undervolt`, or custom text) can be set from the Windows Server settings presets. In the web UI, **Profiles → Tag future matches** sets a default for matches starting after the save; match and session pages can relabel existing captures. Web labels override the recorded collector tag in dashboard comparisons. Removing a match override falls back to the web default effective when that match started, or to its original collector tag. **Use collector tags** stops the future web default without changing historical labels. Neither route changes hardware settings.
+
+Web editing is disabled until a long random `PLAYSCOPE_EDIT_TOKEN` is configured. Enter this key when saving a tag; it is held only in that tab's memory, not browser storage. Use HTTPS for editing remotely. Labels live in `PLAYSCOPE_DATA_DIR/labels.sqlite3` (default `/data`); Compose persists this in the `web-data` volume. Back up that volume alongside InfluxDB. For standalone Python hosting, set the data directory to a writable folder. The web service still needs only read access to InfluxDB.
+
+PresentMon's click-to-photon measurement tracks mouse clicks; its all-input measurement covers keyboard and mouse. Native controller input-to-photon measurement is not available through the current capture path. Display/frame latency remains available and is labelled separately; do not substitute it for controller input latency. See the [PresentMon metric documentation](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) and [controller-support request](https://github.com/GameTechDev/PresentMon/issues/366).
+
 The updated Windows collector records the following at match start on a separate helper process:
 
 - CPU model, core/thread count, usable RAM, Windows build and active power-plan name or identifier.

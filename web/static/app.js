@@ -5,7 +5,7 @@ const C = { accent: "#62e4cf", blue: "#8799ff", violet: "#b19cff", amber: "#f5b1
   muted: "#98a7bb", faint: "#8495ac", line: "#253047", text: "#edf3fc", panel: "#111925" };
 const GAME_COLORS = [C.accent, C.blue, C.violet, C.amber, C.cyan];
 const $app = document.getElementById("app");
-const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, compare: { region: "", profile: "", gpu_driver: "" } };
+const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, gameAxis: localGet("gameAxis", "matches"), editingKey: "", tagNotice: "", compare: { region: "", profile: "", gpu_driver: "" } };
 
 // ---------- helpers ----------
 function localGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }
@@ -21,8 +21,8 @@ const day = (t) => dt(t, { weekday: "short", day: "numeric", month: "short" });
 const clock = (t) => dt(t, { hour: "2-digit", minute: "2-digit" });
 const gameColor = (() => { const m = {}; let i = 0; return (g) => (m[g] ??= GAME_COLORS[i++ % GAME_COLORS.length]); })();
 
-async function api(path) {
-  const r = await fetch(path);
+async function api(path, options) {
+  const r = await fetch(path, options);
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
@@ -68,15 +68,15 @@ function renderHero(latest) {
 const profChip = (v) => (v && v !== "unlabelled" ? chip(v, "prof") : "");
 function chip(text, cls = "") { return `<span class="chip ${cls}">${esc(text)}</span>`; }
 function gameChip(g) { return `<span class="chip g"><i style="width:7px;height:7px;border-radius:50%;background:${gameColor(g)}"></i>${esc(g)}</span>`; }
-const c2p = (v) => (isNum(v) ? `Click→photon ${f1(v)} ms` : "Click→photon unavailable");
+const c2p = (v) => (isNum(v) ? `Mouse click→display ${f1(v)} ms` : "Mouse click latency unavailable");
 function metricHelp(s = {}) {
   return `<details class="card metric-help"><summary>How to read these metrics</summary>
     <p>Display latency and click→photon measure different parts of the pipeline. They are reported by PresentMon and should not be compared as equivalent measurements.</p>
     <dl><dt>Display latency</dt><dd>PresentMon display latency, falling back to its until-displayed reading when needed.</dd>
-    <dt>Click→photon</dt><dd>PresentMon’s input-to-display estimate when available. A missing reading does not establish whether input occurred.</dd>
+    <dt>Mouse click→display</dt><dd>PresentMon tracks mouse clicks; its all-input metric tracks keyboard and mouse. Controller input-to-photon measurement is not supported. These software estimates exclude parts of device and display latency. A missing reading does not establish whether input occurred.</dd>
     <dt>FPS and lows</dt><dd>Summary values are match-duration-weighted averages of per-match metrics, including the 1% and 0.1% lows; they are not percentiles of all frames combined.</dd>
     <dt>Network</dt><dd>Recorded stalls and lost packets, normalized per hour in summaries. These are observations, not a diagnosis of their cause.</dd></dl>
-    ${s.count != null ? `<p>Latency coverage: display readings in ${s.display_latency_count ?? "–"} of ${s.count} matches; click→photon in ${s.click_to_photon_count ?? "–"}. Coverage counts matches, not individual input events.</p>` : ""}</details>`;
+    ${s.count != null ? `<p>Latency coverage: display readings in ${s.display_latency_count ?? "–"} of ${s.count} matches; mouse-click latency in ${s.click_to_photon_count ?? "–"}. Coverage counts matches, not individual input events.</p>` : ""}</details>`;
 }
 function observations(ms) {
   if (!ms.length) return "";
@@ -259,9 +259,10 @@ async function viewSession(id) {
       ${stat("GPU power", f0(s.gpu_power_avg), "W", "average")}
       ${stat("Network", f1(s.stalls_per_hour), "stalls/h", `${f1(s.lost_per_hour)} lost pkts/h`)}
     </div>
-    ${metricHelp(s)}${observations(s.matches)}
+    <div id="tag-editor"></div>${metricHelp(s)}${observations(s.matches)}
     <div class="card pad"><h2>Matches in this session <span class="muted">avg FPS and 1% low</span></h2><div class="chart" id="sc"></div></div>
     <div class="section-title"><h2>Matches</h2></div>${matchTable(s.matches)}`;
+  mountTagEditor("matches", s.matches.map(m => m.id), s.profiles?.length === 1 ? s.profiles[0] : "");
   const ms = s.matches;
   chart("sc", {
     xAxis: { type: "category", data: ms.map((m) => `${clock(m.start)}\n${m.game}`), axisLabel: { color: C.faint, fontSize: 11 }, axisLine: { lineStyle: { color: C.line } } },
@@ -309,14 +310,14 @@ async function viewMatch(id) {
       ${stat("Peak hotspot", f0(m.gpu_hotspot_max), "°C", `GPU core ${f0(m.gpu_temp_max)}°C`)}
       ${stat("Stalls", f0(m.stalls), "", `${f0(m.lost_packets)} lost · worst ${f0(m.worst_stall_ms)} ms`)}
     </div>
-    ${observations([m])}${metricHelp()}
+    <div id="tag-editor"></div>${metricHelp()}
     ${diagnosticsPanel(m)}
     <div class="metric-groups">
       <div class="card mg"><h3>Bottleneck</h3>${bound}
         <div class="kv"><span>GPU busy share</span><b>${f0((gpuShare ?? 0) * 100)}%</b></div><div class="bottleneck" title="GPU busy as a share of frame time"><i style="width:${(gpuShare ?? 0) * 100}%;background:${C.accent}"></i></div><div class="kv"><span>CPU busy share</span><b>${f0((cpuShare ?? 0) * 100)}%</b></div><div class="bottleneck" title="CPU busy as a share of frame time"><i style="width:${(cpuShare ?? 0) * 100}%;background:${C.blue}"></i></div>
         ${kv("Frame time", `${f2(ft)} ms`)}${kv("GPU busy", `${f2(m.pm_gpu_busy_ms_avg)} ms`)}${kv("CPU busy", `${f2(m.pm_cpu_busy_ms_avg)} ms`)}</div>
       <div class="card mg"><h3>Thermals & power</h3>${kv("CPU peak / avg", `${f0(m.cpu_temp_max)}° / ${f0(m.cpu_temp_avg)}°`)}${kv("GPU hotspot peak / avg", `${f0(m.gpu_hotspot_max)}° / ${f0(m.gpu_hotspot_avg)}°`)}${kv("GPU power avg", `${f0(m.gpu_power_avg)} W`)}${kv("GPU clock avg / max", `${f0(m.gpu_clock_avg)} / ${f0(m.gpu_clock_max)} MHz`, m.gpu_clock_avg ?? null)}${kv("GPU voltage avg / max", `${f2(m.gpu_voltage_avg)} / ${f2(m.gpu_voltage_max)} V`, m.gpu_voltage_avg ?? null)}${kv("GPU memory clock", `${f0(m.gpu_mem_clock_avg)} MHz`, m.gpu_mem_clock_avg ?? null)}${kv("GPU fan avg / max", `${f0(m.gpu_fan_rpm_avg)} / ${f0(m.gpu_fan_rpm_max)} rpm`, m.gpu_fan_rpm_avg ?? null)}${kv("CPU power avg", `${f0(m.cpu_power_avg)} W`)}${kv("CPU effective clock", `${f0(m.cpu_clock_eff_avg)} MHz`, m.cpu_clock_eff_avg ?? null)}${kv("CPU VID avg / max", `${f2(m.cpu_vid_max_avg)} / ${f2(m.cpu_vid_max_max)} V`, m.cpu_vid_max_avg ?? null)}</div>
-      <div class="card mg"><h3>Latency</h3>${kv("Display latency", `${f1(lat)} ms`, lat ?? null)}${kv("Render → present", `${f2(m.pm_render_present_latency_ms_avg)} ms`, m.pm_render_present_latency_ms_avg ?? null)}${kv("GPU latency", `${f2(m.pm_gpu_latency_ms_avg)} ms`, m.pm_gpu_latency_ms_avg ?? null)}${kv("Click → photon", `${f1(m.pm_click_to_photon_latency_ms_avg)} ms`, m.pm_click_to_photon_latency_ms_avg ?? null)}${kv("All input → photon", `${f1(m.pm_all_input_to_photon_latency_ms_avg)} ms`, m.pm_all_input_to_photon_latency_ms_avg ?? null)}${kv("PC latency", `${f1(m.pm_pc_latency_ms_avg)} ms`, m.pm_pc_latency_ms_avg ?? null)}</div>
+      <div class="card mg"><h3>Latency</h3>${kv("Display latency", `${f1(lat)} ms`, lat ?? null)}${kv("Render → present", `${f2(m.pm_render_present_latency_ms_avg)} ms`, m.pm_render_present_latency_ms_avg ?? null)}${kv("GPU latency", `${f2(m.pm_gpu_latency_ms_avg)} ms`, m.pm_gpu_latency_ms_avg ?? null)}${kv("Mouse click → display", `${f1(m.pm_click_to_photon_latency_ms_avg)} ms`, m.pm_click_to_photon_latency_ms_avg ?? null)}${kv("Keyboard/mouse → display", `${f1(m.pm_all_input_to_photon_latency_ms_avg)} ms`, m.pm_all_input_to_photon_latency_ms_avg ?? null)}${kv("PC latency", `${f1(m.pm_pc_latency_ms_avg)} ms`, m.pm_pc_latency_ms_avg ?? null)}</div>
       <div class="card mg"><h3>Network</h3>${kv("Stalls", f0(m.stalls))}${kv("Loss events / packets", `${f0(m.loss_events)} / ${f0(m.lost_packets)}`)}${kv("Worst gap", `${f0(m.worst_stall_ms)} ms`)}${kv("GPU", esc(m.gpu || "–"))}</div>
     </div>
     <div class="grid">
@@ -332,6 +333,7 @@ async function viewMatch(id) {
       <details class="card pad advanced"><summary>Advanced · every PresentMon metric</summary><p class="muted">Mean and minimum use per-second means. Maximum uses recorded per-second maxima where available, otherwise per-second means.</p><div class="tablewrap" id="pmtable"></div></details>
     </div>`;
 
+  mountTagEditor("matches", [m.id], m.profile);
   const zoom = [{ type: "inside", throttle: 30 }];
   const group = "match";
   const mk = (id, series, y = {}, o = {}) => { const c = chart(id, Object.assign({ xAxis: tAxis(), yAxis: Array.isArray(y) ? y : yAxis(y), dataZoom: zoom, series }, o)); c.group = group; return c; };
@@ -339,7 +341,7 @@ async function viewMatch(id) {
     line("Longest frame (ms)", col("max_frametime_ms"), C.amber, { yAxisIndex: 1, lineStyle: { width: 1, color: C.amber, opacity: 0.8 } })],
     [yAxis({ scale: true, name: "fps", nameTextStyle: { color: C.faint } }), yAxis({ name: "ms", position: "right", splitLine: { show: false }, nameTextStyle: { color: C.faint } })]);
   mk("c-ft", [line("Frame time", col("pm_between_presents_ms"), C.text, { lineStyle: { width: 1.4, color: "#cfd3dc" } }), area("GPU busy", col("pm_gpu_busy_ms"), C.accent), area("CPU busy", col("pm_cpu_busy_ms"), C.blue)], { name: "ms" });
-  mk("c-lat", [area("Display latency", col(latKey), C.violet), ...[["Render → present", "pm_render_present_latency_ms", C.blue], ["GPU latency", "pm_gpu_latency_ms", C.accent], ["Click → photon", "pm_click_to_photon_latency_ms", C.amber], ["PC latency", "pm_pc_latency_ms", C.cyan]].filter(([, k]) => has(k)).map(([n, k, c]) => line(n, col(k), c))], { name: "ms", scale: true });
+  mk("c-lat", [area("Display latency", col(latKey), C.violet), ...[["Render → present", "pm_render_present_latency_ms", C.blue], ["GPU latency", "pm_gpu_latency_ms", C.accent], ["Mouse click → display", "pm_click_to_photon_latency_ms", C.amber], ["PC latency", "pm_pc_latency_ms", C.cyan]].filter(([, k]) => has(k)).map(([n, k, c]) => line(n, col(k), c))], { name: "ms", scale: true });
   mk("c-temp", [line("GPU hotspot", col("gpu_hotspot"), C.red), line("GPU core", col("gpu_temp"), C.amber), line("CPU", col("cpu_temp"), C.blue)], { scale: true, axisLabel: { formatter: "{value}°", color: C.faint, fontSize: 11 } });
   mk("c-pow", [line("GPU W", col("gpu_power"), C.accent), line("CPU W", col("cpu_power"), C.blue), line("GPU load %", col("gpu_load"), C.violet, { yAxisIndex: 1, lineStyle: { width: 1, type: "dashed", color: C.violet } }),
     line("GPU clock MHz", col("gpu_clock"), C.faint, { yAxisIndex: 2, lineStyle: { width: 1, color: C.faint } }),
@@ -378,7 +380,7 @@ async function viewMatches() {
 
 async function viewGames() {
   const d = await api(`/api/games?days=${state.days}`);
-  $app.innerHTML = `<div class="head"><div><h1>Games</h1><div class="sub">Each game over the selected range</div></div>${filters({ game: false })}</div>
+  $app.innerHTML = `<div class="head"><div><h1>Games</h1><div class="sub">Each game over the selected range</div></div>${filters({ game: false })}</div><div class="game-chart-controls"><label>Chart spacing <select id="game-axis"><option value="matches" ${state.gameAxis !== "time" ? "selected" : ""}>By match · omit inactive time</option><option value="time" ${state.gameAxis === "time" ? "selected" : ""}>Elapsed time · show gaps</option></select></label><span class="muted">${state.gameAxis === "time" ? "Gaps between sessions are left blank." : "Matches are equally spaced. Hover a point for its date and time."}</span></div>
     <div class="grid">${d.games.length ? d.games.map((g, i) => `
       <div class="card pad">
         <h2><span style="display:flex;gap:10px;align-items:center">${gameChip(g.game)} <span class="muted">${g.count} matches · ${dur(g.minutes)} · last played ${day(g.last)}</span></span>
@@ -388,12 +390,59 @@ async function viewGames() {
           ${stat("Latency", f1(g.display_latency_ms), "ms", c2p(g.click_to_photon_ms))}${stat("GPU busy", f2(g.gpu_busy_ms), "ms", `CPU ${f2(g.cpu_busy_ms)} ms`)}
           ${stat("Peak hotspot", f0(g.gpu_hotspot_max), "°C")}${stat("Network", f1(g.stalls_per_hour), "stalls/h", `${f1(g.lost_per_hour)} lost/h`)}
         </div>
-        <div class="chart short" id="gt${i}"></div>
+        <div class="chart game-trend" id="gt${i}"></div>
       </div>`).join("") : `<div class="card empty">No matches in this range.</div>`}</div>`;
   bindFilters();
-  d.games.forEach((g, i) => chart(`gt${i}`, { grid: { left: 40, right: 10, top: 26, bottom: 22 }, xAxis: tAxis(), yAxis: yAxis({ scale: true }),
-    series: [line("Avg FPS", trendPoints(g.trend, 1, (d.session_gap_min || 45) * 60), gameColor(g.game), { showSymbol: true, symbolSize: 5 }),
-      line("1% low", trendPoints(g.trend, 2, (d.session_gap_min || 45) * 60), gameColor(g.game) + "88", { showSymbol: true, symbolSize: 4, lineStyle: { width: 1, type: "dashed", color: gameColor(g.game) } })] }));
+  document.getElementById("game-axis").onchange = e => { state.gameAxis = e.target.value; localSet("gameAxis", state.gameAxis); route(); };
+  d.games.forEach((g, i) => chart(`gt${i}`, gameTrendOption(g, d.session_gap_min || 45)));
+
+}
+
+function gameTrendOption(g, gapMinutes = 45, mode = state.gameAxis) {
+  const rows = [...g.trend].sort((a,b) => a[0] - b[0]);
+  const equal = mode !== "time";
+  return { grid: { left: 42, right: 12, top: 30, bottom: rows.length > 20 ? 64 : 40 },
+    xAxis: equal ? { type: "category", data: rows.map(r => `${day(r[0])} ${clock(r[0])}`),
+      axisLabel: {color:C.faint,fontSize:10,hideOverlap:true}, axisLine: {lineStyle:{color:C.line}} } : tAxis(),
+    yAxis: yAxis({scale:true}),
+    dataZoom: rows.length > 20 ? [{type:"slider",height:16,bottom:0,borderColor:C.line,textStyle:{color:C.muted},showDetail:false}] : [],
+    series: [line("Avg FPS", equal ? rows.map(r => r[1]) : trendPoints(rows,1,gapMinutes*60), gameColor(g.game), {smooth:false,showSymbol:true,symbolSize:5}),
+      line("1% low", equal ? rows.map(r => r[2]) : trendPoints(rows,2,gapMinutes*60), C.blue, {smooth:false,showSymbol:true,symbolSize:4,lineStyle:{width:1,type:"dashed",color:C.blue}})] };
+}
+
+async function mountTagEditor(scope, ids = [], current = "") {
+  const el = document.getElementById("tag-editor");
+  if (!el) return;
+  try {
+    const config = await api("/api/labels");
+    if (!el.isConnected) return;
+    const value = scope === "future" ? config.profile || "" : current === "unlabelled" ? "" : current;
+    const notice = state.tagNotice; state.tagNotice = "";
+    el.innerHTML = `<details class="card pad tag-editor" ${scope === "future" || notice ? "open" : ""}><summary>${scope === "future" ? "Tag future matches" : `Edit tuning tag · ${ids.length === 1 ? "this match" : `${ids.length} matches in this session`}`}</summary>
+      <p class="muted">${scope === "future" ? "Overrides the collector tag for matches starting after you save. Past matches keep their tags." : "Updates dashboard labels and comparisons. The collector’s original tag is retained."} Tags describe your settings; they do not change clocks or voltages.</p>
+      ${config.editing_enabled ? `<form class="tag-form"><label>Tuning tag<input name="profile" list="tuning-tags" maxlength="128" value="${esc(value)}" placeholder="Choose or enter a tag" required></label>
+      <datalist id="tuning-tags"><option value="stock"><option value="undervolt"><option value="overclock"><option value="overclock + undervolt"></datalist>
+      <label>Editing key<input name="key" type="password" autocomplete="off" placeholder="${state.editingKey ? "Key remembered in this tab" : "Server editing key"}"></label>
+      <div class="tag-actions"><button type="submit">Save tag</button><button type="button" class="reset-tag">${scope === "future" ? "Use collector tags" : "Remove web override"}</button></div></form>` : '<p class="muted">Web editing is disabled. The server owner can enable it with PLAYSCOPE_EDIT_TOKEN and a persistent data directory.</p>'}
+      <p class="tag-status" role="status">${esc(notice)}</p></details>`;
+    const form = el.querySelector("form"); if (!form) return;
+    const submit = async reset => {
+      const status = el.querySelector(".tag-status");
+      const key = form.elements.key.value || state.editingKey;
+      if (!key) { status.textContent = "Enter the server editing key."; form.elements.key.focus(); return; }
+      const profile = reset ? null : form.elements.profile.value.trim();
+      if (!reset && !profile) { status.textContent = "Choose or enter a tuning tag."; return; }
+      form.querySelectorAll("button").forEach(b => b.disabled = true);
+      try {
+        await api("/api/labels", {method:"POST",headers:{"Content-Type":"application/json","Authorization":`Bearer ${key}`},body:JSON.stringify({scope,match_ids:ids,profile})});
+        state.editingKey = key;
+        state.tagNotice = reset ? "Web override removed." : scope === "future" ? `Future matches will be tagged ${profile}.` : `Tag saved for ${ids.length} ${ids.length === 1 ? "match" : "matches"}.`;
+        await route();
+      } catch(e) { status.textContent = e.message; form.querySelectorAll("button").forEach(b => b.disabled = false); }
+    };
+    form.onsubmit = e => { e.preventDefault(); submit(false); };
+    form.querySelector(".reset-tag").onclick = () => submit(true);
+  } catch(e) { if (el.isConnected) el.innerHTML = `<p class="error">Tuning tags could not be loaded: ${esc(e.message)}</p>`; }
 }
 
 function comparisonQuery(kind) {
@@ -453,9 +502,9 @@ async function viewProfiles() {
   const controls = comparisonControls("profiles", d.options, rows, "profile");
   const base = rows.find(r => r.profile === state.baseline.profiles);
   const dl = (a, b, hi = true) => (base && a !== b ? pctDelta(a, b, hi) : "");
-  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Set a tuning profile in PlayScope’s Server settings before a match, e.g. <span class="mono">stock</span> or <span class="mono">uv-1050mV</span>. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
+  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Set a tag for future matches below, or edit a match/session to correct its tag. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
     <div class="tabs">${games.map((g) => `<button aria-pressed="${g === state.tab}" class="${g === state.tab ? "on" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-    ${controls}
+    <div id="tag-editor"></div>${controls}
     ${rows.length ? `${rows.length < 2 ? `<div class="card insight"><h2>One profile recorded</h2><p>Record matches with another tuning profile to compare results. Current readings are shown below.</p></div>` : `<div class="card pad" style="margin-bottom:14px"><h2>${esc(state.tab)} by profile <span class="muted">for a fair test, play the same mode a few times on each</span></h2><div class="chart tall" id="pc"></div></div>`}
     <div class="card tablewrap"><table><thead><tr><th class="l">Profile</th><th>Matches</th><th>Played</th><th>Avg FPS</th><th>1% low</th><th>0.1% low</th><th>GPU clock</th><th>GPU V</th><th>GPU W</th><th>Hotspot avg / max</th><th>GPU fan</th><th>CPU W</th><th>CPU clock</th><th>CPU max</th><th>Latency</th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="l">${r.profile === "unlabelled" ? `<span class="muted">unlabelled</span>` : chip(r.profile, "prof")}</td><td>${r.count}</td><td>${dur(r.minutes)}</td>
@@ -468,6 +517,7 @@ async function viewProfiles() {
   bindFilters();
   document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { state.tab = b.dataset.g; route(); });
   bindComparison("profiles");
+  mountTagEditor("future");
   if (rows.length < 2) return;
   chart("pc", {
     xAxis: { type: "category", data: rows.map((r) => r.profile), axisLabel: { color: C.muted }, axisLine: { lineStyle: { color: C.line } } },

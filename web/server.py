@@ -1,4 +1,4 @@
-"""PlayScope web: a small read-only API over InfluxDB plus the static UI. Python stdlib only.
+"""PlayScope web: read-only InfluxDB queries, separate tuning labels and a static UI. Python stdlib only.
 
 Data comes from PlayScope (formerly Hopwatch) on Lumi (hopwatch_match = one row per match, hopwatch_second = one row per second).
 Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN.
@@ -7,7 +7,11 @@ Run locally: INFLUX_URL=http://192.168.1.10:8086 INFLUX_TOKEN=... python3 server
 from __future__ import annotations
 
 import csv
+from contextlib import contextmanager
 import io
+import hmac
+import sqlite3
+import unicodedata
 import json
 import os
 import statistics
@@ -26,6 +30,8 @@ PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
 STATIC = Path(__file__).parent / "static"
+LABELS_PATH = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data")) / "labels.sqlite3"
+EDIT_TOKEN = os.environ.get("PLAYSCOPE_EDIT_TOKEN", "")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -72,6 +78,80 @@ def to_unix(t) -> int:
     return int(datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp())
 
 
+# ---------- tuning labels (separate from read-only InfluxDB) ----------
+
+@contextmanager
+def labels_db():
+    LABELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(LABELS_PATH, timeout=5)
+    db.execute("CREATE TABLE IF NOT EXISTS overrides (match_id INTEGER PRIMARY KEY, profile TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS defaults (effective_from INTEGER PRIMARY KEY, profile TEXT)")
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def label_config() -> dict:
+    if not LABELS_PATH.exists():
+        return {"editing_enabled": bool(EDIT_TOKEN), "profile": None}
+    with labels_db() as db:
+        row = db.execute("SELECT profile FROM defaults WHERE effective_from <= ? ORDER BY effective_from DESC LIMIT 1", (int(time.time()),)).fetchone()
+    return {"editing_enabled": bool(EDIT_TOKEN), "profile": row[0] if row else None}
+
+
+def apply_labels(ms: list[dict]) -> list[dict]:
+    if not LABELS_PATH.exists():
+        return ms
+    with labels_db() as db:
+        overrides = dict(db.execute("SELECT match_id, profile FROM overrides"))
+        defaults = list(db.execute("SELECT effective_from, profile FROM defaults ORDER BY effective_from"))
+    from bisect import bisect_right
+    starts = [row[0] for row in defaults]
+    for m in ms:
+        recorded = m.get("profile") or "unlabelled"
+        m["recorded_profile"] = recorded
+        m["profile_source"] = "collector"
+        i = bisect_right(starts, m["start"]) - 1
+        if i >= 0 and defaults[i][1] is not None:
+            m["profile"] = defaults[i][1]
+            m["profile_source"] = "web_default"
+        if m["id"] in overrides:
+            m["profile"] = overrides[m["id"]]
+            m["profile_source"] = "match_override"
+    return ms
+
+
+def save_labels(body: dict) -> int:
+    if not isinstance(body, dict):
+        raise ValueError("Expected a JSON object.")
+    profile = body.get("profile")
+    if profile is not None:
+        if not isinstance(profile, str):
+            raise ValueError("Tuning tag must be text.")
+        profile = profile.strip()
+        if not profile or len(profile) > 128 or any(unicodedata.category(c).startswith("C") for c in profile):
+            raise ValueError("Use a tuning tag of 1–128 characters on a single line.")
+    scope = body.get("scope")
+    ids = body.get("match_ids")
+    if scope != "future":
+        if scope != "matches" or not isinstance(ids, list) or not 1 <= len(ids) <= 500 or any(type(i) is not int or i <= 0 for i in ids):
+            raise ValueError("Choose 1–500 matches to label.")
+        known = {m["id"] for m in matches(None)}
+        if not set(ids) <= known:
+            raise ValueError("One or more matches no longer exist. Reload this page.")
+    with labels_db() as db:
+        if scope == "future":
+            db.execute("INSERT OR REPLACE INTO defaults VALUES (?, ?)", (int(time.time()), profile))
+            return 0
+        if profile is None:
+            db.executemany("DELETE FROM overrides WHERE match_id = ?", [(i,) for i in set(ids)])
+        else:
+            db.executemany("INSERT OR REPLACE INTO overrides VALUES (?, ?)", [(i, profile) for i in set(ids)])
+    return len(set(ids))
+
+
 # ---------- matches, sessions, groups ----------
 
 def matches(days: float | None = None, game: str | None = None) -> list[dict]:
@@ -88,7 +168,7 @@ def matches(days: float | None = None, game: str | None = None) -> list[dict]:
         m.setdefault("region", "")
         m.setdefault("gpu_driver", "unknown")
         m["profile"] = m.get("profile") or "unlabelled"
-    return rows
+    return apply_labels(rows)
 
 
 def sessions_of(ms: list[dict]) -> list[dict]:
@@ -200,6 +280,7 @@ def match_detail(mid: int) -> dict | None:
                 cols.append(k)
     # Column-oriented: smaller and what the charts want.
     series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile")}
+    apply_labels([m])
     return {"match": m, "series": series}
 
 
@@ -242,11 +323,33 @@ class Handler(BaseHTTPRequestHandler):
     def json(self, obj, code=200):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
+    def do_POST(self):
+        if urlparse(self.path).path != "/api/labels":
+            self.json({"error": "unknown endpoint"}, 404)
+            return
+        supplied = self.headers.get("Authorization", "")
+        if not EDIT_TOKEN or not hmac.compare_digest(supplied.encode(), ("Bearer " + EDIT_TOKEN).encode()):
+            self.json({"error": "Enter a valid editing key to change tuning tags."}, 403)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
+                raise ValueError("Send a JSON request smaller than 8 KB.")
+            body = json.loads(self.rfile.read(size))
+            count = save_labels(body)
+            self.json({"saved": True, "count": count, **label_config()})
+        except (ValueError, UnicodeDecodeError) as e:
+            self.json({"error": str(e)}, 400)
+        except Exception:
+            self.json({"error": "Could not save tuning tags. Check the server data directory."}, 500)
+
     def do_GET(self):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
-            if u.path == "/api/overview":
+            if u.path == "/api/labels":
+                self.json(label_config())
+            elif u.path == "/api/overview":
                 ms = matches(days_param(p), p.get("game", [None])[0])
                 self.json({"summary": summary(ms), "sessions": sessions_of(ms)[:30],
                            "games": sorted({m["game"] for m in ms}), "session_gap_min": SESSION_GAP // 60})
