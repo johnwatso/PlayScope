@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.revision=$VCS_REF \
       org.opencontainers.image.source="https://github.com/johnwatso/PlayScope"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080
 WORKDIR /app
-COPY web/server.py ./server.py
+COPY web/server.py web/regions.py web/region_data.py web/regions.tsv ./
 COPY web/static/ ./static/
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532

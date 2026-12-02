@@ -41,3 +41,19 @@ test('game charts omit inactive days by default and preserve an elapsed-time opt
   assert.equal(timed.xAxis.type, 'time');
   assert.equal(timed.series[0].data[1][1], null);
 });
+
+test('server ordering prioritises avoidance evidence without penalising missing ping', () => {
+  const result=run('sortedServers([{count:1,last:1,assessment:{priority:1},network_metrics:{loss_pct:null,ping_ms:null}},{count:5,last:2,assessment:{priority:3},network_metrics:{loss_pct:2,ping_ms:null}},{count:5,last:3,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:0}}],"worst")');
+  assert.equal(result[0].assessment.priority,3);
+  assert.equal(result[2].assessment.priority,0);
+  const best=run('sortedServers([{count:5,last:1,assessment:{priority:2},network_metrics:{loss_pct:2,ping_ms:10}},{count:5,last:1,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:null}}],"best")');
+  assert.equal(best[0].assessment.priority,0);
+});
+test('recommendations explain their status without invented health percentages', () => {
+  const output=run('serverAssessment({status:"avoid",label:"Consider blocking",matches:6,sessions:3})');
+  assert.ok(output.includes('Consider blocking'));
+  assert.ok(output.includes('6 measured matches'));
+  assert.ok(!output.includes('/100'));
+  assert.ok(!output.includes('score-track'));
+  assert.ok(run('serverAssessment({status:"insufficient",label:"<script>",matches:1,sessions:1})').includes('&lt;script&gt;'));
+});
