@@ -50,72 +50,39 @@ class ComparisonTests(unittest.TestCase):
         trend = server.grouped(self.matches, "game")[0]["trend"]
         self.assertEqual(trend[0], [1000, 200, None, 1600])
 
-class LabelTests(unittest.TestCase):
-    def setUp(self):
-        import tempfile
+class CollectorLabelTests(unittest.TestCase):
+    def test_matches_preserve_collector_profile(self):
         from unittest.mock import patch
-        self.temp = tempfile.TemporaryDirectory()
-        self.path = Path(self.temp.name) / 'labels.sqlite3'
-        self.path_patch = patch.object(server, 'LABELS_PATH', self.path)
-        self.path_patch.start()
-        self.rows = [match(1000), match(2000)]
-        self.matches_patch = patch.object(server, 'matches', return_value=[m.copy() for m in self.rows])
-        self.matches_patch.start()
+        rows = [dict(_time="2026-12-01T00:00:00Z", game="Test", profile="overclock + undervolt", tuning_source="AMD ADLX")]
+        with patch.object(server, "flux", return_value=rows):
+            result = server.matches()
+        self.assertEqual(result[0]["profile"], "overclock + undervolt")
+        self.assertEqual(result[0]["tuning_source"], "AMD ADLX")
 
-    def tearDown(self):
-        self.matches_patch.stop()
-        self.path_patch.stop()
-        self.temp.cleanup()
-
-    def test_future_tags_use_match_start_and_reset_does_not_relabel_history(self):
+    def test_match_detail_retains_uploaded_profile_and_tuning_values(self):
         from unittest.mock import patch
-        with patch.object(server.time, 'time', return_value=1500):
-            server.save_labels({'scope': 'future', 'profile': 'undervolt'})
-        with patch.object(server.time, 'time', return_value=2500):
-            server.save_labels({'scope': 'future', 'profile': None})
-        rows = server.apply_labels([*map(dict, self.rows), match(3000)])
-        self.assertEqual([r['profile'] for r in rows], ['stock', 'undervolt', 'stock'])
-        self.assertEqual(rows[1]['recorded_profile'], 'stock')
+        row = dict(_time="2026-12-01T00:00:00Z", game="Test", profile="stock", tuning_voltage_mv="-80")
+        with patch.object(server, "flux", side_effect=[[row], []]):
+            result = server.match_detail(1000)
+        self.assertEqual(result["match"]["profile"], "stock")
+        self.assertEqual(result["match"]["tuning_voltage_mv"], "-80")
 
-    def test_match_override_is_reversible_and_used_in_comparisons(self):
-        server.save_labels({'scope': 'matches', 'match_ids': [1000, 2000], 'profile': 'overclock + undervolt'})
-        rows = server.apply_labels(list(map(dict, self.rows)))
-        self.assertEqual(rows[0]['profile_source'], 'match_override')
-        self.assertEqual(server.comparison_data(rows, 'profile', {})['profiles'][0]['profile'], 'overclock + undervolt')
-        server.save_labels({'scope': 'matches', 'match_ids': [1000], 'profile': None})
-        self.assertEqual(server.apply_labels([dict(self.rows[0])])[0]['profile'], 'stock')
-
-    def test_invalid_payloads_do_not_write(self):
-        for body in [[], {}, {'scope':'future','profile':'a\nb'}, {'scope':'future','profile':'a'*129},
-                     {'scope':'matches','profile':'stock','match_ids':[True]},
-                     {'scope':'matches','profile':'stock','match_ids':[9999]}]:
-            with self.assertRaises(ValueError):
-                server.save_labels(body)
-        self.assertFalse(self.path.exists())
-
-    def test_editing_endpoint_requires_key_and_persists_across_requests(self):
-        import json, threading, urllib.request, urllib.error
-        from unittest.mock import patch
-        http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+    def test_label_editing_is_removed(self):
+        import threading, urllib.request, urllib.error
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         thread = threading.Thread(target=http.serve_forever, daemon=True)
-        with patch.object(server, 'EDIT_TOKEN', 'fixture-key'):
-            thread.start()
-            url = f'http://127.0.0.1:{http.server_port}/api/labels'
-            def request(key):
-                return urllib.request.Request(url, json.dumps({'scope':'matches','match_ids':[1000],'profile':'undervolt'}).encode(),
-                                              {'Content-Type':'application/json','Authorization':'Bearer '+key})
-            try:
+        thread.start()
+        url = f"http://127.0.0.1:{http.server_port}/api/labels"
+        try:
+            for request, code in [(url, 404), (urllib.request.Request(url, b'{}', method="POST"), 405)]:
                 with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(request('wrong'))
-                self.assertEqual(error.exception.code, 403)
-                self.assertFalse(self.path.exists())
-                with urllib.request.urlopen(request('fixture-key')) as response:
-                    self.assertTrue(json.load(response)['saved'])
-                self.assertEqual(server.apply_labels([dict(self.rows[0])])[0]['profile'], 'undervolt')
-            finally:
-                http.shutdown()
-                http.server_close()
-                thread.join()
+                    urllib.request.urlopen(request)
+                self.assertEqual(error.exception.code, code)
+                error.exception.close()
+        finally:
+            http.shutdown()
+            http.server_close()
+            thread.join()
 
 
 if __name__ == "__main__":

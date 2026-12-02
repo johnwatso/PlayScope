@@ -1,7 +1,7 @@
 ## Unreleased
 
 - Games charts default to equal match spacing so inactive days do not compress the plotted data; elapsed-time spacing remains optional.
-- Added native tuning-tag presets, future web tags, and reversible match/session relabelling. Web changes require an editing key and persist separately from InfluxDB.
+- Tuning labels are owned and uploaded by the Windows app. Added read-only automatic AMD GPU OC/UV detection; removed dashboard label editing, editing keys and web overrides.
 - Clarified that PresentMon mouse/keyboard input-latency metrics do not measure native controller input-to-photon latency.
 
 - Redesigned dashboard with a desktop sidebar, session chart, responsive match cards and readable metric explanations.

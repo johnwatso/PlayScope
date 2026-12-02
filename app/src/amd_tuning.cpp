@@ -1,0 +1,129 @@
+// Read-only AMD driver snapshot, isolated by the caller in a short-lived child process.
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include "ADLX.h"
+#include "IGPUTuning.h"
+#include "IGPUAutoTuning.h"
+#include "IGPUManualGFXTuning.h"
+#include "IGPUManualVRAMTuning.h"
+#include "IGPUPresetTuning.h"
+using namespace adlx;
+
+template<class T> struct Ref {
+    T* p = nullptr;
+    ~Ref() { if (p) p->Release(); }
+    T* operator->() { return p; }
+};
+struct Output {
+    char* buf; size_t cap, len = 0;
+    Output(char* buffer, size_t capacity) : buf(buffer), cap(capacity) {}
+    void add(const char* fmt, ...) {
+        if (len >= cap) return;
+        va_list args; va_start(args, fmt);
+        int n = vsnprintf(buf + len, cap - len, fmt, args); va_end(args);
+        if (n > 0) len += (size_t)n < cap - len ? (size_t)n : cap - len - 1;
+    }
+    void number(const char* key, ADLX_RESULT result, adlx_int value) {
+        if (ADLX_SUCCEEDED(result)) add("\t%s=%d", key, value);
+    }
+    void flag(const char* key, ADLX_RESULT result, adlx_bool value) {
+        if (ADLX_SUCCEEDED(result)) add("\t%s=%s", key, value ? "true" : "false");
+    }
+};
+
+static void snapshot(IADLXSystem* system, Output& out) {
+    Ref<IADLXGPUList> list;
+    if (!ADLX_SUCCEEDED(system->GetGPUs(&list.p))) return;
+    Ref<IADLXGPU> selected;
+    unsigned count = 0;
+    for (adlx_uint i = list->Begin(); i < list->End(); ++i) {
+        Ref<IADLXGPU> gpu;
+        ADLX_GPU_TYPE type = GPUTYPE_UNDEFINED;
+        if (ADLX_SUCCEEDED(list->At(i, &gpu.p)) && ADLX_SUCCEEDED(gpu->Type(&type)) && type == GPUTYPE_DISCRETE) {
+            ++count;
+            if (!selected.p) { selected.p = gpu.p; gpu.p = nullptr; }
+        }
+    }
+    // Never silently choose among several AMD discrete adapters.
+    if (count != 1) { out.add("\ttuning_status=%s", count ? "multiple AMD GPUs" : "no AMD discrete GPU"); return; }
+    Ref<IADLXGPUTuningServices> tuning;
+    if (!ADLX_SUCCEEDED(system->GetGPUTuningServices(&tuning.p))) return;
+    const char* name = nullptr;
+    if (ADLX_SUCCEEDED(selected->Name(&name)) && name) {
+        out.add("\ttuning_gpu=");
+        for (const unsigned char* c = (const unsigned char*)name; *c; ++c) out.add("%c", *c < 32 ? ' ' : *c);
+    }
+    out.add("\ttuning_status=available");
+    adlx_bool b = false; ADLX_RESULT r;
+    r = tuning->IsAtFactory(selected.p, &b); out.flag("tuning_factory", r, b);
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXGPUAutoTuning> automatic;
+        if (ADLX_SUCCEEDED(tuning->GetAutoTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXGPUAutoTuning::IID(), (void**)&automatic.p))) {
+            r = automatic->IsCurrentUndervoltGPU(&b); out.flag("tuning_auto_uv", r, b);
+            r = automatic->IsCurrentOverclockGPU(&b); out.flag("tuning_auto_oc", r, b);
+            r = automatic->IsCurrentOverclockVRAM(&b); out.flag("tuning_auto_vram_oc", r, b);
+        }
+    }
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXManualGraphicsTuning2> gfx;
+        Ref<IADLXManualGraphicsTuning2_1> defaults;
+        if (ADLX_SUCCEEDED(tuning->GetManualGFXTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXManualGraphicsTuning2::IID(), (void**)&gfx.p))) {
+            adlx_int v = 0;
+            r = gfx->GetGPUVoltage(&v); out.number("tuning_voltage_mv", r, v);
+            r = gfx->GetGPUMaxFrequency(&v); out.number("tuning_max_frequency_mhz", r, v);
+            r = gfx->GetGPUMinFrequency(&v); out.number("tuning_min_frequency_mhz", r, v);
+            if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualGraphicsTuning2_1::IID(), (void**)&defaults.p))) {
+                r = defaults->GetGPUVoltageDefault(&v); out.number("tuning_default_voltage_mv", r, v);
+                r = defaults->GetGPUMaxFrequencyDefault(&v); out.number("tuning_default_max_frequency_mhz", r, v);
+            }
+        }
+    }
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXManualVRAMTuning2> vram;
+        Ref<IADLXManualVRAMTuning2_1> defaults;
+        if (ADLX_SUCCEEDED(tuning->GetManualVRAMTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXManualVRAMTuning2::IID(), (void**)&vram.p))) {
+            adlx_int v = 0;
+            r = vram->GetMaxVRAMFrequency(&v); out.number("tuning_vram_max_mhz", r, v);
+            if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualVRAMTuning2_1::IID(), (void**)&defaults.p))) {
+                r = defaults->GetMaxVRAMFrequencyDefault(&v); out.number("tuning_default_vram_max_mhz", r, v);
+            }
+        }
+    }
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXGPUPresetTuning> preset;
+        if (ADLX_SUCCEEDED(tuning->GetPresetTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXGPUPresetTuning::IID(), (void**)&preset.p))) {
+            if (ADLX_SUCCEEDED(preset->IsCurrentRage(&b)) && b) out.add("\ttuning_preset=rage");
+            else if (ADLX_SUCCEEDED(preset->IsCurrentTurbo(&b)) && b) out.add("\ttuning_preset=turbo");
+            else if (ADLX_SUCCEEDED(preset->IsCurrentPowerSaver(&b)) && b) out.add("\ttuning_preset=power saver");
+            else if (ADLX_SUCCEEDED(preset->IsCurrentQuiet(&b)) && b) out.add("\ttuning_preset=quiet");
+            else if (ADLX_SUCCEEDED(preset->IsCurrentBalanced(&b)) && b) out.add("\ttuning_preset=balanced");
+        }
+    }
+}
+
+extern "C" void playscope_amd_snapshot(char* buf, size_t cap) {
+    if (!cap) return;
+    buf[0] = 0;
+    Output out{buf, cap};
+    out.add("info\ttuning_status=AMD ADLX unavailable");
+    // Use only the installed system driver, never DLLs beside the app or in the working directory.
+    HMODULE dll = LoadLibraryExW(ADLX_DLL_NAMEW, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return;
+    auto init = (ADLXInitialize_Fn)GetProcAddress(dll, ADLX_INIT_FUNCTION_NAME);
+    auto terminate = (ADLXTerminate_Fn)GetProcAddress(dll, ADLX_TERMINATE_FUNCTION_NAME);
+    IADLXSystem* system = nullptr;
+    if (init && terminate && ADLX_SUCCEEDED(init(ADLX_FULL_VERSION, &system))) {
+        snapshot(system, out); // Ref objects release before ADLXTerminate.
+        terminate();
+    }
+    FreeLibrary(dll);
+}

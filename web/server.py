@@ -1,4 +1,4 @@
-"""PlayScope web: read-only InfluxDB queries, separate tuning labels and a static UI. Python stdlib only.
+"""PlayScope web: read-only InfluxDB queries and a static UI. Tuning labels come from the collector. Python stdlib only.
 
 Data comes from PlayScope (formerly Hopwatch) on Lumi (hopwatch_match = one row per match, hopwatch_second = one row per second).
 Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN.
@@ -7,20 +7,20 @@ Run locally: INFLUX_URL=http://192.168.1.10:8086 INFLUX_TOKEN=... python3 server
 from __future__ import annotations
 
 import csv
-from contextlib import contextmanager
 import io
-import hmac
-import sqlite3
-import unicodedata
 import json
 import os
 import statistics
+import sys
+import math
 import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+sys.path.insert(0, str(Path(__file__).parent))
+import regions
 
 INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/")
 ORG = os.environ.get("INFLUX_ORG", "home")
@@ -30,8 +30,6 @@ PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
 STATIC = Path(__file__).parent / "static"
-LABELS_PATH = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data")) / "labels.sqlite3"
-EDIT_TOKEN = os.environ.get("PLAYSCOPE_EDIT_TOKEN", "")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -78,80 +76,6 @@ def to_unix(t) -> int:
     return int(datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp())
 
 
-# ---------- tuning labels (separate from read-only InfluxDB) ----------
-
-@contextmanager
-def labels_db():
-    LABELS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(LABELS_PATH, timeout=5)
-    db.execute("CREATE TABLE IF NOT EXISTS overrides (match_id INTEGER PRIMARY KEY, profile TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS defaults (effective_from INTEGER PRIMARY KEY, profile TEXT)")
-    try:
-        with db:
-            yield db
-    finally:
-        db.close()
-
-
-def label_config() -> dict:
-    if not LABELS_PATH.exists():
-        return {"editing_enabled": bool(EDIT_TOKEN), "profile": None}
-    with labels_db() as db:
-        row = db.execute("SELECT profile FROM defaults WHERE effective_from <= ? ORDER BY effective_from DESC LIMIT 1", (int(time.time()),)).fetchone()
-    return {"editing_enabled": bool(EDIT_TOKEN), "profile": row[0] if row else None}
-
-
-def apply_labels(ms: list[dict]) -> list[dict]:
-    if not LABELS_PATH.exists():
-        return ms
-    with labels_db() as db:
-        overrides = dict(db.execute("SELECT match_id, profile FROM overrides"))
-        defaults = list(db.execute("SELECT effective_from, profile FROM defaults ORDER BY effective_from"))
-    from bisect import bisect_right
-    starts = [row[0] for row in defaults]
-    for m in ms:
-        recorded = m.get("profile") or "unlabelled"
-        m["recorded_profile"] = recorded
-        m["profile_source"] = "collector"
-        i = bisect_right(starts, m["start"]) - 1
-        if i >= 0 and defaults[i][1] is not None:
-            m["profile"] = defaults[i][1]
-            m["profile_source"] = "web_default"
-        if m["id"] in overrides:
-            m["profile"] = overrides[m["id"]]
-            m["profile_source"] = "match_override"
-    return ms
-
-
-def save_labels(body: dict) -> int:
-    if not isinstance(body, dict):
-        raise ValueError("Expected a JSON object.")
-    profile = body.get("profile")
-    if profile is not None:
-        if not isinstance(profile, str):
-            raise ValueError("Tuning tag must be text.")
-        profile = profile.strip()
-        if not profile or len(profile) > 128 or any(unicodedata.category(c).startswith("C") for c in profile):
-            raise ValueError("Use a tuning tag of 1–128 characters on a single line.")
-    scope = body.get("scope")
-    ids = body.get("match_ids")
-    if scope != "future":
-        if scope != "matches" or not isinstance(ids, list) or not 1 <= len(ids) <= 500 or any(type(i) is not int or i <= 0 for i in ids):
-            raise ValueError("Choose 1–500 matches to label.")
-        known = {m["id"] for m in matches(None)}
-        if not set(ids) <= known:
-            raise ValueError("One or more matches no longer exist. Reload this page.")
-    with labels_db() as db:
-        if scope == "future":
-            db.execute("INSERT OR REPLACE INTO defaults VALUES (?, ?)", (int(time.time()), profile))
-            return 0
-        if profile is None:
-            db.executemany("DELETE FROM overrides WHERE match_id = ?", [(i,) for i in set(ids)])
-        else:
-            db.executemany("INSERT OR REPLACE INTO overrides VALUES (?, ?)", [(i, profile) for i in set(ids)])
-    return len(set(ids))
-
-
 # ---------- matches, sessions, groups ----------
 
 def matches(days: float | None = None, game: str | None = None) -> list[dict]:
@@ -168,7 +92,8 @@ def matches(days: float | None = None, game: str | None = None) -> list[dict]:
         m.setdefault("region", "")
         m.setdefault("gpu_driver", "unknown")
         m["profile"] = m.get("profile") or "unlabelled"
-    return apply_labels(rows)
+        regions.enrich(m)
+    return rows
 
 
 def sessions_of(ms: list[dict]) -> list[dict]:
@@ -268,6 +193,8 @@ def match_detail(mid: int) -> dict | None:
     m["start"] = to_unix(m.pop("_time"))
     m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
     m["id"] = m["start"]
+    m["profile"] = m.get("profile") or "unlabelled"
+    regions.enrich(m)
     secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
@@ -280,7 +207,6 @@ def match_detail(mid: int) -> dict | None:
                 cols.append(k)
     # Column-oriented: smaller and what the charts want.
     series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile")}
-    apply_labels([m])
     return {"match": m, "series": series}
 
 
@@ -294,11 +220,40 @@ def live() -> dict:
         return {"live": False}
     r = rows[0]
     r["t"] = to_unix(r.pop("_time"))
+    regions.enrich(r)
     hist = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -3m)
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "fps" or r._field == "gpu_hotspot" or r._field == "rx_pps"))
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group() |> sort(columns: ["_time"])''')
     return {"live": time.time() - r["t"] < LIVE_WINDOW, "now": r, "lag_s": round(time.time() - r["t"]),
             "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
+
+
+def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
+    groups = {}
+    for m in ms:
+        ip = regions.server_ip(m.get("server"))
+        if ip is not None:
+            groups.setdefault((m["game"], str(ip)), []).append(m)
+    session_ids = {m["id"]:s["id"] for s in sessions_of(ms) for m in s["matches"]}
+    out = []
+    for (game, ip), rows in groups.items():
+        s = summary(rows)
+        bad_loss = sum((m.get("lost_packets") or 0) * 60 / m["minutes"] >= loss_limit for m in rows if (m.get("minutes") or 0) > 0)
+        bad_stalls = sum((m.get("stalls") or 0) * 60 / m["minutes"] >= stall_limit for m in rows if (m.get("minutes") or 0) > 0)
+        required = math.ceil(len(rows) * 2 / 3)
+        reasons = []
+        session_count = len({session_ids[m["id"]] for m in rows})
+        if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
+            if bad_loss >= required: reasons.append("Repeated packet loss")
+            if bad_stalls >= required: reasons.append("Repeated stalls")
+        out.append({**s, "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
+                    "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
+                    "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
+                    "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),
+                    "worst_gap_ms":max((m.get("worst_stall_ms") or 0 for m in rows), default=0),
+                    "match_ids":[m["id"] for m in sorted(rows,key=lambda m:-m["start"])],
+                    "recent_matches":[{k:m.get(k) for k in ("id","start","minutes","fps_avg","stalls","lost_packets")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
+    return sorted(out, key=lambda r:(-bool(r["flag_reasons"]), -r["count"], -r["last"]))
 
 
 # ---------- HTTP ----------
@@ -324,31 +279,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/labels":
-            self.json({"error": "unknown endpoint"}, 404)
-            return
-        supplied = self.headers.get("Authorization", "")
-        if not EDIT_TOKEN or not hmac.compare_digest(supplied.encode(), ("Bearer " + EDIT_TOKEN).encode()):
-            self.json({"error": "Enter a valid editing key to change tuning tags."}, 403)
-            return
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
-                raise ValueError("Send a JSON request smaller than 8 KB.")
-            body = json.loads(self.rfile.read(size))
-            count = save_labels(body)
-            self.json({"saved": True, "count": count, **label_config()})
-        except (ValueError, UnicodeDecodeError) as e:
-            self.json({"error": str(e)}, 400)
-        except Exception:
-            self.json({"error": "Could not save tuning tags. Check the server data directory."}, 500)
+        self.json({"error": "Dashboard is read-only. Set tuning labels in the Windows app."}, 405)
 
     def do_GET(self):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
-            if u.path == "/api/labels":
-                self.json(label_config())
+            if u.path == "/api/network":
+                minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
+                stalls = max(1.0, min(1000000.0, float(p.get("stalls", ["120"])[0])))
+                loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"servers":server_networks(ms, minimum, stalls, loss), "region_data":regions.status(),
+                           "games":sorted({m["game"] for m in ms}), "rules":{"minimum":minimum,"stalls":stalls,"loss":loss}})
             elif u.path == "/api/overview":
                 ms = matches(days_param(p), p.get("game", [None])[0])
                 self.json({"summary": summary(ms), "sessions": sessions_of(ms)[:30],
@@ -391,5 +334,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    regions.start_updates()
     print(f"PlayScope web on :{PORT} -> {INFLUX} ({ORG}/{BUCKET})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

@@ -20,6 +20,7 @@ mod perf;
 mod push;
 mod week;
 mod settings;
+mod tuning;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -231,11 +232,11 @@ const SECONDS_HEADER: &str = "time,server,rx_pps,tx_pps,max_rx_gap_ms,max_tx_gap
     gpu_fan_pct,gpu_memory_temp,ram_load,sensor_poll_ms,fan_1_rpm,fan_2_rpm,fan_3_rpm,fan_4_rpm,fan_5_rpm,fan_6_rpm,fan_7_rpm,fan_8_rpm";
 
 /// The tuning profile from push.ini ("profile=uv-1050mV"), tagged on every match so the UI can compare
-/// stock vs undervolt etc. Read when a match starts. Empty = unlabelled.
+/// stock vs undervolt etc. Read when a match starts. Auto/empty uses AMD driver detection.
 fn current_profile() -> String {
     std::fs::read_to_string(data_dir().join("push.ini")).unwrap_or_default().lines()
         .filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "profile")
-        .map(|(_, v)| v.trim().replace([',', '"'], " ")).unwrap_or_default()
+        .map(|(_, v)| v.trim().replace([',', '"'], " ")).unwrap_or_else(|| "auto".into())
 }
 // Display-side numbers from PresentMon (column names differ a little between versions, so try each).
 const PM_DISPLAY_MS: &[&str] = &["pm_between_display_change_ms"];
@@ -285,6 +286,9 @@ fn matches_header() -> String { format!("{}{PERF_HEADER}", week::Match::HEADER) 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profile: &str) {
     if m.secs < 60 { return }
     let p = p.as_ref();
+    let configured_profile = profile;
+    let profile = tuning::profile(profile, &p.map(|p| p.info()).unwrap_or_default());
+    let profile = profile.as_str();
     let (fps, low1, low01) = (p.and_then(|p| p.frames.avg_fps()), p.and_then(|p| p.frames.low_fps(1.0)), p.and_then(|p| p.frames.low_fps(0.1)));
     let peak = |k| p.and_then(|p| p.peak(k));
     let gpu_power = p.and_then(|p| p.avg("gpu_power"));
@@ -301,7 +305,8 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or("");
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
-    let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
+    let mut diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
+    diagnostics.push(("tuning_source".into(), if configured_profile.is_empty() || configured_profile.eq_ignore_ascii_case("auto") { "AMD ADLX" } else { "manual" }.into()));
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
         .filter_map(|(k, v)| Some((k, v?))).collect();
@@ -420,7 +425,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let (stalls, lost) = (m.stalls, m.lost);
                     m.add(rx, gap);
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
-                    push_second(g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &profile);
+                    let effective_profile = tuning::profile(&profile, &perf_s.as_ref().map(|p| p.info()).unwrap_or_default());
+                    push_second(g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &effective_profile);
+                    s.push = if s.push.is_empty() { format!("GPU tuning: {effective_profile}") } else { format!("{} · GPU tuning: {effective_profile}", s.push) };
                     s.perf = perf_s.as_ref().filter(|p| p.active()).map(|p| {
                         let mut parts = vec![];
                         if let Some(f) = ps.fps { parts.push(format!("{f:.0} fps")) }
@@ -523,15 +530,16 @@ const SETTINGS_XML: &str = r##"
     <TextInput Name="bucket" MaxLength="256" Height="34"/>
     <Label Text="Write-only API token" TextSize="12"/>
     <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
-    <Label Text="Tuning tag (optional)" TextSize="12"/>
-    <TextInput Name="profile" Placeholder="stock, undervolt, overclock or a custom tag" MaxLength="128" Height="34"/>
+    <Label Text="GPU tuning label (auto detects AMD settings)" TextSize="12"/>
+    <TextInput Name="profile" Placeholder="auto, stock, undervolt, overclock or a custom tag" MaxLength="128" Height="34"/>
     <HBox Spacing="6">
+      <Button Text="Auto" OnClicked="tag.auto"/>
       <Button Text="Stock" OnClicked="tag.stock"/>
       <Button Text="Undervolt" OnClicked="tag.undervolt"/>
       <Button Text="Overclock" OnClicked="tag.overclock"/>
       <Button Text="OC + UV" OnClicked="tag.combined"/>
     </HBox>
-    <Label Text="The profile is applied from the start of your next match." TextSize="11" Color="#A6ADB9"/>
+    <Label Text="Auto reads AMD GPU settings at match start. Unsupported detection shows unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
     <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
     <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
     <HBox Spacing="8">
@@ -688,6 +696,7 @@ unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
 fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--probe-amd-tuning") { tuning::probe(); return; }
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
     let trace = start_trace(counts.clone()).ok();
@@ -733,7 +742,7 @@ fn main() {
 
         action_bind("settings.open", |_, _| show_settings());
         action_bind("settings.save", |_, _| save_settings());
-        for (action, tag) in [("tag.stock", "stock"), ("tag.undervolt", "undervolt"), ("tag.overclock", "overclock"), ("tag.combined", "overclock + undervolt")] {
+        for (action, tag) in [("tag.auto", "auto"), ("tag.stock", "stock"), ("tag.undervolt", "undervolt"), ("tag.overclock", "overclock"), ("tag.combined", "overclock + undervolt")] {
             action_bind(action, move |_, _| {
                 Rtext_input_set_text(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "profile"), cstr(tag).as_ptr());
                 settings_message("Tag selected. Save settings to apply it to future matches.");

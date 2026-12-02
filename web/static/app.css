@@ -376,21 +376,30 @@ tbody tr:nth-child(even) { background: #ffffff02; }
 .game-chart-controls { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin: -8px 0 22px; }
 .game-chart-controls label { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .game-chart-controls .muted { font-size: 11px; }
-.tag-editor { margin: 18px 0; }
-.tag-editor summary { font-size: 13px; }
-.tag-editor p { font-size: 11px; max-width: 90ch; }
-.tag-form { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
-.tag-form label { display: grid; gap: 5px; font-size: 11px; color: var(--muted); }
-.tag-form input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: inherit; min-width: 200px; max-width: 100%; }
-.tag-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.tag-actions button { padding: 10px 14px; border: 1px solid #62e4cf40; border-radius: 8px; color: var(--accent); background: #62e4cf10; font: inherit; font-size: 11px; cursor: pointer; }
-.tag-actions .reset-tag { color: var(--muted); background: none; border-color: var(--line); }
-.tag-actions button:disabled { opacity: .5; cursor: wait; }
-.tag-status { color: var(--accent); }
-@media (max-width: 600px) { .tag-form label, .tag-form input { width: 100%; min-width: 0; } .game-chart-controls label { flex-wrap: wrap; } }
+@media (max-width: 600px) { .game-chart-controls label { flex-wrap: wrap; } }
 
 .game-trend { height: 240px; }
 /* Let chart panels shrink below the canvas's previous width on resize. */
 .grid { grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .grid > *, .two > *, .three > * { min-width: 0; }
 .chart { min-width: 0; max-width: 100%; }
+.network-rules { margin-bottom: 20px; }
+.network-rules summary { font-size: 13px; }
+.network-rules p { font-size: 11px; max-width: 95ch; }
+.network-rules input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px; width: 150px; }
+.network-rules button { border: 1px solid #62e4cf40; background: #62e4cf10; color: var(--accent); border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+.server-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; margin-top: 20px; }
+.server-card header { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 10px; }
+.server-card header h2 { justify-content: start; flex-wrap: wrap; margin: 0; font-family: var(--mono); font-size: 15px; }
+.server-card header p { font-size: 11px; margin: 8px 0 0; }
+.server-flags { display: flex; flex-wrap: wrap; gap: 6px; }
+.server-metrics { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 16px; margin: 22px 0; }
+.server-metrics b { display: block; font-family:'Space Grotesk',sans-serif; font-size: 22px; font-weight: 500; }
+.server-metrics span { color: var(--muted); font-size: 10px; }
+.server-card details summary { font-size: 11px; color: var(--muted); }
+.server-history { display: grid; gap: 8px; margin-top: 12px; }
+.server-history a { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 11px; }
+@media (max-width:700px) {
+  .top nav a { flex-direction: column; gap: 4px; padding: 7px 4px; font-size: 9px; }
+  .server-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

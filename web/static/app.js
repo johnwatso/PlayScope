@@ -5,7 +5,7 @@ const C = { accent: "#62e4cf", blue: "#8799ff", violet: "#b19cff", amber: "#f5b1
   muted: "#98a7bb", faint: "#8495ac", line: "#253047", text: "#edf3fc", panel: "#111925" };
 const GAME_COLORS = [C.accent, C.blue, C.violet, C.amber, C.cyan];
 const $app = document.getElementById("app");
-const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, gameAxis: localGet("gameAxis", "matches"), editingKey: "", tagNotice: "", compare: { region: "", profile: "", gpu_driver: "" } };
+const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), compare: { region: "", profile: "", gpu_driver: "" } };
 
 // ---------- helpers ----------
 function localGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }
@@ -219,7 +219,7 @@ function sessionCard(s) {
 function matchTable(ms, id = "mt") {
   const cols = [
     ["start", "Start", (m) => `${day(m.start)} ${clock(m.start)}`, "l"], ["game", "Game", (m) => gameChip(m.game), "l"],
-    ["region", "Region", (m) => esc(m.region || "–"), "l"], ["minutes", "Length", (m) => dur(m.minutes)],
+    ["region", "Region", (m) => `<span title="${esc(m.region_provider ? `${m.region_provider} · ${m.region_code}` : m.region_source || "No provider mapping")}">${esc(m.region || "Unknown region")}</span>`, "l"], ["minutes", "Length", (m) => dur(m.minutes)],
     ["fps_avg", "Avg FPS", (m) => f0(m.fps_avg)], ["fps_1pct_low", "1% low", (m) => f0(m.fps_1pct_low)],
     ["pm_display_latency_avg", "Latency", (m) => `${f1(m.pm_display_latency_avg ?? m.pm_until_displayed_ms_avg)} ms`],
     ["dropped_pct", "Dropped", (m) => `${f1(m.dropped_pct)}%`], ["gpu_hotspot_max", "Hotspot", (m) => `${f0(m.gpu_hotspot_max)}°`],
@@ -235,7 +235,7 @@ function matchTable(ms, id = "mt") {
     const draw = () => {
       const rows = [...ms].sort((a, b) => { const value = m => key === "pm_display_latency_avg" ? (m.pm_display_latency_avg ?? m.pm_until_displayed_ms_avg) : m[key]; const x = value(a), y = value(b); if (x == null) return y == null ? 0 : 1; if (y == null) return -1; const r = isNum(x) && isNum(y) ? x - y : String(x ?? "").localeCompare(String(y ?? "")); return asc ? r : -r; });
       wrap.innerHTML = `<div class="mobile-matches"><label>Sort matches <select class="mobile-sort">${cols.map(([k,t]) => `<option value="${k}" ${k === key ? "selected" : ""}>${t}</option>`).join("")}</select></label><button class="order" aria-label="${asc ? "Sort descending" : "Sort ascending"}">${asc ? "Ascending ↑" : "Descending ↓"}</button>
-        ${rows.map(m => `<a class="card match-card" href="#/match/${m.id}"><div><b>${esc(m.game)}</b><span>${day(m.start)} ${clock(m.start)} · ${dur(m.minutes)}</span></div><div class="match-numbers"><span><b>${f0(m.fps_avg)}</b>Avg FPS</span><span><b>${f0(m.fps_1pct_low)}</b>1% low</span><span><b>${f0(m.lost_packets)}</b>Lost packets</span></div><div class="muted">${esc(m.region || "Region unknown")} · ${esc(m.profile || "Unlabelled")} · Driver ${esc(m.gpu_driver || "unknown")}</div></a>`).join("")}</div><div class="desktop-matches">${html(rows, key, asc)}</div>`;
+        ${rows.map(m => `<a class="card match-card" href="#/match/${m.id}"><div><b>${esc(m.game)}</b><span>${day(m.start)} ${clock(m.start)} · ${dur(m.minutes)}</span></div><div class="match-numbers"><span><b>${f0(m.fps_avg)}</b>Avg FPS</span><span><b>${f0(m.fps_1pct_low)}</b>1% low</span><span><b>${f0(m.lost_packets)}</b>Lost packets</span></div><div class="muted">${esc(m.region || "Unknown region")} · ${esc(m.profile || "Unlabelled")} · Driver ${esc(m.gpu_driver || "unknown")}</div></a>`).join("")}</div><div class="desktop-matches">${html(rows, key, asc)}</div>`;
       wrap.querySelector(".mobile-sort").onchange = e => { key = e.target.value; draw(); wrap.querySelector(".mobile-sort").focus(); };
       wrap.querySelector(".order").onclick = () => { asc = !asc; draw(); wrap.querySelector(".order").focus(); };
       wrap.querySelectorAll("button.sort").forEach((th) => th.onclick = () => { if (key === th.dataset.k) asc = !asc; else { key = th.dataset.k; asc = false; } draw(); wrap.querySelector(`button[data-k="${key}"]`)?.focus(); });
@@ -259,10 +259,9 @@ async function viewSession(id) {
       ${stat("GPU power", f0(s.gpu_power_avg), "W", "average")}
       ${stat("Network", f1(s.stalls_per_hour), "stalls/h", `${f1(s.lost_per_hour)} lost pkts/h`)}
     </div>
-    <div id="tag-editor"></div>${metricHelp(s)}${observations(s.matches)}
+    ${metricHelp(s)}${observations(s.matches)}
     <div class="card pad"><h2>Matches in this session <span class="muted">avg FPS and 1% low</span></h2><div class="chart" id="sc"></div></div>
     <div class="section-title"><h2>Matches</h2></div>${matchTable(s.matches)}`;
-  mountTagEditor("matches", s.matches.map(m => m.id), s.profiles?.length === 1 ? s.profiles[0] : "");
   const ms = s.matches;
   chart("sc", {
     xAxis: { type: "category", data: ms.map((m) => `${clock(m.start)}\n${m.game}`), axisLabel: { color: C.faint, fontSize: 11 }, axisLine: { lineStyle: { color: C.line } } },
@@ -276,13 +275,19 @@ function diagnosticsPanel(m) {
   const fields = [["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null],
     ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null], ["Windows", m.windows], ["Power plan", m.power_plan],
     ["Installed tuning tools", m.tools_installed], ["Tools running at match start", m.tools_running], ["Sensor status", m.sensors_status],
+    ["GPU tuning label source", m.tuning_source], ["AMD tuning status", m.tuning_status], ["Tuning GPU", m.tuning_gpu],
+    ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
+    ["Automatic GPU undervolt", m.tuning_auto_uv], ["Automatic GPU overclock", m.tuning_auto_oc], ["Automatic VRAM overclock", m.tuning_auto_vram_oc],
+    ["Configured voltage / offset (mV)", m.tuning_voltage_mv], ["Default voltage / offset (mV)", m.tuning_default_voltage_mv],
+    ["Configured maximum GPU frequency / offset (MHz)", m.tuning_max_frequency_mhz], ["Default maximum GPU frequency / offset (MHz)", m.tuning_default_max_frequency_mhz],
+    ["Configured maximum VRAM frequency (MHz)", m.tuning_vram_max_mhz], ["Default maximum VRAM frequency (MHz)", m.tuning_default_vram_max_mhz],
     ["Collector version", m.collector_version], ["Sensor poll avg / max", isNum(m.sensor_poll_ms_avg) ? `${f2(m.sensor_poll_ms_avg)} / ${f2(m.sensor_poll_ms_max)} ms` : null]];
   const present = fields.filter(([,v]) => v != null && v !== "");
   const fans = Array.from({length:8}, (_,i) => i + 1).filter(i => m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]));
   return `<details class="card pad diagnostics" ${present.length ? "open" : ""}><summary>PC diagnostics <span class="muted">${present.length ? "Recorded with this match" : "Available with the updated Windows collector"}</span></summary>
     ${present.length ? `<dl>${present.map(([k,v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : `<p class="muted">This match predates diagnostic inventory. Install the updated PlayScope collector and play a new match to record CPU, memory, Windows build, tuning tools and fan readings.</p>`}
     ${fans.length ? `<h3>Fan readings · average / peak</h3><dl>${fans.map(i => `<div><dt>${esc(m[`fan_${i}_name`] || `Fan ${i}`)}</dt><dd>${f0(m[`fan_${i}_rpm_avg`])} / ${f0(m[`fan_${i}_rpm_max`])} rpm</dd></div>`).join("")}</dl>` : ""}
-    <p class="legend-note">Detected tools do not establish that OC/UV is active. Voltages and clocks show observed operation; tuning profiles are labelled in Server settings. CPU/GPU/memory sensors poll every 2 seconds, motherboard fans every 10 seconds. Poll timing measures sensor-read elapsed time, not total collector overhead. Fan readings depend on hardware support.</p></details>`;
+    <p class="legend-note">Auto labels describe AMD GPU tuning reported at match start. Manual labels are supplied in the Windows app. Unknown means detection could not confirm the settings; custom tuning means non-factory settings could not be classified. These labels do not establish CPU tuning or stability. Configured voltage and frequency may be offsets on newer GPUs. Live voltages and clocks show observed operation. CPU/GPU/memory sensors poll every 2 seconds, motherboard fans every 10 seconds. Poll timing measures sensor-read elapsed time, not total collector overhead. Fan readings depend on hardware support.</p></details>`;
 }
 
 async function viewMatch(id) {
@@ -310,7 +315,7 @@ async function viewMatch(id) {
       ${stat("Peak hotspot", f0(m.gpu_hotspot_max), "°C", `GPU core ${f0(m.gpu_temp_max)}°C`)}
       ${stat("Stalls", f0(m.stalls), "", `${f0(m.lost_packets)} lost · worst ${f0(m.worst_stall_ms)} ms`)}
     </div>
-    <div id="tag-editor"></div>${metricHelp()}
+    ${metricHelp()}
     ${diagnosticsPanel(m)}
     <div class="metric-groups">
       <div class="card mg"><h3>Bottleneck</h3>${bound}
@@ -333,7 +338,6 @@ async function viewMatch(id) {
       <details class="card pad advanced"><summary>Advanced · every PresentMon metric</summary><p class="muted">Mean and minimum use per-second means. Maximum uses recorded per-second maxima where available, otherwise per-second means.</p><div class="tablewrap" id="pmtable"></div></details>
     </div>`;
 
-  mountTagEditor("matches", [m.id], m.profile);
   const zoom = [{ type: "inside", throttle: 30 }];
   const group = "match";
   const mk = (id, series, y = {}, o = {}) => { const c = chart(id, Object.assign({ xAxis: tAxis(), yAxis: Array.isArray(y) ? y : yAxis(y), dataZoom: zoom, series }, o)); c.group = group; return c; };
@@ -410,41 +414,6 @@ function gameTrendOption(g, gapMinutes = 45, mode = state.gameAxis) {
       line("1% low", equal ? rows.map(r => r[2]) : trendPoints(rows,2,gapMinutes*60), C.blue, {smooth:false,showSymbol:true,symbolSize:4,lineStyle:{width:1,type:"dashed",color:C.blue}})] };
 }
 
-async function mountTagEditor(scope, ids = [], current = "") {
-  const el = document.getElementById("tag-editor");
-  if (!el) return;
-  try {
-    const config = await api("/api/labels");
-    if (!el.isConnected) return;
-    const value = scope === "future" ? config.profile || "" : current === "unlabelled" ? "" : current;
-    const notice = state.tagNotice; state.tagNotice = "";
-    el.innerHTML = `<details class="card pad tag-editor" ${scope === "future" || notice ? "open" : ""}><summary>${scope === "future" ? "Tag future matches" : `Edit tuning tag · ${ids.length === 1 ? "this match" : `${ids.length} matches in this session`}`}</summary>
-      <p class="muted">${scope === "future" ? "Overrides the collector tag for matches starting after you save. Past matches keep their tags." : "Updates dashboard labels and comparisons. The collector’s original tag is retained."} Tags describe your settings; they do not change clocks or voltages.</p>
-      ${config.editing_enabled ? `<form class="tag-form"><label>Tuning tag<input name="profile" list="tuning-tags" maxlength="128" value="${esc(value)}" placeholder="Choose or enter a tag" required></label>
-      <datalist id="tuning-tags"><option value="stock"><option value="undervolt"><option value="overclock"><option value="overclock + undervolt"></datalist>
-      <label>Editing key<input name="key" type="password" autocomplete="off" placeholder="${state.editingKey ? "Key remembered in this tab" : "Server editing key"}"></label>
-      <div class="tag-actions"><button type="submit">Save tag</button><button type="button" class="reset-tag">${scope === "future" ? "Use collector tags" : "Remove web override"}</button></div></form>` : '<p class="muted">Web editing is disabled. The server owner can enable it with PLAYSCOPE_EDIT_TOKEN and a persistent data directory.</p>'}
-      <p class="tag-status" role="status">${esc(notice)}</p></details>`;
-    const form = el.querySelector("form"); if (!form) return;
-    const submit = async reset => {
-      const status = el.querySelector(".tag-status");
-      const key = form.elements.key.value || state.editingKey;
-      if (!key) { status.textContent = "Enter the server editing key."; form.elements.key.focus(); return; }
-      const profile = reset ? null : form.elements.profile.value.trim();
-      if (!reset && !profile) { status.textContent = "Choose or enter a tuning tag."; return; }
-      form.querySelectorAll("button").forEach(b => b.disabled = true);
-      try {
-        await api("/api/labels", {method:"POST",headers:{"Content-Type":"application/json","Authorization":`Bearer ${key}`},body:JSON.stringify({scope,match_ids:ids,profile})});
-        state.editingKey = key;
-        state.tagNotice = reset ? "Web override removed." : scope === "future" ? `Future matches will be tagged ${profile}.` : `Tag saved for ${ids.length} ${ids.length === 1 ? "match" : "matches"}.`;
-        await route();
-      } catch(e) { status.textContent = e.message; form.querySelectorAll("button").forEach(b => b.disabled = false); }
-    };
-    form.onsubmit = e => { e.preventDefault(); submit(false); };
-    form.querySelector(".reset-tag").onclick = () => submit(true);
-  } catch(e) { if (el.isConnected) el.innerHTML = `<p class="error">Tuning tags could not be loaded: ${esc(e.message)}</p>`; }
-}
-
 function comparisonQuery(kind) {
   const fields = kind === "drivers" ? ["region", "profile"] : ["region", "gpu_driver"];
   return fields.map(k => state.compare[k] ? `&${k}=${encodeURIComponent(state.compare[k])}` : "").join("");
@@ -502,9 +471,9 @@ async function viewProfiles() {
   const controls = comparisonControls("profiles", d.options, rows, "profile");
   const base = rows.find(r => r.profile === state.baseline.profiles);
   const dl = (a, b, hi = true) => (base && a !== b ? pctDelta(a, b, hi) : "");
-  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Set a tag for future matches below, or edit a match/session to correct its tag. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
+  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Labels are uploaded by the Windows app. Choose Auto or a manual label in its Server settings. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
     <div class="tabs">${games.map((g) => `<button aria-pressed="${g === state.tab}" class="${g === state.tab ? "on" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-    <div id="tag-editor"></div>${controls}
+    ${controls}
     ${rows.length ? `${rows.length < 2 ? `<div class="card insight"><h2>One profile recorded</h2><p>Record matches with another tuning profile to compare results. Current readings are shown below.</p></div>` : `<div class="card pad" style="margin-bottom:14px"><h2>${esc(state.tab)} by profile <span class="muted">for a fair test, play the same mode a few times on each</span></h2><div class="chart tall" id="pc"></div></div>`}
     <div class="card tablewrap"><table><thead><tr><th class="l">Profile</th><th>Matches</th><th>Played</th><th>Avg FPS</th><th>1% low</th><th>0.1% low</th><th>GPU clock</th><th>GPU V</th><th>GPU W</th><th>Hotspot avg / max</th><th>GPU fan</th><th>CPU W</th><th>CPU clock</th><th>CPU max</th><th>Latency</th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="l">${r.profile === "unlabelled" ? `<span class="muted">unlabelled</span>` : chip(r.profile, "prof")}</td><td>${r.count}</td><td>${dur(r.minutes)}</td>
@@ -517,7 +486,6 @@ async function viewProfiles() {
   bindFilters();
   document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { state.tab = b.dataset.g; route(); });
   bindComparison("profiles");
-  mountTagEditor("future");
   if (rows.length < 2) return;
   chart("pc", {
     xAxis: { type: "category", data: rows.map((r) => r.profile), axisLabel: { color: C.muted }, axisLine: { lineStyle: { color: C.line } } },
@@ -548,6 +516,7 @@ async function route() {
     else if (r === "match") await viewMatch(id);
     else if (r === "matches") await viewMatches();
     else if (r === "games") await viewGames();
+    else if (r === "network") await viewNetwork();
     else if (r === "drivers") await viewDrivers();
     else if (r === "profiles") await viewProfiles();
     else location.hash = "#/";

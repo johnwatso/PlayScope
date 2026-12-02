@@ -17,7 +17,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week perf push; do
+          for module in week perf push tuning; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -39,6 +39,7 @@ jobs:
             echo 'Unexpected non-system DLL dependency'; exit 1
           fi
           cp dist/playscope.exe dist/windows/
+          cp app/vendor/adlx/LICENSE.pdf dist/windows/licenses/AMD-ADLX-LICENSE.pdf
           cp README.md dist/windows/
           cp raven-src/LICENSE dist/windows/licenses/Raven-LICENSE
           cp raven-src/NOTICE raven-src/THIRD_PARTY.md dist/windows/licenses/

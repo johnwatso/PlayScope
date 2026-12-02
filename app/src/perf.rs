@@ -34,6 +34,9 @@ pub const SENSORS_EXTRA: [&str; 18] = ["gpu_voltage", "gpu_mem_clock", "gpu_fan_
 /// Bounded, non-identifying metadata: never upload a complete process list or registry inventory.
 pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)> {
     let allowed = ["cpu", "cpu_cores", "cpu_threads", "ram_gb", "windows", "power_plan", "tools_installed", "tools_running",
+        "tuning_status", "tuning_gpu", "tuning_factory", "tuning_auto_uv", "tuning_auto_oc", "tuning_auto_vram_oc", "tuning_preset",
+        "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz", "tuning_default_max_frequency_mhz",
+        "tuning_min_frequency_mhz", "tuning_vram_max_mhz", "tuning_default_vram_max_mhz",
         "diagnostics_status", "sensors_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
     allowed.iter().filter_map(|k| {
         let value: String = info.get(*k)?.chars().filter(|c| !c.is_control()).take(1024).collect();
@@ -204,6 +207,8 @@ struct Shared {
 pub struct Session {
     pm: Option<Child>,
     lhm: Option<Child>,
+    amd: Option<Child>,
+    amd_started: std::time::Instant,
     shared: Arc<Mutex<Shared>>,
     pub frames: Frames,
     peak: HashMap<String, f64>,
@@ -283,7 +288,11 @@ impl Session {
                 }
             })
         };
-        Session { pm, lhm, shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
+        let sh = shared.clone();
+        let amd = std::env::current_exe().ok().and_then(|exe| spawn_lines(Command::new(exe).arg("--probe-amd-tuning"), move |line| {
+            if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
+        }));
+        Session { pm, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0 }
     }
 
@@ -291,6 +300,15 @@ impl Session {
 
     /// Call once a second: this second's FPS plus the latest sensor readings.
     pub fn second(&mut self) -> Second {
+        if self.amd_started.elapsed() > std::time::Duration::from_secs(10) {
+            if let Some(mut child) = self.amd.take() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                    self.shared.lock().unwrap().info.insert("tuning_status".into(), "AMD query timed out".into());
+                }
+                let _ = child.wait();
+            }
+        }
         let (raw, sensors, csv) = {
             let mut s = self.shared.lock().unwrap();
             (std::mem::take(&mut s.frames), s.sensors.clone(), s.csv.clone())
@@ -350,6 +368,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(mut c) = self.pm.take() { let _ = c.kill(); let _ = c.wait(); stop_pm_session(); }
+        if let Some(mut c) = self.amd.take() { let _ = c.kill(); let _ = c.wait(); }
         if let Some(mut c) = self.lhm.take() { let _ = c.kill(); let _ = c.wait(); }
     }
 }
@@ -366,6 +385,8 @@ mod tests {
             ("tools_installed".into(), "MSI Afterburner\t4.6\n".into()),
             ("cpu".into(), "é".repeat(2048)),
             ("fan_1_name".into(), "Mainboard / CPU fan".into()),
+            ("tuning_voltage_mv".into(), "-80".into()),
+            ("tuning_default_voltage_mv".into(), "0".into()),
             ("username".into(), "private".into()),
             ("process_list".into(), "private".into()),
         ]);
@@ -373,6 +394,8 @@ mod tests {
         assert_eq!(fields["tools_installed"], "MSI Afterburner4.6");
         assert_eq!(fields["cpu"].chars().count(), 1024);
         assert_eq!(fields["fan_1_name"], "Mainboard / CPU fan");
+        assert_eq!(fields["tuning_voltage_mv"], "-80");
+        assert_eq!(fields["tuning_default_voltage_mv"], "0");
         assert!(!fields.contains_key("username"));
         assert!(!fields.contains_key("process_list"));
         let keys: Vec<_> = all_sensors().collect();

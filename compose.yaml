@@ -34,14 +34,9 @@ services:
       INFLUX_TOKEN: ${INFLUX_READ_TOKEN:?Set INFLUX_READ_TOKEN in .env}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
       LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
-      PLAYSCOPE_DATA_DIR: /data
-      PLAYSCOPE_EDIT_TOKEN: ${PLAYSCOPE_EDIT_TOKEN:-}
-    volumes:
-      - web-data:/data
     depends_on:
       influxdb:
         condition: service_healthy
 volumes:
   influx-data:
   influx-config:
-  web-data:

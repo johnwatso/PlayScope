@@ -148,7 +148,7 @@ The repository and release are currently private. Other people need GitHub repos
 Open **Server settings** from the tray menu or the main window (it opens automatically on first launch):
 
 1. Enter your **InfluxDB server URL**, **Organization**, **Bucket**, and **Write-only API token**. The token is masked in the form.
-2. Optionally enter a tuning profile such as `stock` or `undervolt`.
+2. Leave the tuning profile on `auto` for AMD GPU detection, or select a manual label such as `stock` or `undervolt`.
 3. Click **Test connection**. This confirms write access by adding one `playscope_connection_check` diagnostic point to the bucket; it does not appear as a match.
 4. Enable **Upload gaming and network performance** and click **Save settings**. The settings take effect within seconds, and profile changes apply from the next match.
 
@@ -162,12 +162,12 @@ url=http://YOUR_SERVER_LAN_IP:8086
 org=home
 bucket=hopwatch
 token=YOUR_WRITE_ONLY_TOKEN
-profile=stock
+profile=auto
 ```
 
 Use your actual organization and bucket if you changed them. The URL must be the InfluxDB server address reachable from the gaming PC, **not** the dashboard port or a Docker service name. Settings reload within seconds. Join a match: per-second metrics appear in the live view, with the match summary after the match ends. Existing local CSV history is not automatically uploaded.
 
-Change **Tuning profile** in Server settings before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
+Choose **Auto** in the Windows app’s Server settings to detect AMD GPU tuning, or choose a manual tuning label before a match. The `.exe` uploads the label with the match; the dashboard displays collector labels without overrides. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
 
 ## Diagnostics and dashboard
 
@@ -175,9 +175,11 @@ The dashboard includes a session chart, mobile match cards, keyboard-accessible 
 
 On **Games**, charts default to **By match**, which spaces matches evenly and omits inactive days. **Elapsed time** restores proportional gaps.
 
-Tuning tags (`stock`, `undervolt`, `overclock`, `overclock + undervolt`, or custom text) can be set from the Windows Server settings presets. In the web UI, **Profiles → Tag future matches** sets a default for matches starting after the save; match and session pages can relabel existing captures. Web labels override the recorded collector tag in dashboard comparisons. Removing a match override falls back to the web default effective when that match started, or to its original collector tag. **Use collector tags** stops the future web default without changing historical labels. Neither route changes hardware settings.
+The Windows app owns tuning labels. **Auto** (the default for new settings) reads AMD ADLX once at match start in a separate process with a ten-second deadline. It detects active automatic GPU/VRAM overclock and GPU undervolt modes. When the driver exposes current and factory-default manual values, lower configured voltage means undervolt and higher maximum GPU/VRAM frequency means overclock. Both can be recorded together. The factory-settings check can confirm `stock`; otherwise the app reports a named preset, `custom tuning`, or `unknown` rather than guessing. The label describes GPU tuning, not CPU tuning, stability, or a measured performance benefit. Existing explicit labels remain manual until you select Auto and save.
 
-Web editing is disabled until a long random `PLAYSCOPE_EDIT_TOKEN` is configured. Enter this key when saving a tag; it is held only in that tab's memory, not browser storage. Use HTTPS for editing remotely. Labels live in `PLAYSCOPE_DATA_DIR/labels.sqlite3` (default `/data`); Compose persists this in the `web-data` volume. Back up that volume alongside InfluxDB. For standalone Python hosting, set the data directory to a writable folder. The web service still needs only read access to InfluxDB.
+AMD detection is built into `playscope.exe` and does not require LibreHardwareMonitor or a separate helper download. It loads the installed AMD ADLX driver from the Windows system directory. Unsupported drivers, non-AMD GPUs, or multiple AMD discrete GPUs produce `unknown`. Older drivers may expose automatic modes but lack manual default values. Configured voltage/frequency values can be offsets on newer GPUs. Raw available settings, defaults, selected GPU and detection status appear in match diagnostics. Change tuning before starting a match; settings are a start-of-match snapshot and changes during a match are not tracked.
+
+Manual tags (`stock`, `undervolt`, `overclock`, `overclock + undervolt`, or custom text) remain available in the app. The dashboard has no label editing API, editing key, password form or label database. Previous web overrides are ignored; recorded collector labels are shown for historical matches. An old `web-data` volume can be kept as a backup but is no longer used. The collector still needs its write-only InfluxDB token for telemetry uploads, and the dashboard uses its existing read-only token.
 
 PresentMon's click-to-photon measurement tracks mouse clicks; its all-input measurement covers keyboard and mouse. Native controller input-to-photon measurement is not available through the current capture path. Display/frame latency remains available and is labelled separately; do not substitute it for controller input latency. See the [PresentMon metric documentation](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) and [controller-support request](https://github.com/GameTechDev/PresentMon/issues/366).
 
@@ -187,7 +189,7 @@ The updated Windows collector records the following at match start on a separate
 - Known tuning/monitoring tools from Windows uninstall registry entries, plus which known tools are running. Detection covers MSI Afterburner, Fan Control, AMD Software, Ryzen Master, Intel XTU, HWiNFO, GPU Tweak, EVGA Precision, RTSS and LibreHardwareMonitor. Portable tools are detected when their known process is running; installation detection is not exhaustive.
 - Available fan RPM readings (up to eight named channels), GPU fan percentage, GPU memory temperature and memory load, alongside existing clocks, voltage, power and temperatures. These require the optional LibreHardwareMonitor library and hardware support.
 
-This is read-only: PlayScope does not change clocks, voltages, fan speeds or curves. Installed tools do not prove that OC/UV is active; label your tuning profile in Server settings. The match details page shows the captured diagnostics and available fan timelines. Older matches show that the diagnostic inventory was not recorded.
+This is read-only: PlayScope does not change clocks, voltages, fan speeds or curves. Installed tools do not prove that OC/UV is active; Auto uses AMD driver settings, while explicit tuning labels remain manual. The match details page shows the captured diagnostics and available fan timelines. Older matches show that the diagnostic inventory was not recorded.
 
 CPU/GPU/memory sensors retain the existing two-second polling cadence; motherboard fan hardware is updated every ten seconds. Tool detection runs once per match, not on every sample. USB fan-controller and storage probing stay disabled. `sensor_poll_ms` records elapsed sensor-read time so overhead can be evaluated on the gaming PC; zero performance impact is not guaranteed. The helper runs outside the sampler thread at below-normal priority.
 
