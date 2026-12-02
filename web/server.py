@@ -308,6 +308,29 @@ def live() -> dict:
             "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
 
 
+def network_score(rows: list[dict], session_ids: dict) -> dict:
+    """Version 1 heuristic over observed rates; no FPS, ping estimate or server-cause inference."""
+    valid = [m for m in rows if all(type(m.get(k)) in (int, float) and math.isfinite(m[k]) and m[k] >= 0
+             for k in ("minutes", "stalls", "lost_packets")) and m["minutes"] > 0]
+    if not valid:
+        return {"value":None, "grade":"Unavailable", "history":"No network data", "provisional":True,
+                "matches":0, "minutes":0, "sessions":0, "version":1}
+    minutes = sum(m["minutes"] for m in valid)
+    loss = sum(m["lost_packets"] for m in valid) * 60 / minutes
+    stalls = sum(m["stalls"] for m in valid) * 60 / minutes
+    loss_penalty = 60 * loss / (loss + 60)
+    stall_penalty = 40 * stalls / (stalls + 120)
+    value = max(0, min(100, round(100 - loss_penalty - stall_penalty)))
+    sessions = len({session_ids[m["id"]] for m in valid})
+    partial = len(valid) != len(rows)
+    provisional = partial or len(valid) < 3 or minutes < 15 or sessions < 2
+    history = "Partial data" if partial else "Limited history" if provisional else "Established history" if len(valid) >= 10 and minutes >= 60 and sessions >= 3 else "Growing history"
+    return {"value":value, "grade":"Good" if value >= 80 else "Mixed" if value >= 50 else "Poor",
+            "history":history, "provisional":provisional, "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
+            "loss_per_hour":round(loss,2), "stalls_per_hour":round(stalls,2),
+            "loss_penalty":round(loss_penalty,2), "stall_penalty":round(stall_penalty,2), "version":1}
+
+
 def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
     groups = {}
     for m in ms:
@@ -326,7 +349,7 @@ def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.
         if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
             if bad_loss >= required: reasons.append("Repeated packet loss")
             if bad_stalls >= required: reasons.append("Repeated stalls")
-        out.append({**s, "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
+        out.append({**s, "network_score":network_score(rows,session_ids), "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
                     "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
                     "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
                     "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),

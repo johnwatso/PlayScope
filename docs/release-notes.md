@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Added transparent per-server network scores with sample coverage, provisional/history labels, and best/worst score sorting. Scores use loss and stall rates, excluding FPS and missing measurements.
+
 - Replaced the game-specific octet list with daily refreshed provider CIDRs, IPv4/IPv6 lookup, persistent caches and an offline fallback. Existing captures gain provider hosting locations without database writes.
 - Added Network history by server IP with configurable repeated-loss/stall flags, exposure/session guards and recent-match links.
 

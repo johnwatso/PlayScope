@@ -5,7 +5,7 @@ const C = { accent: "#62e4cf", blue: "#8799ff", violet: "#b19cff", amber: "#f5b1
   muted: "#98a7bb", faint: "#8495ac", line: "#253047", text: "#edf3fc", panel: "#111925" };
 const GAME_COLORS = [C.accent, C.blue, C.violet, C.amber, C.cyan];
 const $app = document.getElementById("app");
-const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), editingKey: "", tagNotice: "", compare: { region: "", profile: "", gpu_driver: "" } };
+const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkSort: localGet("networkSort", "worst"), networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), editingKey: "", tagNotice: "", compare: { region: "", profile: "", gpu_driver: "" } };
 
 // ---------- helpers ----------
 function localGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }
@@ -445,9 +445,26 @@ async function mountTagEditor(scope, ids = [], current = "") {
   } catch(e) { if (el.isConnected) el.innerHTML = `<p class="error">Tuning tags could not be loaded: ${esc(e.message)}</p>`; }
 }
 
+function sortedServers(servers, order) {
+  return [...servers].sort((a,b) => {
+    if (order === "matches") return b.count-a.count || b.last-a.last;
+    if (order === "recent") return b.last-a.last;
+    const x=a.network_score.value, y=b.network_score.value;
+    if (x == null) return y == null ? b.count-a.count : 1;
+    if (y == null) return -1;
+    return (order === "best" ? y-x : x-y) || b.count-a.count || b.last-a.last;
+  });
+}
+function serverScore(score) {
+  if (score.value == null) return `<div class="server-score"><span>Network score</span><b>—</b><small>No network data</small></div>`;
+  const tone = score.value >= 80 ? "good" : score.value >= 50 ? "mixed" : "poor";
+  return `<div class="server-score ${tone}" aria-label="Network score ${score.value} out of 100; ${score.grade}; ${score.history}${score.provisional ? "; provisional" : ""}"><span>Network score</span><b>${score.value}<small>/100</small></b><div class="score-track"><i style="width:${score.value}%"></i></div><small>${score.grade} · ${score.provisional ? "Provisional" : score.history}</small><span>${score.matches} scored ${score.matches === 1 ? "match" : "matches"} · ${dur(score.minutes)}</span></div>`;
+}
+
 async function viewNetwork() {
   const query = `${qs()}&minimum=${state.networkMinimum}&stalls=${state.networkStalls}&loss=${state.networkLoss}`;
   const d = await api(`/api/network?${query}`);
+  d.servers = sortedServers(d.servers, state.networkSort);
   const flagged = d.servers.filter(s => s.flag_reasons.length);
   const data = d.region_data;
   $app.innerHTML = `<div class="head"><div><h1>Network</h1><div class="sub">Performance by server IP across recorded sessions. Ports are grouped together.</div></div>${filters({games:d.games})}</div>
@@ -456,13 +473,15 @@ async function viewNetwork() {
       <label>Stalls per hour<input name="stalls" type="number" min="1" max="1000000" value="${esc(state.networkStalls)}" required></label>
       <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.networkLoss)}" required></label><button>Apply rules</button></form>
       <p class="muted">A flag requires at least the chosen match count, 15 minutes of capture and two play sessions, with at least two-thirds of matches exceeding the relevant rate. Flags describe observations from this PC and connection; they do not identify the cause.</p></details>
+    <details class="card pad score-explanation"><summary>How network scores work</summary><p>A 0–100 heuristic for the loss and stalls observed on this connection, using the selected date range. Higher is better. Compare within the same game. FPS is excluded, and the score does not prove where an issue originates.</p><p>Loss penalty = 60 × lost packets/hour ÷ (lost packets/hour + 60). Stall penalty = 40 × stalls/hour ÷ (stalls/hour + 120). Score = 100 − both penalties, rounded. Scores use fixed reference rates, independently of flagging rules; they are not packet-loss percentages or a calibrated quality standard.</p><p>Provisional means fewer than 3 scored matches, 15 minutes or 2 sessions, or incomplete data. Growing history becomes established after 10 matches, 60 minutes and 3 sessions. Missing measurements are excluded rather than treated as zero.</p></details>
     <div class="stats">${stat("Server IPs",d.servers.length)}${stat("Flagged servers",flagged.length)}${stat("Region coverage",d.servers.filter(s=>s.region).length,"",`of ${d.servers.length} server IPs`)}</div>
     <p class="legend-note">Hosting locations come from ${data.networks.toLocaleString()} published Google Cloud/Vultr network ranges, refreshed automatically every ${data.refresh_interval_hours} hours. ${data.updated ? `Snapshot loaded ${day(data.updated)} ${clock(data.updated)}.` : "Bundled fallback in use."} ${data.refresh_error || ""} Hosting location may differ from a game's matchmaking-region name.</p>
-    <div class="server-search"><label>Find a server<input id="server-search" type="search" placeholder="Server IP, game or region"></label><label><input id="flagged-only" type="checkbox"> Flagged only</label></div>
+    <div class="server-search"><label>Sort servers<select id="network-sort">${[["worst","Lowest score first"],["best","Highest score first"],["matches","Most matches"],["recent","Recently seen"]].map(([v,t])=>`<option value="${v}" ${state.networkSort===v ? "selected" : ""}>${t}</option>`).join("")}</select></label><label>Find a server<input id="server-search" type="search" placeholder="Server IP, game or region"></label><label><input id="flagged-only" type="checkbox"> Flagged only</label></div>
     <div class="server-list">${d.servers.length ? d.servers.map(s => `<article class="card pad server-card" data-search="${esc(`${s.server_ip} ${s.game} ${s.region}`.toLowerCase())}" data-flagged="${!!s.flag_reasons.length}"><header><div><h2>${esc(s.server_ip)} ${gameChip(s.game)}</h2><p class="muted">${esc(s.region || "Unknown region")}${s.region_provider ? ` · ${esc(s.region_provider)}` : ""} · ${s.count} ${s.count === 1 ? "match" : "matches"} · ${s.sessions} ${s.sessions === 1 ? "session" : "sessions"} · ${dur(s.minutes)}</p></div><div class="server-flags">${s.flag_reasons.length ? s.flag_reasons.map(r=>chip(r,"warn")).join("") : chip(s.count < d.rules.minimum || s.sessions < 2 || s.minutes < 15 ? "More history needed" : "No repeated issue flagged")}</div></header>
-      <div class="server-metrics"><div><b>${f1(s.stalls_per_hour)}</b><span>stalls / hour</span></div><div><b>${f1(s.lost_per_hour)}</b><span>lost packets / hour</span></div><div><b>${f0(s.worst_gap_ms)} ms</b><span>worst receive gap</span></div><div><b>${f0(s.fps_avg)}</b><span>average FPS</span></div><div><b>${s.problem_matches} / ${s.count}</b><span>matches above a threshold</span></div></div>
+      <div class="server-performance">${serverScore(s.network_score)}<div class="server-metrics"><div><b>${f1(s.stalls_per_hour)}</b><span>stalls / hour</span></div><div><b>${f1(s.lost_per_hour)}</b><span>lost packets / hour</span></div><div><b>${f0(s.worst_gap_ms)} ms</b><span>worst receive gap</span></div><div><b>${f0(s.fps_avg)}</b><span>average FPS</span></div><div><b>${s.problem_matches} / ${s.count}</b><span>matches above a threshold</span></div></div></div>
       <details><summary>Recent matches · last seen ${day(s.last)} ${clock(s.last)}</summary><div class="server-history">${s.recent_matches.map(m=>`<a href="#/match/${m.id}"><span>${day(m.start)} ${clock(m.start)}</span><span>${dur(m.minutes)} · ${f0(m.stalls)} stalls · ${f0(m.lost_packets)} lost · ${f0(m.fps_avg)} FPS →</span></a>`).join("")}</div></details></article>`).join("") : '<div class="card empty">No server captures in this range.</div>'}</div>`;
   bindFilters();
+  document.getElementById("network-sort").onchange=e=>{ state.networkSort=e.target.value; localSet("networkSort",state.networkSort); route(); };
   const filterServers = () => {
     const q=document.getElementById("server-search").value.toLowerCase();
     const flagged=document.getElementById("flagged-only").checked;

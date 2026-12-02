@@ -41,3 +41,17 @@ test('game charts omit inactive days by default and preserve an elapsed-time opt
   assert.equal(timed.xAxis.type, 'time');
   assert.equal(timed.series[0].data[1][1], null);
 });
+
+test('server score ordering puts missing values last and preserves zero', () => {
+  const result = run('sortedServers([{count:1,last:1,network_score:{value:null}},{count:1,last:1,network_score:{value:0}},{count:1,last:1,network_score:{value:100}}],"worst")');
+  assert.equal(result[0].network_score.value,0);
+  assert.equal(result[2].network_score.value,null);
+  const best = run('sortedServers([{count:1,last:1,network_score:{value:10}},{count:1,last:1,network_score:{value:90}}],"best")');
+  assert.equal(best[0].network_score.value,90);
+});
+test('score presentation distinguishes missing measurements from a score of zero', () => {
+  assert.ok(run('serverScore({value:null})').includes('No network data'));
+  const output=run('serverScore({value:0,grade:"Poor",history:"Limited history",provisional:true,matches:1,minutes:10})');
+  assert.ok(output.includes('Provisional'));
+  assert.ok(output.includes('>0<'));
+});

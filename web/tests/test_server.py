@@ -161,5 +161,50 @@ class NetworkTests(unittest.TestCase):
                 http.shutdown(); http.server_close(); thread.join()
 
 
+class ScoreTests(unittest.TestCase):
+    def score(self, losses=0, stalls=0, minutes=30, fps=200):
+        row={**match(1000),'minutes':minutes,'lost_packets':losses,'stalls':stalls,'fps_avg':fps}
+        return server.network_score([row],{1000:1000})
+
+    def test_clean_capture_is_100_but_sparse_history_is_provisional(self):
+        s=self.score()
+        self.assertEqual(s['value'],100)
+        self.assertTrue(s['provisional'])
+        self.assertEqual(s['history'],'Limited history')
+
+    def test_rates_are_duration_normalized_and_fps_is_excluded(self):
+        a=self.score(losses=30,stalls=60,minutes=30)
+        b=self.score(losses=60,stalls=120,minutes=60,fps=10)
+        self.assertEqual(a['value'],50)
+        self.assertEqual(a['value'],b['value'])
+        self.assertEqual(a['loss_penalty'],30)
+        self.assertEqual(a['stall_penalty'],20)
+
+    def test_more_loss_or_stalls_reduces_score_and_bounds_are_preserved(self):
+        self.assertLess(self.score(losses=60)['value'],self.score(losses=10)['value'])
+        self.assertLess(self.score(stalls=120)['value'],self.score(stalls=10)['value'])
+        self.assertEqual(self.score(losses=10**10,stalls=10**10)['value'],0)
+
+    def test_missing_counters_are_not_treated_as_clean_data(self):
+        row=match(1000)
+        self.assertIsNone(server.network_score([row],{1000:1000})['value'])
+        known={**match(2000),'lost_packets':0,'stalls':0}
+        s=server.network_score([row,known],{1000:1000,2000:1000})
+        self.assertEqual(s['matches'],1)
+        self.assertEqual(s['history'],'Partial data')
+        self.assertTrue(s['provisional'])
+
+    def test_repeat_exposure_changes_history_label_not_score(self):
+        rows=[{**match(i*4000+1000),'lost_packets':0,'stalls':0} for i in range(10)]
+        s=server.network_score(rows,{m['id']:m['id'] for m in rows})
+        self.assertEqual(s['value'],100)
+        self.assertFalse(s['provisional'])
+        self.assertEqual(s['history'],'Established history')
+
+    def test_custom_flagging_rules_do_not_change_score(self):
+        rows=NetworkTests().rows()
+        self.assertEqual(server.server_networks(rows)[0]['network_score'],server.server_networks(rows,loss_limit=1000)[0]['network_score'])
+
+
 if __name__ == "__main__":
     unittest.main()
