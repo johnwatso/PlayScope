@@ -15,12 +15,16 @@ import unicodedata
 import json
 import os
 import statistics
+import sys
+import math
 import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+sys.path.insert(0, str(Path(__file__).parent))
+import regions
 
 INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/")
 ORG = os.environ.get("INFLUX_ORG", "home")
@@ -168,6 +172,7 @@ def matches(days: float | None = None, game: str | None = None) -> list[dict]:
         m.setdefault("region", "")
         m.setdefault("gpu_driver", "unknown")
         m["profile"] = m.get("profile") or "unlabelled"
+        regions.enrich(m)
     return apply_labels(rows)
 
 
@@ -268,6 +273,7 @@ def match_detail(mid: int) -> dict | None:
     m["start"] = to_unix(m.pop("_time"))
     m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
     m["id"] = m["start"]
+    regions.enrich(m)
     secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
@@ -294,11 +300,40 @@ def live() -> dict:
         return {"live": False}
     r = rows[0]
     r["t"] = to_unix(r.pop("_time"))
+    regions.enrich(r)
     hist = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -3m)
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "fps" or r._field == "gpu_hotspot" or r._field == "rx_pps"))
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group() |> sort(columns: ["_time"])''')
     return {"live": time.time() - r["t"] < LIVE_WINDOW, "now": r, "lag_s": round(time.time() - r["t"]),
             "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
+
+
+def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
+    groups = {}
+    for m in ms:
+        ip = regions.server_ip(m.get("server"))
+        if ip is not None:
+            groups.setdefault((m["game"], str(ip)), []).append(m)
+    session_ids = {m["id"]:s["id"] for s in sessions_of(ms) for m in s["matches"]}
+    out = []
+    for (game, ip), rows in groups.items():
+        s = summary(rows)
+        bad_loss = sum((m.get("lost_packets") or 0) * 60 / m["minutes"] >= loss_limit for m in rows if (m.get("minutes") or 0) > 0)
+        bad_stalls = sum((m.get("stalls") or 0) * 60 / m["minutes"] >= stall_limit for m in rows if (m.get("minutes") or 0) > 0)
+        required = math.ceil(len(rows) * 2 / 3)
+        reasons = []
+        session_count = len({session_ids[m["id"]] for m in rows})
+        if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
+            if bad_loss >= required: reasons.append("Repeated packet loss")
+            if bad_stalls >= required: reasons.append("Repeated stalls")
+        out.append({**s, "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
+                    "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
+                    "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
+                    "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),
+                    "worst_gap_ms":max((m.get("worst_stall_ms") or 0 for m in rows), default=0),
+                    "match_ids":[m["id"] for m in sorted(rows,key=lambda m:-m["start"])],
+                    "recent_matches":[{k:m.get(k) for k in ("id","start","minutes","fps_avg","stalls","lost_packets")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
+    return sorted(out, key=lambda r:(-bool(r["flag_reasons"]), -r["count"], -r["last"]))
 
 
 # ---------- HTTP ----------
@@ -347,7 +382,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
-            if u.path == "/api/labels":
+            if u.path == "/api/network":
+                minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
+                stalls = max(1.0, min(1000000.0, float(p.get("stalls", ["120"])[0])))
+                loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))
+                ms = matches(days_param(p), p.get("game", [None])[0])
+                self.json({"servers":server_networks(ms, minimum, stalls, loss), "region_data":regions.status(),
+                           "games":sorted({m["game"] for m in ms}), "rules":{"minimum":minimum,"stalls":stalls,"loss":loss}})
+            elif u.path == "/api/labels":
                 self.json(label_config())
             elif u.path == "/api/overview":
                 ms = matches(days_param(p), p.get("game", [None])[0])
@@ -391,5 +433,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    regions.start_updates()
     print(f"PlayScope web on :{PORT} -> {INFLUX} ({ORG}/{BUCKET})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

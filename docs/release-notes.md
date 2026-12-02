@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Replaced the game-specific octet list with daily refreshed provider CIDRs, IPv4/IPv6 lookup, persistent caches and an offline fallback. Existing captures gain provider hosting locations without database writes.
+- Added Network history by server IP with configurable repeated-loss/stall flags, exposure/session guards and recent-match links.
+
 - Games charts default to equal match spacing so inactive days do not compress the plotted data; elapsed-time spacing remains optional.
 - Added native tuning-tag presets, future web tags, and reversible match/session relabelling. Web changes require an editing key and persist separately from InfluxDB.
 - Clarified that PresentMon mouse/keyboard input-latency metrics do not measure native controller input-to-photon latency.

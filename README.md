@@ -169,6 +169,14 @@ Use your actual organization and bucket if you changed them. The URL must be the
 
 Change **Tuning profile** in Server settings before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
 
+## Region detection and server history
+
+Region detection uses provider-declared CIDRs from [Google Cloud](https://www.gstatic.com/ipranges/cloud.json) and [Vultr](https://docs.vultr.com/vultr-ip-space). The collector and dashboard refresh the complete public feeds automatically every 24 hours, off their capture/request threads. They retain the last valid cache if offline and ship a generated fallback. Lookups are local; game-server IPs and telemetry are not sent to geolocation services. IPv4, IPv6 and IPv4-mapped IPv6 are supported. Global/anycast ranges without a specific provider location remain unknown. A hosting location is not necessarily the game's official matchmaking-region name.
+
+The dashboard resolves existing captures without rewriting InfluxDB, retains the originally recorded region, and shows the provider source. Region data is cached in the dashboard's persistent data directory; the Windows collector uses `C:\ProgramData\Hopwatch\regions.tsv`. Refresh the checked-in fallback for a release with `python3 scripts/update-regions.py`.
+
+**Network** groups passive capture history by game and server IP, combining changing ports. It shows exposure, sessions, loss/stall rates, receive gaps, FPS and recent match links. Adjustable rules flag repeated observations after at least three matches, fifteen minutes and two sessions, with at least two-thirds of matches crossing the selected rate. Defaults are 120 stalls/hour or 60 lost packets/hour. Flag rules affect only the display and are remembered in the browser. These observations may originate from the PC, route, connection or server; FPS alone never causes a server flag. No ping/probe traffic is added.
+
 ## Diagnostics and dashboard
 
 The dashboard includes a session chart, mobile match cards, keyboard-accessible sorting, network callouts, and driver/profile comparisons with a selectable baseline. Filter comparisons by region and profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational.

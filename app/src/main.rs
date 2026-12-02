@@ -20,6 +20,7 @@ mod perf;
 mod push;
 mod week;
 mod settings;
+mod regions;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -32,23 +33,8 @@ fn game_for(exe: &str) -> Option<&'static str> {
     None
 }
 
-// The Finals' GCP ranges -> region, from FinalMon's server_registry.json (2026.07.1).
-// ponytail: static snapshot; Embark can move servers, so a miss just shows no region.
-const FINALS_REGIONS: &[(&[u8], &str)] = &[
-    (&[35, 190, 160], "US East (S. Carolina)"), (&[35, 190, 231], "Japan"),
-    (&[34, 102], "US West (Los Angeles)"), (&[34, 94], "US West (Los Angeles)"), (&[34, 19], "US West (Oregon)"),
-    (&[35, 235], "US West"), (&[35, 236], "US West"), (&[34, 174], "US Central (Dallas)"),
-    (&[34, 61], "US Central (Iowa)"), (&[34, 186], "US East (Virginia)"), (&[34, 176], "Chile"),
-    (&[34, 39], "Brazil"), (&[34, 116], "Poland"), (&[35, 195], "Belgium"), (&[202, 14], "Czech Republic"),
-    (&[35, 228], "Finland"), (&[34, 166], "Saudi Arabia"), (&[34, 93], "India"), (&[34, 150], "Hong Kong"),
-    (&[35, 221], "Taiwan"), (&[34, 129], "Melbourne"), (&[34, 40], "Sydney"), (&[136, 110], "Singapore"),
-];
-
-fn region(game: &str, ip: IpAddr) -> Option<&'static str> {
-    let IpAddr::V4(a) = ip else { return None };
-    if game != "The Finals" { return None }
-    FINALS_REGIONS.iter().find(|(p, _)| a.octets().starts_with(p)).map(|r| r.1) // /24s listed first
-}
+// The capture identifies the game; provider hosting locations apply to every captured game.
+fn region(_game: &str, ip: IpAddr) -> Option<String> { regions::lookup(ip) }
 
 // Exe name from the system process list. Toolhelp never opens a handle to the
 // game process (sysinfo would, and reads its memory), so anti-cheat sees nothing.
@@ -256,7 +242,7 @@ fn pps_row(ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, p: &perf::Second) 
 // Same second, live to InfluxDB (when push.ini is set up).
 fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, profile: &str) {
     use push::F::*;
-    let region = ip.parse::<std::net::SocketAddr>().ok().and_then(|a| region(g, a.ip())).unwrap_or("");
+    let region = ip.parse::<std::net::SocketAddr>().ok().and_then(|a| region(g, a.ip())).unwrap_or_default();
     let mut f = vec![("rx_pps", Some(I(rx as i64))), ("tx_pps", Some(I(tx as i64))), ("max_rx_gap_ms", Some(I(gap as i64))),
         ("max_tx_gap_ms", Some(I(tx_gap as i64))), ("stall", Some(I(stall as i64))), ("lost_packets", Some(I(lost as i64))),
         ("fps", p.fps.map(N)), ("max_frametime_ms", p.max_ms.map(|v| N(v as f64)))];
@@ -274,7 +260,7 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
         }
         for (k, v) in &pm.text { f.push((k.as_str(), Some(S(v.as_str())))) }
     }
-    pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", region), ("profile", profile)], &f, chrono::Utc::now().timestamp()));
+    pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", &region), ("profile", profile)], &f, chrono::Utc::now().timestamp()));
 }
 
 // Matches under a minute are lobbies / matchmaking, not games.
@@ -299,7 +285,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
         perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY))));
     use push::F::*;
-    let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or("");
+    let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
     let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
@@ -307,7 +293,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
         .filter_map(|(k, v)| Some((k, v?))).collect();
     let modes: Vec<(String, String)> = p.map(|p| p.pm_text_keys().into_iter().filter_map(|k| Some((format!("{k}_mode"), p.pm_mode(&k)?))).collect())
         .unwrap_or_default();
-    pusher().send(push::line("hopwatch_match", &[("game", m.game), ("region", region), ("profile", profile)], &[
+    pusher().send(push::line("hopwatch_match", &[("game", m.game), ("region", &region), ("profile", profile)], &[
         ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))), ("stalls", Some(I(m.stalls as i64))),
         ("worst_stall_ms", Some(I(m.worst_ms as i64))), ("loss_events", Some(I(m.loss_events as i64))), ("lost_packets", Some(I(m.lost as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
@@ -397,7 +383,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 streak = if pkts >= 20 && streak.0 == cand { (cand, streak.1 + 1) } else { (cand, (pkts >= 20) as u32) };
                 if streak.1 >= 3 && last_logged != cand {
                     let ip = Status { server: Some((k.ip, k.port, k.udp)), ..Default::default() }.ip_text().unwrap();
-                    log_line(&format!("{g:<17} {ip:<46} UDP  {}", region(g, k.ip).unwrap_or("")));
+                    log_line(&format!("{g:<17} {ip:<46} UDP  {}", region(g, k.ip).unwrap_or_default()));
                     last_logged = Some((g, k.ip, k.port));
                 }
                 if streak.1 >= 3 {
@@ -688,6 +674,7 @@ unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
 fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } }
 
 fn main() {
+    regions::start_refresh(&data_dir());
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
     let trace = start_trace(counts.clone()).ok();

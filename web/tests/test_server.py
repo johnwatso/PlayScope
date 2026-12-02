@@ -117,6 +117,31 @@ class LabelTests(unittest.TestCase):
                 http.server_close()
                 thread.join()
 
+class NetworkTests(unittest.TestCase):
+    def rows(self, losses=(100,100,100), starts=(1000,1100,7200)):
+        return [{**match(t), 'server':f'34.126.176.219:{7000+i}', 'lost_packets':losses[i], 'stalls':0, 'worst_stall_ms':50} for i,t in enumerate(starts)]
+
+    def test_groups_server_ip_across_ports_and_flags_repeated_loss(self):
+        data=server.server_networks(self.rows())
+        self.assertEqual(len(data),1)
+        self.assertEqual(data[0]['count'],3)
+        self.assertEqual(data[0]['sessions'],2)
+        self.assertIn('Repeated packet loss',data[0]['flag_reasons'])
+
+    def test_flags_require_exposure_sessions_and_a_majority_of_problem_matches(self):
+        self.assertFalse(server.server_networks(self.rows(losses=(100,0,0)))[0]['flag_reasons'])
+        self.assertFalse(server.server_networks(self.rows(starts=(1000,1100,1200)))[0]['flag_reasons'])
+        self.assertFalse(server.server_networks(self.rows()[:2])[0]['flag_reasons'])
+        short=[{**m,'minutes':1} for m in self.rows()]
+        self.assertFalse(server.server_networks(short)[0]['flag_reasons'])
+        self.assertFalse(server.server_networks(self.rows(),loss_limit=1000)[0]['flag_reasons'])
+
+    def test_low_fps_alone_does_not_blame_server(self):
+        rows=[{**m,'fps_avg':10} for m in self.rows(losses=(0,0,0))]
+        data=server.server_networks(rows)
+        self.assertEqual(data[0]['fps_avg'],10)
+        self.assertFalse(data[0]['flag_reasons'])
+
 
 if __name__ == "__main__":
     unittest.main()
