@@ -142,6 +142,24 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(data[0]['fps_avg'],10)
         self.assertFalse(data[0]['flag_reasons'])
 
+    def test_network_http_endpoint_returns_selected_rules_and_history(self):
+        import json, threading, urllib.request
+        from unittest.mock import patch
+        http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        with patch.object(server, 'matches', return_value=self.rows()):
+            thread.start()
+            try:
+                with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/network?minimum=5&loss=100&stalls=200') as response:
+                    result = json.load(response)
+                self.assertEqual(result['rules'], {'minimum':5,'stalls':200,'loss':100})
+                self.assertEqual(result['servers'][0]['server_ip'], '34.126.176.219')
+                self.assertEqual(len(result['servers'][0]['recent_matches']), 3)
+                self.assertFalse(result['servers'][0]['flag_reasons'])
+                self.assertGreater(result['region_data']['networks'], 1000)
+            finally:
+                http.shutdown(); http.server_close(); thread.join()
+
 
 if __name__ == "__main__":
     unittest.main()
