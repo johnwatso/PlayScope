@@ -5,7 +5,7 @@ const C = { accent: "#62e4cf", blue: "#8799ff", violet: "#b19cff", amber: "#f5b1
   muted: "#98a7bb", faint: "#8495ac", line: "#253047", text: "#edf3fc", panel: "#111925" };
 const GAME_COLORS = [C.accent, C.blue, C.violet, C.amber, C.cyan];
 const $app = document.getElementById("app");
-const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), compare: { region: "", profile: "", gpu_driver: "" } };
+const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkSort: localGet("networkSort", "worst"), networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), compare: { region: "", profile: "", gpu_driver: "" } };
 
 // ---------- helpers ----------
 function localGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }
@@ -412,6 +412,65 @@ function gameTrendOption(g, gapMinutes = 45, mode = state.gameAxis) {
     dataZoom: rows.length > 20 ? [{type:"slider",height:16,bottom:0,borderColor:C.line,textStyle:{color:C.muted},showDetail:false}] : [],
     series: [line("Avg FPS", equal ? rows.map(r => r[1]) : trendPoints(rows,1,gapMinutes*60), gameColor(g.game), {smooth:false,showSymbol:true,symbolSize:5}),
       line("1% low", equal ? rows.map(r => r[2]) : trendPoints(rows,2,gapMinutes*60), C.blue, {smooth:false,showSymbol:true,symbolSize:4,lineStyle:{width:1,type:"dashed",color:C.blue}})] };
+}
+
+
+function sortedServers(servers, order) {
+  return [...servers].sort((a,b) => {
+    if (order === "matches") return b.count-a.count || b.last-a.last;
+    if (order === "recent") return b.last-a.last;
+    const direction = order === "best" ? 1 : -1;
+    const concern = direction * (a.assessment.priority-b.assessment.priority);
+    if (concern) return concern;
+    const x=a.network_metrics.loss_pct, y=b.network_metrics.loss_pct;
+    if (x != null && y != null && x !== y) return direction * (x-y);
+    const px=a.network_metrics.ping_ms, py=b.network_metrics.ping_ms;
+    if (px != null && py != null && px !== py) return direction * (px-py);
+    return b.count-a.count || b.last-a.last;
+  });
+}
+function serverAssessment(assessment) {
+  const tone = {avoid:"poor",watch:"mixed",clear:"good",insufficient:""}[assessment.status] || "";
+  return `<div class="server-score server-assessment ${tone}"><span>Server recommendation</span><b>${esc(assessment.label)}</b><span>${assessment.matches} measured ${assessment.matches === 1 ? "match" : "matches"} · ${assessment.sessions} ${assessment.sessions === 1 ? "session" : "sessions"}</span></div>`;
+}
+
+async function viewNetwork() {
+  const query = `${qs()}&minimum=${state.networkMinimum}&stalls=${state.networkStalls}&loss=${state.networkLoss}`;
+  const d = await api(`/api/network?${query}`);
+  d.servers = sortedServers(d.servers, state.networkSort);
+  const avoid = d.servers.filter(s => s.assessment.status === "avoid");
+  const watch = d.servers.filter(s => s.assessment.status === "watch");
+  const data = d.region_data;
+  $app.innerHTML = `<div class="head"><div><h1>Network</h1><div class="sub">Identify servers worth avoiding using repeated loss and comparisons within the same sessions.</div></div>${filters({games:d.games})}</div>
+    <details class="card pad network-rules"><summary>Diagnostic flag rules</summary><form id="network-rules" class="compare-controls">
+      <label>Minimum matches<input name="minimum" type="number" min="3" max="100" value="${esc(state.networkMinimum)}" required></label>
+      <label>Stalls per hour<input name="stalls" type="number" min="1" max="1000000" value="${esc(state.networkStalls)}" required></label>
+      <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.networkLoss)}" required></label><button>Apply rules</button></form>
+      <p class="muted">These rules affect diagnostic flags only, not avoidance recommendations. A flag requires at least the chosen match count, 15 minutes of capture and two play sessions, with at least two-thirds of matches exceeding the relevant rate. Flags describe observations from this PC and connection; they do not identify the cause.</p></details>
+    <details class="card pad score-explanation"><summary>How recommendations work</summary><p>Insufficient history means fewer than 3 measured matches, 15 minutes or 2 sessions, or not enough percentage-based loss data. No repeated issues means adequate history with no match reaching 1% estimated loss. Watch means loss has been observed but evidence for avoiding this particular server is incomplete.</p><p>Consider blocking requires at least 5 matches with packet-loss percentages and 30 measured minutes; at least two-thirds of those matches must reach 1% estimated loss across at least 3 sessions. Percentage measurements must cover at least 80% of recorded time. Cleaner alternatives must be observed in at least 2 sessions and two-thirds of sessions with comparisons.</p><p>Comparisons use other IPs for the same game and session, within 90 minutes, with matching tuning tags and graphics drivers. Alternatives must have at most 0.2% estimated loss; this server must have at least 3× their loss and a 0.5 percentage-point gap. Sessions with conflicting comparisons do not count as cleaner alternatives. If other servers also show loss, the explanation calls that out.</p><p>Packet loss is inferred from packet arrivals, not confirmed by the game. Older loss counts can support Watch but cannot justify blocking. Ping is supporting information when available; blocked ICMP, stalls and FPS never cause a blocking recommendation. An IP may host multiple game instances and its quality can change. Recommendations use the selected date range, do not prove the server caused an issue, and do not block anything automatically.</p></details>
+    <div class="stats">${stat("Server IPs",d.servers.length)}${stat("Consider blocking",avoid.length)}${stat("Watch",watch.length)}${stat("Region coverage",d.servers.filter(s=>s.region).length,"",`of ${d.servers.length} server IPs`)}</div>
+    <p class="legend-note">Hosting locations come from ${data.networks.toLocaleString()} published Google Cloud/Vultr network ranges, refreshed automatically every ${data.refresh_interval_hours} hours. ${data.updated ? `Snapshot loaded ${day(data.updated)} ${clock(data.updated)}.` : "Bundled fallback in use."} ${data.refresh_error || ""} Hosting location may differ from a game's matchmaking-region name.</p>
+    <div class="server-search"><label>Sort servers<select id="network-sort">${[["worst","Needs attention first"],["best","Fewest concerns first"],["matches","Most matches"],["recent","Recently seen"]].map(([v,t])=>`<option value="${v}" ${state.networkSort===v ? "selected" : ""}>${t}</option>`).join("")}</select></label><label>Find a server<input id="server-search" type="search" placeholder="Server IP, game or region"></label><label><input id="flagged-only" type="checkbox"> Watch / consider blocking only</label></div>
+    <div class="server-list">${d.servers.length ? d.servers.map(s => `<article class="card pad server-card" data-search="${esc(`${s.server_ip} ${s.game} ${s.region}`.toLowerCase())}" data-flagged="${["watch","avoid"].includes(s.assessment.status)}"><header><div><h2>${esc(s.server_ip)} ${gameChip(s.game)}</h2><p class="muted">${esc(s.region || "Unknown region")}${s.region_provider ? ` · ${esc(s.region_provider)}` : ""} · ${s.count} ${s.count === 1 ? "match" : "matches"} · ${s.sessions} ${s.sessions === 1 ? "session" : "sessions"} · ${dur(s.minutes)}</p></div><div class="server-flags">${s.flag_reasons.length ? s.flag_reasons.map(r=>chip(r,"warn")).join("") : ""}</div></header>
+      <div class="server-performance">${serverAssessment(s.assessment)}<div class="server-metrics"><div><b>${s.network_metrics.loss_pct == null ? "—" : s.network_metrics.loss_pct + "%"}</b><span>estimated packet loss</span></div><div><b>${s.network_metrics.ping_ms == null ? "—" : f1(s.network_metrics.ping_ms) + " ms"}</b><span>average ping (ICMP)${s.network_metrics.ping_coverage_pct == null ? "" : ` · ${f1(s.network_metrics.ping_coverage_pct)}% coverage`}</span></div><div><b>${f1(s.stalls_per_hour)}</b><span>stalls / hour</span></div><div><b>${f1(s.lost_per_hour)}</b><span>lost packets / hour</span></div><div><b>${f0(s.worst_gap_ms)} ms</b><span>worst receive gap</span></div><div><b>${f0(s.fps_avg)}</b><span>average FPS</span></div><div><b>${s.problem_matches} / ${s.count}</b><span>matches above a diagnostic threshold</span></div></div></div>
+      <div class="assessment-reasons">${s.assessment.reasons.map(r=>`<p>${esc(r)}</p>`).join("")}</div>
+      ${s.assessment.peer_matches.length ? `<details class="peer-evidence"><summary>Compared matches on other servers</summary><div class="server-history">${s.assessment.peer_matches.map(m=>`<a href="#/match/${m.id}"><span>${day(m.start)} ${clock(m.start)} · ${esc(m.server_ip)}</span><span>${m.loss_pct}% estimated loss →</span></a>`).join("")}</div></details>` : ""}
+      <details><summary>Recent matches · last seen ${day(s.last)} ${clock(s.last)}</summary><div class="server-history">${s.recent_matches.map(m=>`<a href="#/match/${m.id}"><span>${day(m.start)} ${clock(m.start)}</span><span>${dur(m.minutes)} · ${f0(m.stalls)} stalls · ${f0(m.lost_packets)} lost · ${f0(m.fps_avg)} FPS →</span></a>`).join("")}</div></details></article>`).join("") : '<div class="card empty">No server captures in this range.</div>'}</div>`;
+  bindFilters();
+  document.getElementById("network-sort").onchange=e=>{ state.networkSort=e.target.value; localSet("networkSort",state.networkSort); route(); };
+  const filterServers = () => {
+    const q=document.getElementById("server-search").value.toLowerCase();
+    const flagged=document.getElementById("flagged-only").checked;
+    document.querySelectorAll(".server-card").forEach(card => card.hidden = !card.dataset.search.includes(q) || (flagged && card.dataset.flagged !== "true"));
+  };
+  document.getElementById("server-search").oninput=filterServers;
+  document.getElementById("flagged-only").onchange=filterServers;
+  document.getElementById("network-rules").onsubmit = e => {
+    e.preventDefault(); const f=e.target;
+    state.networkMinimum = f.elements.minimum.value; state.networkStalls = f.elements.stalls.value; state.networkLoss = f.elements.loss.value;
+    for (const k of ["networkMinimum","networkStalls","networkLoss"]) localSet(k,state[k]);
+    route();
+  };
 }
 
 function comparisonQuery(kind) {

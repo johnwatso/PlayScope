@@ -53,7 +53,9 @@ pub fn lookup(ip: IpAddr) -> Option<String> {
 /// Cache and refresh bulk feeds on a separate, low-priority helper, never on a capture/sampler thread.
 pub fn start_refresh(data: &Path) {
     let cache = data.join("regions.tsv");
-    if let Some(rows) = std::fs::read_to_string(&cache).ok().and_then(|s| load(&s)) {
+    let cached = std::fs::read_to_string(&cache).ok().and_then(|s| load(&s));
+    #[cfg(windows)] let valid_cache = cached.is_some();
+    if let Some(rows) = cached {
         *networks().write().unwrap() = rows;
     }
     #[cfg(windows)]
@@ -61,10 +63,11 @@ pub fn start_refresh(data: &Path) {
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         use std::time::Duration;
+        let mut valid_cache = valid_cache;
         loop {
             let fresh = cache.metadata().and_then(|m| m.modified()).ok()
                 .and_then(|m| m.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
-            if !fresh {
+            if !fresh || !valid_cache {
                 let script = include_str!("region-refresh.ps1");
                 if let Ok(output) = Command::new("powershell.exe")
                     .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -75,6 +78,7 @@ pub fn start_refresh(data: &Path) {
                                 let tmp = cache.with_extension("tmp");
                                 if std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &cache)).is_ok() {
                                     *networks().write().unwrap() = rows;
+                                    valid_cache = true;
                                 }
                             }
                         }

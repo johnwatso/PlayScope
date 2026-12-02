@@ -118,7 +118,10 @@ def refresh():
 def start_updates():
     def run():
         _load()
+        try: parse(CACHE.read_text(encoding='utf-8')); valid_cache = True
+        except (OSError,ValueError): valid_cache = False
         while True:
-            if not CACHE.exists() or time.time() - status()['updated'] >= 86400: refresh()
+            if not valid_cache or time.time() - status()['updated'] >= 86400:
+                valid_cache = refresh() or valid_cache
             time.sleep(3600)
     threading.Thread(target=run, name='provider-region-refresh', daemon=True).start()

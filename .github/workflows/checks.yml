@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test collector logic
         run: |
-          for module in week perf push tuning; do
+          for module in week perf push regions ping tuning; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -20,7 +20,11 @@ jobs:
           /tmp/test-settings
       - name: Check sensor inventory
         shell: pwsh
-        run: ./scripts/test-sensors.ps1
+        run: |
+          ./scripts/test-sensors.ps1
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'app/src/region-refresh.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
       - name: Test web UI
         run: |
           python3 -m unittest discover -s web/tests -v

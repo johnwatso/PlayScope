@@ -18,6 +18,14 @@ pub struct Match {
     pub worst_ms: u64,
     pub loss_events: u64,
     pub lost: u64,
+    pub rx_packets: u64,
+    pub ping_attempts: u64,
+    pub ping_samples: u64,
+    pub ping_sum_ms: u64,
+    pub health_samples: u64,
+    pub healthy_samples: u64,
+    probe_rx: u64,
+    probe_lost: u64,
     hist: Vec<u32>,           // per-second rx counts seen, the most common = the server's tick rate
     prev: [Option<(u64, u64)>; 3], // (rx, gap) for the last three seconds
     skip: bool,
@@ -26,10 +34,13 @@ pub struct Match {
 impl Match {
     pub fn new(start: String, game: &'static str, server: String) -> Self {
         Match { start, game, server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
+                rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0,
+                health_samples: 0, healthy_samples: 0, probe_rx: 0, probe_lost: 0,
                 hist: vec![0; 256], prev: [None; 3], skip: false }
     }
     pub fn add(&mut self, rx: u64, gap_ms: u64) {
         self.secs += 1;
+        self.rx_packets += rx;
         if is_stall(rx, gap_ms) {
             self.stalls += 1;
             self.worst_ms = self.worst_ms.max(gap_ms);
@@ -55,6 +66,26 @@ impl Match {
         }
         self.prev = [self.prev[1], self.prev[2], Some((rx, gap_ms))];
     }
+    /// Health policy v1: <=100 ms ICMP RTT and <=1% estimated game-packet loss.
+    /// ICMP failures are missing measurements, never inferred game-packet loss.
+    pub fn add_probe(&mut self, ping: Option<u32>) {
+        self.ping_attempts += 1;
+        let rx = self.rx_packets - self.probe_rx;
+        let lost = self.lost - self.probe_lost;
+        self.probe_rx = self.rx_packets;
+        self.probe_lost = self.lost;
+        if let Some(ms) = ping {
+            self.ping_samples += 1;
+            self.ping_sum_ms += ms as u64;
+            if rx > 0 {
+                self.health_samples += 1;
+                if ms <= 100 && lost as f64 * 100.0 <= (rx + lost) as f64 {
+                    self.healthy_samples += 1;
+                }
+            }
+        }
+    }
+
     pub const HEADER: &'static str = "start,game,server,minutes,stalls,worst_stall_ms,loss_events,lost_packets";
     pub fn row(&self) -> String {
         format!("{},{},{},{:.1},{},{},{},{}", self.start, self.game, self.server, self.secs as f64 / 60.0,
@@ -99,6 +130,40 @@ pub fn summary(matches_csv: &str, cutoff: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_uses_both_limits_and_excludes_blocked_ping() {
+        let mut m = Match::new("now".into(), "Test", "1.1.1.1:1".into());
+        m.rx_packets = 990;
+        m.lost = 10; // exactly 1% is healthy
+        m.add_probe(Some(100));
+        assert_eq!((m.health_samples, m.healthy_samples), (1, 1));
+        m.rx_packets += 990;
+        m.lost += 11;
+        m.add_probe(Some(20)); // loss alone fails
+        m.rx_packets += 1000;
+        m.add_probe(Some(101)); // ping alone fails
+        m.rx_packets += 1000;
+        m.add_probe(None); // ICMP failure contributes no unhealthy interval
+        assert_eq!((m.health_samples, m.healthy_samples), (3, 1));
+        assert_eq!((m.ping_attempts, m.ping_samples, m.ping_sum_ms), (4, 3, 221));
+        m.rx_packets += 1000;
+        m.add_probe(Some(0)); // a measured zero is valid
+        assert_eq!((m.health_samples, m.healthy_samples), (4, 2));
+    }
+
+    #[test]
+    fn blocked_intervals_do_not_leak_loss_into_next_sample() {
+        let mut m = Match::new("now".into(), "Test", "1.1.1.1:1".into());
+        m.rx_packets = 100;
+        m.lost = 50;
+        m.add_probe(None);
+        m.rx_packets += 1000;
+        m.add_probe(Some(30));
+        assert_eq!((m.health_samples, m.healthy_samples), (1, 1));
+        m.add_probe(Some(30)); // no new game packets: cannot evaluate loss
+        assert_eq!(m.health_samples, 1);
+    }
 
     #[test]
     fn stall_rules() {

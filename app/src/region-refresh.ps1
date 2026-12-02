@@ -22,5 +22,5 @@ foreach ($range in $cloud.prefixes) {
 foreach ($line in ($feed -split "`n")) {
   if (-not $line.Trim() -or $line.StartsWith('#')) { continue }
   $row = $line | ConvertFrom-Csv -Header 'prefix','country','subdivision','city','postal'
-  if ($row.city) { [Console]::WriteLine($row.prefix + "`t" + $row.city.Trim() + ', ' + $row.country.Trim() + "`tVultr`t" + $row.subdivision.Trim()) }
+  if ($row.city) { [Console]::WriteLine($row.prefix + "`t" + $row.city.Trim() + ', ' + ([string]$row.country).Trim() + "`tVultr`t" + ([string]$row.subdivision).Trim()) }
 }
