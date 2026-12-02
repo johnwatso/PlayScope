@@ -157,61 +157,118 @@ class NetworkTests(unittest.TestCase):
                 self.assertEqual(len(result['servers'][0]['recent_matches']), 3)
                 self.assertFalse(result['servers'][0]['flag_reasons'])
                 self.assertGreater(result['region_data']['networks'], 1000)
+                self.assertEqual(result['servers'][0]['assessment']['status'],'watch')
+                self.assertIsNone(result['servers'][0]['network_metrics']['ping_ms'])
             finally:
                 http.shutdown(); http.server_close(); thread.join()
 
 
-class ScoreTests(unittest.TestCase):
-    def row(self, mid=1000, **changes):
-        return {**match(mid), 'server':'1.1.1.1:1234', 'network_health_version':1, 'network_health_samples':100,
-                'network_healthy_samples':95, 'ping_attempts':100, 'ping_samples':100,
-                'ping_sum_ms':3000, 'rx_packets':9990, 'lost_packets':10, **changes}
+class AssessmentTests(unittest.TestCase):
+    def rows(self, loss=200, peer_loss=0):
+        rows=[]
+        for session in range(3):
+            base=1000+session*10000
+            for offset in (0,700):
+                rows.append({**match(base+offset), 'server':'1.1.1.1:1234', 'rx_packets':10000,'lost_packets':loss,'stalls':0})
+            rows.append({**match(base+1400), 'server':'8.8.8.8:4321', 'rx_packets':10000,'lost_packets':peer_loss,'stalls':0})
+        return rows
 
-    def score(self, **changes):
-        return server.network_score([self.row(**changes)],{1000:1000})
+    def assess(self, rows):
+        return next(s for s in server.server_networks(rows) if s['server_ip']=='1.1.1.1')['assessment']
 
-    def test_health_is_percentage_of_intervals_meeting_both_limits(self):
-        s=self.score()
-        self.assertEqual(s['value'],95)
-        self.assertEqual(s['loss_pct'],0.1)
-        self.assertEqual(s['ping_ms'],30)
-        self.assertEqual(s['coverage_pct'],100)
-        self.assertTrue(s['provisional'])
+    def test_repeated_server_specific_loss_supports_consider_blocking(self):
+        a=self.assess(self.rows())
+        self.assertEqual(a['status'],'avoid')
+        self.assertEqual(a['high_loss_matches'],6)
+        self.assertEqual(a['high_loss_sessions'],3)
+        self.assertEqual(a['better_peer_sessions'],3)
+        self.assertEqual(len(a['peer_matches']),3)
 
-    def test_weight_by_interval_counts_not_match_averages(self):
-        rows=[self.row(),self.row(2000,network_health_samples=10,network_healthy_samples=0,ping_attempts=10,ping_samples=10)]
-        self.assertEqual(server.network_score(rows,{1000:1000,2000:1000})['value'],86.4)
+    def test_common_connection_issues_stay_watch(self):
+        a=self.assess(self.rows(peer_loss=200))
+        self.assertEqual(a['status'],'watch')
+        self.assertEqual(a['better_peer_sessions'],0)
+        self.assertEqual(a['broad_issue_sessions'],3)
 
-    def test_no_ping_or_legacy_data_is_unavailable_not_zero(self):
-        self.assertIsNone(server.network_score([match(1000)],{1000:1000})['value'])
-        self.assertIsNone(self.score(network_health_samples=0,network_healthy_samples=0,ping_samples=0,ping_sum_ms=0)['value'])
-        self.assertEqual(self.score(network_healthy_samples=0)['value'],0)
-        self.assertEqual(self.score(network_healthy_samples=100)['value'],100)
+    def test_no_peers_or_ping_is_not_an_automatic_penalty(self):
+        rows=self.rows()
+        self.assertEqual(self.assess(rows)['status'],'avoid') # no ping fields required
+        for m in rows:
+            m.update(ping_attempts=100,ping_samples=0,ping_sum_ms=0)
+        self.assertEqual(self.assess(rows)['status'],'avoid')
+        self.assertEqual(self.assess([m for m in rows if m['server'].startswith('1.')])['status'],'watch')
 
-    def test_missing_and_low_coverage_are_explicit(self):
-        self.assertEqual(self.score(ping_attempts=200)['coverage_pct'],50)
-        self.assertEqual(self.score(ping_attempts=200)['history'],'Partial data')
-        rows=[self.row(),match(2000)]
-        s=server.network_score(rows,{1000:1000,2000:1000})
-        self.assertEqual(s['value'],95)
-        self.assertEqual(s['history'],'Partial data')
+    def test_sparse_history_and_isolated_bad_match_do_not_recommend_blocking(self):
+        rows=self.rows()
+        self.assertEqual(self.assess(rows[:2])['status'],'insufficient')
+        for m in rows[1:]: m['lost_packets']=0
+        self.assertEqual(self.assess(rows)['status'],'watch')
+        self.assertEqual(self.assess(self.rows(loss=0))['status'],'clear')
 
-    def test_stalls_fps_and_flag_rules_do_not_affect_health(self):
-        self.assertEqual(self.score(stalls=10000,fps_avg=1)['value'],95)
-        rows=[self.row()]
-        self.assertEqual(server.server_networks(rows)[0]['network_score'],server.server_networks(rows,loss_limit=1000)[0]['network_score'])
+    def test_legacy_counts_can_warn_but_cannot_support_blocking(self):
+        rows=self.rows()
+        for m in rows: m.pop('rx_packets')
+        self.assertEqual(self.assess(rows)['status'],'watch')
+        for m in rows: m['lost_packets']=0
+        self.assertEqual(self.assess(rows)['status'],'insufficient')
 
-    def test_bad_counters_and_unknown_policy_are_excluded(self):
-        for changes in [{'network_health_version':2},{'network_healthy_samples':101},
-                        {'ping_sum_ms':float('nan')},{'rx_packets':-1},{'ping_attempts':50}]:
-            self.assertIsNone(self.score(**changes)['value'])
+    def test_comparisons_require_same_game_session_profile_driver_and_nearby_time(self):
+        for field,value in [('game','Other game'),('profile','undervolt'),('gpu_driver','B'),('start',999999)]:
+            rows=self.rows()
+            for m in rows:
+                if m['server'].startswith('8.'):
+                    m[field]=value
+                    if field=='start': m['end']=value+600
+            self.assertEqual(self.assess(rows)['status'],'watch',field)
 
-    def test_history_strength_is_separate_from_health_percentage(self):
-        rows=[self.row(i*4000+1000) for i in range(10)]
-        s=server.network_score(rows,{m['id']:m['id'] for m in rows})
-        self.assertEqual(s['value'],95)
-        self.assertFalse(s['provisional'])
-        self.assertEqual(s['history'],'Established history')
+    def test_mixed_peer_sessions_and_partial_capture_prevent_block_advice(self):
+        rows=self.rows()
+        for i,m in enumerate(rows):
+            if m['server'].startswith('8.') and i>2: m['lost_packets']=100
+        self.assertEqual(self.assess(rows)['status'],'watch')
+        rows=self.rows()
+        for i in range(8):
+            rows.append({**match(1010+i), 'server':'1.1.1.1:1234', 'lost_packets':0})
+        self.assertEqual(self.assess(rows)['status'],'watch')
+
+    def test_bad_measurements_stalls_and_diagnostic_rules_do_not_create_advice(self):
+        rows=self.rows(loss=0)
+        for m in rows: m['stalls']=100000
+        a=self.assess(rows)
+        self.assertEqual(a['status'],'clear')
+        b=next(s for s in server.server_networks(rows,minimum=100,stall_limit=100000,loss_limit=100000) if s['server_ip']=='1.1.1.1')['assessment']
+        self.assertEqual(a,b)
+        for m in rows: m['lost_packets']=float('nan')
+        self.assertEqual(self.assess(rows)['status'],'insufficient')
+
+    def test_conflicting_comparisons_within_sessions_do_not_support_avoidance(self):
+        rows=self.rows()
+        for session in range(3):
+            rows.append({**match(1000+session*10000+7500), 'server':'9.9.9.9:1234', 'rx_packets':10000,'lost_packets':300})
+        # Keep the session identifiers fixed to isolate conflicting in-session observations.
+        ids={m['id']:(m['id']-1000)//10000 for m in rows}
+        # Bring the conflicting matches within 90 minutes of a target observation.
+        for m in rows:
+            if m['server'].startswith('9.'): m['start']-=2500
+        target=[m for m in rows if m['server'].startswith('1.')]
+        a=server.server_assessment(target,rows,ids)
+        self.assertEqual(a['status'],'watch')
+        self.assertEqual(a['better_peer_sessions'],0)
+
+    def test_comparison_time_limit_applies_even_with_shared_session_id(self):
+        rows=self.rows()
+        target=[m for m in rows if m['server'].startswith('1.')]
+        peers=[{**m,'start':m['start']+100000} for m in rows if m['server'].startswith('8.')]
+        ids={m['id']:(m['id']-1000)//10000 for m in rows}
+        a=server.server_assessment(target,target+peers,ids)
+        self.assertEqual(a['compared_sessions'],0)
+        self.assertEqual(a['status'],'watch')
+
+    def test_metrics_preserve_zero_ping_and_missing_percentage(self):
+        self.assertEqual(server.network_metrics([match(1000)])['loss_pct'],None)
+        m={**match(1000),'rx_packets':9990,'lost_packets':10,'ping_attempts':10,'ping_samples':5,'ping_sum_ms':0}
+        metrics=server.network_metrics([m])
+        self.assertEqual(metrics,{'loss_pct':0.1,'ping_ms':0,'ping_coverage_pct':50})
 
 
 if __name__ == "__main__":

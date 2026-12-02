@@ -42,23 +42,18 @@ test('game charts omit inactive days by default and preserve an elapsed-time opt
   assert.equal(timed.series[0].data[1][1], null);
 });
 
-test('server score ordering puts missing values last and preserves zero', () => {
-  const result = run('sortedServers([{count:1,last:1,network_score:{value:null}},{count:1,last:1,network_score:{value:0}},{count:1,last:1,network_score:{value:100}}],"worst")');
-  assert.equal(result[0].network_score.value,0);
-  assert.equal(result[2].network_score.value,null);
-  const best = run('sortedServers([{count:1,last:1,network_score:{value:10}},{count:1,last:1,network_score:{value:90}}],"best")');
-  assert.equal(best[0].network_score.value,90);
+test('server ordering prioritises avoidance evidence without penalising missing ping', () => {
+  const result=run('sortedServers([{count:1,last:1,assessment:{priority:1},network_metrics:{loss_pct:null,ping_ms:null}},{count:5,last:2,assessment:{priority:3},network_metrics:{loss_pct:2,ping_ms:null}},{count:5,last:3,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:0}}],"worst")');
+  assert.equal(result[0].assessment.priority,3);
+  assert.equal(result[2].assessment.priority,0);
+  const best=run('sortedServers([{count:5,last:1,assessment:{priority:2},network_metrics:{loss_pct:2,ping_ms:10}},{count:5,last:1,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:null}}],"best")');
+  assert.equal(best[0].assessment.priority,0);
 });
-test('score presentation distinguishes missing measurements from a score of zero', () => {
-  assert.ok(run('serverScore({value:null})').includes('Needs packet loss and ping'));
-  const output=run('serverScore({value:0,grade:"Poor",history:"Limited history",provisional:true,matches:1,minutes:10})');
-  assert.ok(output.includes('Provisional'));
-  assert.ok(output.includes('>0<'));
-});
-
-test('health is displayed as a percentage with measurement coverage', () => {
-  const output=run('serverScore({value:95.5,grade:"Good",history:"Limited history",provisional:true,matches:1,minutes:10,coverage_pct:90})');
-  assert.ok(output.includes('95.5<small>%'));
-  assert.ok(output.includes('90.0% probe coverage'));
+test('recommendations explain their status without invented health percentages', () => {
+  const output=run('serverAssessment({status:"avoid",label:"Consider blocking",matches:6,sessions:3})');
+  assert.ok(output.includes('Consider blocking'));
+  assert.ok(output.includes('6 measured matches'));
   assert.ok(!output.includes('/100'));
+  assert.ok(!output.includes('score-track'));
+  assert.ok(run('serverAssessment({status:"insufficient",label:"<script>",matches:1,sessions:1})').includes('&lt;script&gt;'));
 });

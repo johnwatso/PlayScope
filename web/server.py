@@ -308,43 +308,109 @@ def live() -> dict:
             "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
 
 
-def network_score(rows: list[dict], session_ids: dict) -> dict:
-    """Percentage of observed intervals meeting both health-policy v1 limits."""
-    def valid(m):
-        keys = ("network_health_samples", "network_healthy_samples", "ping_samples", "ping_attempts", "ping_sum_ms", "rx_packets", "lost_packets", "minutes")
-        return (m.get("network_health_version") == 1 and
-                all(type(m.get(k)) in (int, float) and math.isfinite(m[k]) and m[k] >= 0 for k in keys) and
-                m["minutes"] > 0 and m["network_health_samples"] > 0 and
-                m["network_healthy_samples"] <= m["network_health_samples"] <= m["ping_samples"] <= m["ping_attempts"])
-    scored = [m for m in rows if valid(m)]
-    base = {"value":None, "grade":"Unavailable", "history":"Needs packet loss and ping", "provisional":True,
-            "matches":0, "minutes":0, "sessions":0, "version":2, "policy_version":1,
-            "ping_limit_ms":100, "loss_limit_pct":1, "ping_ms":None, "loss_pct":None,
-            "samples":0, "healthy_samples":0, "coverage_pct":None}
-    # Display measured components even when the combined score is unavailable.
-    def measured(m, keys):
-        return all(type(m.get(k)) in (int,float) and math.isfinite(m[k]) and m[k] >= 0 for k in keys)
-    loss_rows = [m for m in rows if measured(m,("rx_packets","lost_packets")) and m["rx_packets"] + m["lost_packets"] > 0]
-    ping_rows = [m for m in rows if measured(m,("ping_samples","ping_sum_ms")) and m["ping_samples"] > 0]
-    if loss_rows:
-        base["loss_pct"] = round(100 * sum(m["lost_packets"] for m in loss_rows) / sum(m["rx_packets"] + m["lost_packets"] for m in loss_rows),3)
-    if ping_rows:
-        base["ping_ms"] = round(sum(m["ping_sum_ms"] for m in ping_rows) / sum(m["ping_samples"] for m in ping_rows),1)
-    if not scored:
-        return base
-    samples = sum(m["network_health_samples"] for m in scored)
-    healthy = sum(m["network_healthy_samples"] for m in scored)
-    minutes = sum(m["minutes"] for m in scored)
-    sessions = len({session_ids[m["id"]] for m in scored})
-    attempts = sum(m["ping_attempts"] for m in rows if measured(m,("ping_attempts",)))
-    coverage = min(100, 100 * samples / attempts) if attempts else 0
-    partial = len(scored) != len(rows) or coverage < 90
-    provisional = partial or len(scored) < 3 or minutes < 15 or sessions < 2 or samples < 30
-    history = "Partial data" if partial else "Limited history" if provisional else "Established history" if len(scored) >= 10 and minutes >= 60 and sessions >= 3 else "Growing history"
-    value = round(100 * healthy / samples,1)
-    return {**base, "value":value, "grade":"Good" if value >= 95 else "Mixed" if value >= 80 else "Poor",
-            "history":history, "provisional":provisional, "matches":len(scored), "minutes":round(minutes,1), "sessions":sessions,
-            "samples":samples, "healthy_samples":healthy, "coverage_pct":round(coverage,1)}
+def network_metrics(rows: list[dict]) -> dict:
+    """Measured components; missing ping never becomes a penalty."""
+    loss_rows = [m for m in rows if loss_measurement(m) is not None]
+    ping_rows = [m for m in rows if measured(m, ("ping_samples", "ping_sum_ms")) and m["ping_samples"] > 0]
+    loss = (100 * sum(m["lost_packets"] for m in loss_rows) /
+            sum(m["rx_packets"] + m["lost_packets"] for m in loss_rows)) if loss_rows else None
+    samples = sum(m["ping_samples"] for m in ping_rows)
+    attempts = sum(m["ping_attempts"] for m in rows if measured(m, ("ping_attempts",)))
+    return {"loss_pct": round(loss, 3) if loss is not None else None,
+            "ping_ms": round(sum(m["ping_sum_ms"] for m in ping_rows) / samples, 1) if samples else None,
+            "ping_coverage_pct": round(min(100, 100 * samples / attempts), 1) if attempts else None}
+
+
+def measured(m: dict, keys) -> bool:
+    return all(type(m.get(k)) in (int, float) and math.isfinite(m[k]) and m[k] >= 0 for k in keys)
+
+
+def loss_measurement(m: dict):
+    if not measured(m, ("minutes", "rx_packets", "lost_packets")) or m["minutes"] < 3 or m["rx_packets"] <= 0:
+        return None
+    return 100 * m["lost_packets"] / (m["rx_packets"] + m["lost_packets"])
+
+
+def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) -> dict:
+    """Conservative advice based on repeat loss and comparable same-session peers.
+
+    Policy v1 is independent of user-configurable diagnostic flags. Legacy loss
+    counts can support Watch, but cannot establish a percentage-based block case.
+    """
+    valid = [m for m in rows if measured(m, ("minutes", "lost_packets")) and m["minutes"] >= 3]
+    percent = [m for m in valid if loss_measurement(m) is not None]
+    bad = [m for m in percent if loss_measurement(m) >= 1]
+    legacy_bad = [m for m in valid if loss_measurement(m) is None and m["lost_packets"] * 60 / m["minutes"] >= 60]
+    minutes = sum(m["minutes"] for m in valid)
+    sessions = len({session_ids[m["id"]] for m in valid})
+    bad_sessions = len({session_ids[m["id"]] for m in bad})
+    compared_sessions, better_sessions, broad_sessions, conflicting_sessions = set(), set(), set(), set()
+    peer_ids, evidence_ids = set(), set()
+    # Pool peers by session rather than treating multiple ports as independent servers.
+    for m in bad:
+        sid = session_ids[m["id"]]
+        nearby = [p for p in peers if p["game"] == m["game"] and
+                  regions.server_ip(p.get("server")) is not None and
+                  regions.server_ip(p.get("server")) != regions.server_ip(m.get("server")) and
+                  session_ids[p["id"]] == sid and abs(p["start"] - m["start"]) <= 90 * 60 and
+                  (p.get("profile") or "unlabelled") == (m.get("profile") or "unlabelled") and
+                  (p.get("gpu_driver") or "") == (m.get("gpu_driver") or "") and
+                  loss_measurement(p) is not None]
+        if not nearby:
+            continue
+        compared_sessions.add(sid)
+        loss = 100 * sum(p["lost_packets"] for p in nearby) / sum(p["rx_packets"] + p["lost_packets"] for p in nearby)
+        peer_ids.update(p["id"] for p in nearby)
+        if loss >= 1:
+            broad_sessions.add(sid)
+        # Require at least a 0.5 percentage-point gap and 3x the peer loss.
+        if loss <= 0.2 and loss_measurement(m) >= max(loss * 3, loss + 0.5):
+            better_sessions.add(sid)
+            evidence_ids.add(m["id"])
+        else:
+            conflicting_sessions.add(sid)
+    # If peer observations conflict within a session, that session is not clean contrast evidence.
+    better_sessions -= conflicting_sessions
+    result = {"status":"insufficient", "label":"Insufficient history", "priority":1, "version":1,
+              "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
+              "loss_matches":len(percent), "high_loss_matches":len(bad), "high_loss_sessions":bad_sessions,
+              "compared_sessions":len(compared_sessions), "better_peer_sessions":len(better_sessions),
+              "broad_issue_sessions":len(broad_sessions), "peer_match_ids":sorted(peer_ids),
+              "peer_matches":[{"id":p["id"], "start":p["start"], "server_ip":regions.server_ip(p.get("server")), "loss_pct":round(loss_measurement(p),3)} for p in peers if p["id"] in peer_ids][:10],
+              "evidence_match_ids":sorted(evidence_ids), "reasons":[]}
+    if len(valid) < 3 or minutes < 15 or sessions < 2:
+        result["reasons"].append(f"Measured history: {len(valid)} matches, {sessions} sessions, {minutes:.0f} min; need at least 3 matches, 15 minutes and 2 sessions.")
+        return result
+    covered_minutes = sum(m["minutes"] for m in percent)
+    total_minutes = sum(m["minutes"] for m in rows if measured(m,("minutes",)))
+    repeated = len(percent) >= 5 and covered_minutes >= 30 and bad_sessions >= 3 and len(bad) >= math.ceil(len(percent) * 2 / 3)
+    contrast = len(better_sessions) >= 2 and len(better_sessions) >= math.ceil(len(compared_sessions) * 2 / 3)
+    complete = total_minutes > 0 and covered_minutes / total_minutes >= 0.8
+    if repeated and contrast and complete:
+        result.update(status="avoid", label="Consider blocking", priority=3)
+    elif bad or legacy_bad:
+        result.update(status="watch", label="Watch", priority=2)
+    elif len(percent) >= 3 and covered_minutes >= 15 and complete:
+        result.update(status="clear", label="No repeated issues", priority=0)
+    else:
+        result["reasons"].append("Received-packet totals are missing for enough captures to assess loss percentage. Use the updated collector.")
+    if bad:
+        result["reasons"].append(f"Estimated loss reached 1% in {len(bad)} of {len(percent)} measured matches across {bad_sessions} sessions.")
+    if legacy_bad:
+        result["reasons"].append(f"{len(legacy_bad)} older captures exceeded 60 estimated lost packets/hour; counts alone cannot support a blocking recommendation.")
+    if better_sessions:
+        result["reasons"].append(f"Other servers had at most 0.2% estimated loss in {len(better_sessions)} comparable sessions, with substantially less loss.")
+    if broad_sessions:
+        result["reasons"].append(f"Other servers also had at least 1% estimated loss in {len(broad_sessions)} sessions; shared connection issues may explain this.")
+    if not complete and bad:
+        result["reasons"].append("Percentage-based loss measurements cover less than 80% of recorded time; the evidence is incomplete.")
+    if result["status"] == "watch":
+        result["reasons"].append("Blocking needs at least 5 percentage-measured matches, 30 minutes, high loss across 3 sessions, and cleaner alternatives in at least 2 sessions and two-thirds of compared sessions.")
+    if result["status"] == "clear":
+        result["reasons"].append(f"None of {len(percent)} percentage-measured matches reached 1% estimated loss.")
+    if not compared_sessions and bad:
+        result["reasons"].append("No comparable other-server measurements in the same sessions; a server-specific issue is not established.")
+    return result
 
 
 def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
@@ -365,14 +431,14 @@ def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.
         if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
             if bad_loss >= required: reasons.append("Repeated packet loss")
             if bad_stalls >= required: reasons.append("Repeated stalls")
-        out.append({**s, "network_score":network_score(rows,session_ids), "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
+        out.append({**s, "network_metrics":network_metrics(rows), "assessment":server_assessment(rows,ms,session_ids), "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
                     "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
                     "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
                     "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),
                     "worst_gap_ms":max((m.get("worst_stall_ms") or 0 for m in rows), default=0),
                     "match_ids":[m["id"] for m in sorted(rows,key=lambda m:-m["start"])],
                     "recent_matches":[{k:m.get(k) for k in ("id","start","minutes","fps_avg","stalls","lost_packets")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
-    return sorted(out, key=lambda r:(-bool(r["flag_reasons"]), -r["count"], -r["last"]))
+    return sorted(out, key=lambda r:(-r["assessment"]["priority"], -r["count"], -r["last"]))
 
 
 # ---------- HTTP ----------

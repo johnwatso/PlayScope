@@ -1,15 +1,9 @@
-## Network health update
-
-- Replaced loss/stall penalty scores with a health percentage: the share of measured intervals meeting both ping ≤100 ms and estimated game-packet loss ≤1%.
-- Added an IPv4/IPv6 ICMP probe on a background worker, about once every five seconds during active matches. No blocking on the capture or UI thread.
-- Displayed average ICMP ping, estimated loss percentage and probe coverage. Stalls and FPS stay separate from health.
-- Excluded unanswered pings and historical captures without the required measurements, rather than inventing a score. Missing ICMP replies are not game-packet loss.
-- Saved new telemetry in InfluxDB and a separate local `network-health.csv`, retaining the existing match CSV format.
-- New measurements require the updated Windows executable. The Windows build cross-compiles; live ICMP behavior still needs verification on a Windows PC.
-
 ## Unreleased
 
-- Added percentage-based per-server network health from packet loss and ICMP ping, with probe coverage, provisional/history labels and best/worst sorting.
+- Replaced numerical network health with evidence-based server avoidance recommendations: Insufficient history, No repeated issues, Watch and Consider blocking. Blocking advice requires repeated estimated percentage loss across multiple sessions and cleaner other-server comparisons, with missing-data and broad-connection-issue guards.
+- Added recommendation reasons, comparison match links, attention sorting and a Watch / Consider blocking filter. Diagnostic flags remain separate and do not change recommendations.
+- Retained average ICMP ping, probe coverage and estimated loss percentage as independent metrics. Missing ping, stalls and FPS never cause avoidance advice. Older loss counts can support Watch but cannot support blocking.
+- Added a low-frequency background IPv4/IPv6 ping collector and received-packet totals. New telemetry requires the updated Windows executable; native probe runtime still needs Windows verification.
 
 - Replaced the game-specific octet list with daily refreshed provider CIDRs, IPv4/IPv6 lookup, persistent caches and an offline fallback. Existing captures gain provider hosting locations without database writes.
 - Added Network history by server IP with configurable repeated-loss/stall flags, exposure/session guards and recent-match links.
