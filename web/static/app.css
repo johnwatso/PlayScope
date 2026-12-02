@@ -390,3 +390,7 @@ tbody tr:nth-child(even) { background: #ffffff02; }
 @media (max-width: 600px) { .tag-form label, .tag-form input { width: 100%; min-width: 0; } .game-chart-controls label { flex-wrap: wrap; } }
 
 .game-trend { height: 240px; }
+/* Let chart panels shrink below the canvas's previous width on resize. */
+.grid { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.grid > *, .two > *, .three > * { min-width: 0; }
+.chart { min-width: 0; max-width: 100%; }
