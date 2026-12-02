@@ -1,6 +1,15 @@
+## Network health update
+
+- Replaced loss/stall penalty scores with a health percentage: the share of measured intervals meeting both ping ≤100 ms and estimated game-packet loss ≤1%.
+- Added an IPv4/IPv6 ICMP probe on a background worker, about once every five seconds during active matches. No blocking on the capture or UI thread.
+- Displayed average ICMP ping, estimated loss percentage and probe coverage. Stalls and FPS stay separate from health.
+- Excluded unanswered pings and historical captures without the required measurements, rather than inventing a score. Missing ICMP replies are not game-packet loss.
+- Saved new telemetry in InfluxDB and a separate local `network-health.csv`, retaining the existing match CSV format.
+- New measurements require the updated Windows executable. The Windows build cross-compiles; live ICMP behavior still needs verification on a Windows PC.
+
 ## Unreleased
 
-- Added transparent per-server network scores with sample coverage, provisional/history labels, and best/worst score sorting. Scores use loss and stall rates, excluding FPS and missing measurements.
+- Added percentage-based per-server network health from packet loss and ICMP ping, with probe coverage, provisional/history labels and best/worst sorting.
 
 - Replaced the game-specific octet list with daily refreshed provider CIDRs, IPv4/IPv6 lookup, persistent caches and an offline fallback. Existing captures gain provider hosting locations without database writes.
 - Added Network history by server IP with configurable repeated-loss/stall flags, exposure/session guards and recent-match links.

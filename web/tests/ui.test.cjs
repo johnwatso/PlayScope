@@ -50,8 +50,15 @@ test('server score ordering puts missing values last and preserves zero', () => 
   assert.equal(best[0].network_score.value,90);
 });
 test('score presentation distinguishes missing measurements from a score of zero', () => {
-  assert.ok(run('serverScore({value:null})').includes('No network data'));
+  assert.ok(run('serverScore({value:null})').includes('Needs packet loss and ping'));
   const output=run('serverScore({value:0,grade:"Poor",history:"Limited history",provisional:true,matches:1,minutes:10})');
   assert.ok(output.includes('Provisional'));
   assert.ok(output.includes('>0<'));
+});
+
+test('health is displayed as a percentage with measurement coverage', () => {
+  const output=run('serverScore({value:95.5,grade:"Good",history:"Limited history",provisional:true,matches:1,minutes:10,coverage_pct:90})');
+  assert.ok(output.includes('95.5<small>%'));
+  assert.ok(output.includes('90.0% probe coverage'));
+  assert.ok(!output.includes('/100'));
 });

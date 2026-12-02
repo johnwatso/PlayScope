@@ -17,7 +17,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week perf push regions; do
+          for module in week perf push regions ping; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done

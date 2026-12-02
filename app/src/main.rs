@@ -21,6 +21,7 @@ mod push;
 mod week;
 mod settings;
 mod regions;
+mod ping;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -240,12 +241,16 @@ fn pps_row(ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, p: &perf::Second) 
 }
 
 // Same second, live to InfluxDB (when push.ini is set up).
-fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, profile: &str) {
+fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, profile: &str, ping: Option<Option<u32>>) {
     use push::F::*;
     let region = ip.parse::<std::net::SocketAddr>().ok().and_then(|a| region(g, a.ip())).unwrap_or_default();
     let mut f = vec![("rx_pps", Some(I(rx as i64))), ("tx_pps", Some(I(tx as i64))), ("max_rx_gap_ms", Some(I(gap as i64))),
         ("max_tx_gap_ms", Some(I(tx_gap as i64))), ("stall", Some(I(stall as i64))), ("lost_packets", Some(I(lost as i64))),
         ("fps", p.fps.map(N)), ("max_frametime_ms", p.max_ms.map(|v| N(v as f64)))];
+    if let Some(result) = ping {
+        f.push(("ping_attempt", Some(I(1))));
+        f.push(("ping_ms", result.map(|ms| N(ms as f64))));
+    }
     for k in perf::all_sensors() { f.push((k, p.sensors.get(k).map(|v| N(*v)))) }
     // Every PresentMon column: mean as pm_x, worst as pm_x_max, text columns as their most common value.
     let pm = &p.pm;
@@ -266,6 +271,7 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
 // Matches under a minute are lobbies / matchmaking, not games.
 const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_temp_max,gpu_hotspot_max,gpu_power_avg,gpu_driver,\
     fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,profile";
+const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
 fn matches_header() -> String { format!("{}{PERF_HEADER}", week::Match::HEADER) }
 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profile: &str) {
@@ -284,6 +290,8 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{profile}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
         perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY))));
+    append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
+        m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples));
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
@@ -303,6 +311,12 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
         ("pm_dropped", (frames > 0).then_some(I(dropped as i64))), ("dropped_pct", dropped_pct.map(N)),
         ("end_unix", Some(I(start_unix + m.secs as i64))),
         ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
+        ("rx_packets", Some(I(m.rx_packets as i64))),
+        ("ping_attempts", Some(I(m.ping_attempts as i64))), ("ping_samples", Some(I(m.ping_samples as i64))),
+        ("ping_sum_ms", Some(I(m.ping_sum_ms as i64))),
+        ("network_health_samples", Some(I(m.health_samples as i64))),
+        ("network_healthy_samples", Some(I(m.healthy_samples as i64))),
+        ("network_health_version", Some(I(1))),
     ].into_iter().chain(sensor_avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
@@ -312,12 +326,12 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
 
 // Keeps every file to the last 7 days. Runs on the sampler thread, which is the only writer.
 fn prune_files() {
-    for name in ["hopwatch-log.txt", "hopwatch-seconds.csv", "matches.csv"] {
+    for name in ["hopwatch-log.txt", "hopwatch-seconds.csv", "matches.csv", "network-health.csv"] {
         let p = data_dir().join(name);
         if let Ok(t) = std::fs::read_to_string(&p) {
             let mut t = week::prune(&t, &cutoff());
             // Older files have a shorter header; new columns were only ever added on the right.
-            let header = match name { "matches.csv" => matches_header(), "hopwatch-seconds.csv" => SECONDS_HEADER.into(), _ => String::new() };
+            let header = match name { "network-health.csv" => NETWORK_HEADER.into(), "matches.csv" => matches_header(), "hopwatch-seconds.csv" => SECONDS_HEADER.into(), _ => String::new() };
             if !header.is_empty() && t.lines().next().is_some_and(|h| !h.starts_with(|c: char| c.is_ascii_digit()) && h != header) {
                 t = format!("{header}\n{}", t.split_once('\n').map_or("", |x| x.1));
             }
@@ -340,6 +354,7 @@ fn log_line(line: &str) {
 
 // Once a second: pick the busiest public endpoint of a running game.
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
+    let mut probe = ping::Probe::new();
     let mut names: HashMap<u32, Option<&'static str>> = HashMap::new();
     let mut last_logged: Option<(&'static str, IpAddr, u16)> = None;
     let mut streak: (Option<(&'static str, IpAddr, u16)>, u32) = (None, 0);
@@ -393,6 +408,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     if current.as_ref().map_or(true, |m| m.game != g || m.server != ip) {
                         if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile); s.week = week_text(); }
                         current = Some(week::Match::new(now_str(), g, ip.clone()));
+                        probe.start(k.ip);
                         let label = format!("{} {g}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
                         perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
                         start_unix = chrono::Utc::now().timestamp();
@@ -405,8 +421,10 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let m = current.as_mut().unwrap();
                     let (stalls, lost) = (m.stalls, m.lost);
                     m.add(rx, gap);
+                    let probe_results = probe.poll();
+                    for result in &probe_results { m.add_probe(*result); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
-                    push_second(g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &profile);
+                    push_second(g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &profile, probe_results.last().copied());
                     s.perf = perf_s.as_ref().filter(|p| p.active()).map(|p| {
                         let mut parts = vec![];
                         if let Some(f) = ps.fps { parts.push(format!("{f:.0} fps")) }
@@ -415,6 +433,11 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         if let Some(t) = ps.sensors.get("cpu_temp") { parts.push(format!("CPU {t:.0}°")) }
                         parts.join(" · ")
                     }).unwrap_or_default();
+                    if m.ping_attempts > 0 {
+                        let ping_text = if m.ping_samples > 0 { format!("Ping {:.0} ms avg (ICMP)", m.ping_sum_ms as f64 / m.ping_samples as f64) } else { "Ping unavailable".into() };
+                        if !s.perf.is_empty() { s.perf.push_str(" · "); }
+                        s.perf.push_str(&ping_text);
+                    }
                     let t = chrono::Local::now().format("%H:%M:%S");
                     if m.lost > lost { s.last_event = format!("{} packets lost at {t}", m.lost - lost) }
                     else if m.stalls > stalls { s.last_event = format!("{gap} ms stall at {t}") }
@@ -422,6 +445,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 }
                 // Back in the lobby: the game still talks to its backend, so "no traffic" never comes.
                 if streak.1 < 3 && match_seen.elapsed() > Duration::from_secs(15) {
+                    probe.stop();
                     if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile); s.week = week_text(); s.m = None; s.last_event.clear(); s.perf.clear(); }
                 }
                 s.game = Some(g);
@@ -434,6 +458,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 s.pps = 0;
                 s.kbps = 0;
                 if s.last_traffic.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
+                    probe.stop();
                     if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile) }
                     let (error, push) = (s.error, std::mem::take(&mut s.push));
                     *s = Status { error, push, week: week_text(), ..Default::default() }; // left the match / closed the game

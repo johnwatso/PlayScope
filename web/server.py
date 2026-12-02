@@ -309,26 +309,42 @@ def live() -> dict:
 
 
 def network_score(rows: list[dict], session_ids: dict) -> dict:
-    """Version 1 heuristic over observed rates; no FPS, ping estimate or server-cause inference."""
-    valid = [m for m in rows if all(type(m.get(k)) in (int, float) and math.isfinite(m[k]) and m[k] >= 0
-             for k in ("minutes", "stalls", "lost_packets")) and m["minutes"] > 0]
-    if not valid:
-        return {"value":None, "grade":"Unavailable", "history":"No network data", "provisional":True,
-                "matches":0, "minutes":0, "sessions":0, "version":1}
-    minutes = sum(m["minutes"] for m in valid)
-    loss = sum(m["lost_packets"] for m in valid) * 60 / minutes
-    stalls = sum(m["stalls"] for m in valid) * 60 / minutes
-    loss_penalty = 60 * loss / (loss + 60)
-    stall_penalty = 40 * stalls / (stalls + 120)
-    value = max(0, min(100, round(100 - loss_penalty - stall_penalty)))
-    sessions = len({session_ids[m["id"]] for m in valid})
-    partial = len(valid) != len(rows)
-    provisional = partial or len(valid) < 3 or minutes < 15 or sessions < 2
-    history = "Partial data" if partial else "Limited history" if provisional else "Established history" if len(valid) >= 10 and minutes >= 60 and sessions >= 3 else "Growing history"
-    return {"value":value, "grade":"Good" if value >= 80 else "Mixed" if value >= 50 else "Poor",
-            "history":history, "provisional":provisional, "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
-            "loss_per_hour":round(loss,2), "stalls_per_hour":round(stalls,2),
-            "loss_penalty":round(loss_penalty,2), "stall_penalty":round(stall_penalty,2), "version":1}
+    """Percentage of observed intervals meeting both health-policy v1 limits."""
+    def valid(m):
+        keys = ("network_health_samples", "network_healthy_samples", "ping_samples", "ping_attempts", "ping_sum_ms", "rx_packets", "lost_packets", "minutes")
+        return (m.get("network_health_version") == 1 and
+                all(type(m.get(k)) in (int, float) and math.isfinite(m[k]) and m[k] >= 0 for k in keys) and
+                m["minutes"] > 0 and m["network_health_samples"] > 0 and
+                m["network_healthy_samples"] <= m["network_health_samples"] <= m["ping_samples"] <= m["ping_attempts"])
+    scored = [m for m in rows if valid(m)]
+    base = {"value":None, "grade":"Unavailable", "history":"Needs packet loss and ping", "provisional":True,
+            "matches":0, "minutes":0, "sessions":0, "version":2, "policy_version":1,
+            "ping_limit_ms":100, "loss_limit_pct":1, "ping_ms":None, "loss_pct":None,
+            "samples":0, "healthy_samples":0, "coverage_pct":None}
+    # Display measured components even when the combined score is unavailable.
+    def measured(m, keys):
+        return all(type(m.get(k)) in (int,float) and math.isfinite(m[k]) and m[k] >= 0 for k in keys)
+    loss_rows = [m for m in rows if measured(m,("rx_packets","lost_packets")) and m["rx_packets"] + m["lost_packets"] > 0]
+    ping_rows = [m for m in rows if measured(m,("ping_samples","ping_sum_ms")) and m["ping_samples"] > 0]
+    if loss_rows:
+        base["loss_pct"] = round(100 * sum(m["lost_packets"] for m in loss_rows) / sum(m["rx_packets"] + m["lost_packets"] for m in loss_rows),3)
+    if ping_rows:
+        base["ping_ms"] = round(sum(m["ping_sum_ms"] for m in ping_rows) / sum(m["ping_samples"] for m in ping_rows),1)
+    if not scored:
+        return base
+    samples = sum(m["network_health_samples"] for m in scored)
+    healthy = sum(m["network_healthy_samples"] for m in scored)
+    minutes = sum(m["minutes"] for m in scored)
+    sessions = len({session_ids[m["id"]] for m in scored})
+    attempts = sum(m["ping_attempts"] for m in rows if measured(m,("ping_attempts",)))
+    coverage = min(100, 100 * samples / attempts) if attempts else 0
+    partial = len(scored) != len(rows) or coverage < 90
+    provisional = partial or len(scored) < 3 or minutes < 15 or sessions < 2 or samples < 30
+    history = "Partial data" if partial else "Limited history" if provisional else "Established history" if len(scored) >= 10 and minutes >= 60 and sessions >= 3 else "Growing history"
+    value = round(100 * healthy / samples,1)
+    return {**base, "value":value, "grade":"Good" if value >= 95 else "Mixed" if value >= 80 else "Poor",
+            "history":history, "provisional":provisional, "matches":len(scored), "minutes":round(minutes,1), "sessions":sessions,
+            "samples":samples, "healthy_samples":healthy, "coverage_pct":round(coverage,1)}
 
 
 def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
