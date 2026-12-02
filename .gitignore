@@ -24,3 +24,7 @@ push.ini
 *.csv
 *.lp
 /route-report-*.txt
+
+# Local dashboard labels
+*.sqlite3
+*.sqlite3-journal

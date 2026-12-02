@@ -169,6 +169,32 @@ Use your actual organization and bucket if you changed them. The URL must be the
 
 Change **Tuning profile** in Server settings before a match to label tuning configurations, for example `stock` or `undervolt`. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
 
+## Diagnostics and dashboard
+
+The dashboard includes a session chart, mobile match cards, keyboard-accessible sorting, network callouts, and driver/profile comparisons with a selectable baseline. Filter comparisons by region and profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational.
+
+On **Games**, charts default to **By match**, which spaces matches evenly and omits inactive days. **Elapsed time** restores proportional gaps.
+
+Tuning tags (`stock`, `undervolt`, `overclock`, `overclock + undervolt`, or custom text) can be set from the Windows Server settings presets. In the web UI, **Profiles → Tag future matches** sets a default for matches starting after the save; match and session pages can relabel existing captures. Web labels override the recorded collector tag in dashboard comparisons. Removing a match override falls back to the web default effective when that match started, or to its original collector tag. **Use collector tags** stops the future web default without changing historical labels. Neither route changes hardware settings.
+
+Web editing is disabled until a long random `PLAYSCOPE_EDIT_TOKEN` is configured. Enter this key when saving a tag; it is held only in that tab's memory, not browser storage. Use HTTPS for editing remotely. Labels live in `PLAYSCOPE_DATA_DIR/labels.sqlite3` (default `/data`); Compose persists this in the `web-data` volume. Back up that volume alongside InfluxDB. For standalone Python hosting, set the data directory to a writable folder. The web service still needs only read access to InfluxDB.
+
+PresentMon's click-to-photon measurement tracks mouse clicks; its all-input measurement covers keyboard and mouse. Native controller input-to-photon measurement is not available through the current capture path. Display/frame latency remains available and is labelled separately; do not substitute it for controller input latency. See the [PresentMon metric documentation](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) and [controller-support request](https://github.com/GameTechDev/PresentMon/issues/366).
+
+The updated Windows collector records the following at match start on a separate helper process:
+
+- CPU model, core/thread count, usable RAM, Windows build and active power-plan name or identifier.
+- Known tuning/monitoring tools from Windows uninstall registry entries, plus which known tools are running. Detection covers MSI Afterburner, Fan Control, AMD Software, Ryzen Master, Intel XTU, HWiNFO, GPU Tweak, EVGA Precision, RTSS and LibreHardwareMonitor. Portable tools are detected when their known process is running; installation detection is not exhaustive.
+- Available fan RPM readings (up to eight named channels), GPU fan percentage, GPU memory temperature and memory load, alongside existing clocks, voltage, power and temperatures. These require the optional LibreHardwareMonitor library and hardware support.
+
+This is read-only: PlayScope does not change clocks, voltages, fan speeds or curves. Installed tools do not prove that OC/UV is active; label your tuning profile in Server settings. The match details page shows the captured diagnostics and available fan timelines. Older matches show that the diagnostic inventory was not recorded.
+
+CPU/GPU/memory sensors retain the existing two-second polling cadence; motherboard fan hardware is updated every ten seconds. Tool detection runs once per match, not on every sample. USB fan-controller and storage probing stay disabled. `sensor_poll_ms` records elapsed sensor-read time so overhead can be evaluated on the gaming PC; zero performance impact is not guaranteed. The helper runs outside the sampler thread at below-normal priority.
+
+`C:\ProgramData\Hopwatch\diagnostics-latest.json` contains the latest inventory locally. With uploads enabled, the allowlisted diagnostic fields and numeric sensor readings are uploaded with match/per-second telemetry. Full software and process lists, usernames, serial numbers and installation paths are not included. Existing matches are not backfilled. Use a newly built Windows executable to collect these fields; updating the web container alone does not update the PC collector.
+
+For a source installation, build the web image from this repository (`PLAYSCOPE_IMAGE=playscope:local docker compose build web`) and start it with `PLAYSCOPE_IMAGE=playscope:local docker compose up -d --no-deps web`. An existing bind mount over `/app` must be removed when switching to the packaged image so that it cannot hide the image's source files. Keep the existing database volumes and environment configuration.
+
 ## Updates, backups, and troubleshooting
 
 - **Windows update:** exit the tray app, replace `playscope.exe`, then restart it as administrator. Keep optional helper files alongside it. Data and settings remain in `C:\ProgramData\Hopwatch`.

@@ -1,5 +1,5 @@
-// FPS (PresentMon) and hardware sensors (LibreHardwareMonitor) during a match. Both are optional:
-// each one runs only when its files sit next to playscope.exe:
+// FPS (PresentMon) and hardware sensors (LibreHardwareMonitor) during a match. Both are optional.
+// Inventory runs once per match even without the sensor DLL. Optional helpers sit next to playscope.exe:
 //   PresentMon.exe                    -> every PresentMon metric (FPS, lows, CPU/GPU busy, display and input latency,
 //                                        dropped frames, present mode...). Reads Windows' own ETW present events, never
 //                                        touches the game. The raw per-frame CSV is kept in frames\ for recent matches.
@@ -28,7 +28,18 @@ const PM_SKIP: &[&str] = &["Application", "ProcessID", "SwapChainAddress", "Pres
 pub const SENSORS: [&str; 9] =
     ["cpu_temp", "cpu_power", "cpu_load", "gpu_temp", "gpu_hotspot", "gpu_power", "gpu_clock", "gpu_load", "gpu_vram_mb"];
 /// Added later (for checking undervolts); their CSV columns sit at the end of each row.
-pub const SENSORS_EXTRA: [&str; 6] = ["gpu_voltage", "gpu_mem_clock", "gpu_fan_rpm", "cpu_clock", "cpu_clock_eff", "cpu_vid_max"];
+pub const SENSORS_EXTRA: [&str; 18] = ["gpu_voltage", "gpu_mem_clock", "gpu_fan_rpm", "cpu_clock", "cpu_clock_eff", "cpu_vid_max",
+    "gpu_fan_pct", "gpu_memory_temp", "ram_load", "sensor_poll_ms",
+    "fan_1_rpm", "fan_2_rpm", "fan_3_rpm", "fan_4_rpm", "fan_5_rpm", "fan_6_rpm", "fan_7_rpm", "fan_8_rpm"];
+/// Bounded, non-identifying metadata: never upload a complete process list or registry inventory.
+pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)> {
+    let allowed = ["cpu", "cpu_cores", "cpu_threads", "ram_gb", "windows", "power_plan", "tools_installed", "tools_running",
+        "diagnostics_status", "sensors_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
+    allowed.iter().filter_map(|k| {
+        let value: String = info.get(*k)?.chars().filter(|c| !c.is_control()).take(1024).collect();
+        (!value.is_empty()).then(|| (k.to_string(), value))
+    }).collect()
+}
 pub fn all_sensors() -> impl Iterator<Item = &'static str> { SENSORS.iter().chain(SENSORS_EXTRA.iter()).copied() }
 /// Voltages need 3 decimals; everything else 1.
 pub fn fmt_sensor(key: &str, v: Option<f64>) -> String {
@@ -179,73 +190,7 @@ fn spawn_lines(cmd: &mut Command, mut f: impl FnMut(&str) + Send + 'static) -> O
 
 // LibreHardwareMonitor via Windows PowerShell 5.1 (.NET Framework, so the net472 build of the library).
 // Prints "info\t..." once, then "s\tkey=value..." every 2 s. Exits by itself if PlayScope goes away.
-const SENSOR_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$inv = [Globalization.CultureInfo]::InvariantCulture
-function Say($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
-# Prefer the graphics card over the CPU's built-in graphics ("AMD Radeon(TM) Graphics").
-$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'Radeon|GeForce|Arc' })
-$gpu = @($gpus | Where-Object { $_.Name -match 'RX |GeForce|Arc' }) + $gpus | Select-Object -First 1
-$adr = ''
-try {
-  $adr = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
-    ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
-    Where-Object { $_.DriverDesc -eq $gpu.Name } | Select-Object -First 1).RadeonSoftwareVersion
-} catch {}
-Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr)
-# PowerShell only looks for dependencies in its own folder, so load every DLL in lhm\ up front and answer
-# lookups (including other versions of the same library) from those.
-$loaded = @{}
-foreach ($f in Get-ChildItem '__DIR__' -Filter *.dll) {
-  try { $a = [Reflection.Assembly]::LoadFrom($f.FullName); $loaded[$a.GetName().Name] = $a } catch {}
-}
-[AppDomain]::CurrentDomain.add_AssemblyResolve({ param($s, $e) $loaded[(New-Object Reflection.AssemblyName $e.Name).Name] })
-$c = New-Object LibreHardwareMonitor.Hardware.Computer
-$c.IsCpuEnabled = $true; $c.IsGpuEnabled = $true
-$c.Open()
-foreach ($h in $c.Hardware) { $h.Update() }
-# Every sensor name, so the mapping below can be checked against this PC.
-$c.Hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name } } |
-  Set-Content -Path '__DATA__\sensors-found.txt' -ErrorAction SilentlyContinue
-$map = @(
-  @('cpu_temp',    'Cpu',  'Temperature', @('Core (Tctl/Tdie)', 'Core (Tctl)', 'CPU Package', 'Package')),
-  @('cpu_power',   'Cpu',  'Power',       @('Package', 'CPU Package')),
-  @('cpu_load',    'Cpu',  'Load',        @('CPU Total')),
-  @('gpu_temp',    'Gpu*', 'Temperature', @('GPU Core')),
-  @('gpu_hotspot', 'Gpu*', 'Temperature', @('GPU Hot Spot')),
-  @('gpu_power',   'Gpu*', 'Power',       @('GPU Package', 'GPU Power')),
-  @('gpu_clock',   'Gpu*', 'Clock',       @('GPU Core')),
-  @('gpu_load',    'Gpu*', 'Load',        @('GPU Core')),
-  @('gpu_vram_mb', 'Gpu*', 'SmallData',   @('GPU Memory Used', 'D3D Dedicated Memory Used')),
-  @('gpu_voltage', 'Gpu*', 'Voltage',     @('GPU Core')),
-  @('gpu_mem_clock', 'Gpu*', 'Clock',     @('GPU Memory')),
-  @('gpu_fan_rpm', 'Gpu*', 'Fan',         @('GPU Fan')),
-  @('cpu_clock',   'Cpu',  'Clock',       @('Cores (Average)')),
-  @('cpu_clock_eff', 'Cpu', 'Clock',      @('Cores (Average Effective)'))
-)
-# Highest requested core voltage (VID) across the CPU's cores.
-$vids = @($c.Hardware | Where-Object { "$($_.HardwareType)" -eq 'Cpu' } | ForEach-Object { $_.Sensors } |
-  Where-Object { "$($_.SensorType)" -eq 'Voltage' -and $_.Name -like 'Core #* VID' })
-$dgpu = @($c.Hardware | Where-Object { "$($_.HardwareType)" -like 'Gpu*' -and $_.Name -eq $gpu.Name })
-$pick = @{}
-foreach ($m in $map) {
-  foreach ($n in $m[3]) {
-    $hw = if ($m[1] -eq 'Gpu*' -and $dgpu.Count) { $dgpu } else { $c.Hardware | Where-Object { "$($_.HardwareType)" -like $m[1] } }
-    $s = $hw | ForEach-Object { $_.Sensors } |
-      Where-Object { "$($_.SensorType)" -eq $m[2] -and $_.Name -eq $n } | Select-Object -First 1
-    if ($s) { $pick[$m[0]] = $s; break }
-  }
-}
-while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) {
-  foreach ($h in $c.Hardware) { $h.Update() }
-  $parts = @(foreach ($k in $pick.Keys) { $v = $pick[$k].Value; if ($v -ne $null) { $k + '=' + ([double]$v).ToString('0.000', $inv) } })
-  $vmax = ($vids | ForEach-Object { $_.Value } | Where-Object { $_ -ne $null } | Measure-Object -Maximum).Maximum
-  if ($vmax -ne $null) { $parts += 'cpu_vid_max=' + ([double]$vmax).ToString('0.000', $inv) }
-  Say ("s`t" + ($parts -join "`t"))
-  Start-Sleep -Seconds 2
-}
-$c.Close()
-"#;
+const SENSOR_SCRIPT: &str = include_str!("sensors.ps1");
 
 #[derive(Default)]
 struct Shared {
@@ -324,25 +269,25 @@ impl Session {
             })
         }).flatten();
         let lhm_dir = dir.join("lhm");
-        let lhm = lhm_dir.join("LibreHardwareMonitorLib.dll").exists().then(|| {
-            let script = SENSOR_SCRIPT.replace("__DIR__", &lhm_dir.to_string_lossy())
-                .replace("__DATA__", &data.to_string_lossy()).replace("__PARENT__", &std::process::id().to_string());
+        let lhm = {
+            let script = SENSOR_SCRIPT.replace("__DIR__", &lhm_dir.to_string_lossy().replace('\'', "''"))
+                .replace("__DATA__", &data.to_string_lossy().replace('\'', "''")).replace("__PARENT__", &std::process::id().to_string());
             let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
             let sh = shared.clone();
             spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-EncodedCommand", &b64(&utf16)]), move |line| {
                 let mut s = sh.lock().unwrap();
-                if let Some(rest) = line.strip_prefix("info\t") { s.info = kv(rest) }
+                if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
                 else if let Some(rest) = line.strip_prefix("s\t") {
                     s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
                 }
             })
-        }).flatten();
+        };
         Session { pm, lhm, shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0 }
     }
 
-    pub fn active(&self) -> bool { self.pm.is_some() || self.lhm.is_some() }
+    pub fn active(&self) -> bool { self.pm.is_some() || self.info().get("sensors_status").is_some_and(|s| s == "available") }
 
     /// Call once a second: this second's FPS plus the latest sensor readings.
     pub fn second(&mut self) -> Second {
@@ -414,6 +359,27 @@ pub fn fmt1(v: Option<f64>) -> String { v.map(|v| format!("{v:.1}")).unwrap_or_d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_metadata_is_bounded_and_allowlisted() {
+        let info = HashMap::from([
+            ("tools_installed".into(), "MSI Afterburner\t4.6\n".into()),
+            ("cpu".into(), "é".repeat(2048)),
+            ("fan_1_name".into(), "Mainboard / CPU fan".into()),
+            ("username".into(), "private".into()),
+            ("process_list".into(), "private".into()),
+        ]);
+        let fields: HashMap<_, _> = diagnostic_fields(&info).into_iter().collect();
+        assert_eq!(fields["tools_installed"], "MSI Afterburner4.6");
+        assert_eq!(fields["cpu"].chars().count(), 1024);
+        assert_eq!(fields["fan_1_name"], "Mainboard / CPU fan");
+        assert!(!fields.contains_key("username"));
+        assert!(!fields.contains_key("process_list"));
+        let keys: Vec<_> = all_sensors().collect();
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(keys.len(), unique.len());
+        assert!(keys.contains(&"fan_8_rpm"));
+    }
 
     #[test]
     fn lows_from_histogram() {

@@ -1,0 +1,152 @@
+$ErrorActionPreference = 'Stop'
+$inv = [Globalization.CultureInfo]::InvariantCulture
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
+function Say($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
+# Inventory is read once per match on this helper process, never on the game/sampler thread.
+# Registry queries avoid Win32_Product (which can trigger MSI repair). Only known tool names leave this helper.
+$info = @{ diagnostics_status = 'partial' }
+function InfoValue($v) { return (([string]$v -replace '[\r\n\t]', ' ').Trim()) }
+try {
+  $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+  $os = Get-CimInstance Win32_OperatingSystem
+  $info.cpu = $cpu.Name; $info.cpu_cores = $cpu.NumberOfCores; $info.cpu_threads = $cpu.NumberOfLogicalProcessors
+  $info.ram_gb = [Math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+  $info.windows = $os.Caption + ' / build ' + $os.BuildNumber
+  $active = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes' -ErrorAction SilentlyContinue).ActivePowerScheme
+  $plan = if ($active) { (Get-ItemProperty ('HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\' + $active) -ErrorAction SilentlyContinue).FriendlyName } else { '' }
+  $info.power_plan = if ($plan -and $plan -notlike '@*') { $plan } else { $active }
+  $info.diagnostics_status = 'available'
+} catch {}
+$known = @(
+  @('MSI Afterburner', 'MSI Afterburner', @('MSIAfterburner')),
+  @('Fan Control', 'Fan ?Control', @('FanControl')),
+  @('AMD Ryzen Master', 'Ryzen Master', @('AMD Ryzen Master', 'RyzenMaster')),
+  @('AMD Software', 'AMD Software|AMD Adrenalin', @('RadeonSoftware')),
+  @('Intel XTU', 'Extreme Tuning Utility|Intel.*XTU', @('XtuService', 'XTU')),
+  @('HWiNFO', 'HWiNFO', @('HWiNFO64', 'HWiNFO32')),
+  @('GPU Tweak', 'GPU Tweak', @('GPUTweakIII', 'GPUTweakII')),
+  @('EVGA Precision', 'EVGA Precision', @('PrecisionX_x64', 'PrecisionX1')),
+  @('RivaTuner Statistics Server', 'RivaTuner Statistics Server', @('RTSS')),
+  @('LibreHardwareMonitor', 'LibreHardwareMonitor|Libre Hardware Monitor', @('LibreHardwareMonitor'))
+)
+try {
+  $apps = @(foreach ($path in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+    Get-ItemProperty $path -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName }
+  })
+  $running = @(Get-Process -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessName -Unique)
+  $installedTools = @(); $runningTools = @()
+  foreach ($tool in $known) {
+    $app = $apps | Where-Object { $_.DisplayName -match $tool[1] } | Select-Object -First 1
+    if ($app) { $installedTools += (InfoValue ($tool[0] + ' ' + $app.DisplayVersion)) }
+    if (@($running | Where-Object { $tool[2] -contains $_ }).Count) { $runningTools += $tool[0] }
+  }
+  $info.tools_installed = if ($installedTools.Count) { $installedTools -join '; ' } else { 'None detected in uninstall registry' }
+  $info.tools_running = if ($runningTools.Count) { $runningTools -join '; ' } else { 'None detected at match start' }
+} catch { $info.tools_installed = 'Detection unavailable'; $info.tools_running = 'Detection unavailable' }
+$info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+Say ("info`t" + (($info.Keys | Sort-Object | ForEach-Object { $_ + '=' + (InfoValue $info[$_]) }) -join "`t"))
+# Prefer the graphics card over the CPU's built-in graphics ("AMD Radeon(TM) Graphics").
+$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Radeon|GeForce|Arc' })
+$gpu = @($gpus | Where-Object { $_.Name -match 'RX |GeForce|Arc' }) + $gpus | Select-Object -First 1
+$adr = ''
+try {
+  $adr = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+    ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+    Where-Object { $_.DriverDesc -eq $gpu.Name } | Select-Object -First 1).RadeonSoftwareVersion
+} catch {}
+Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr)
+if (-not (Test-Path '__DIR__\LibreHardwareMonitorLib.dll')) {
+  $info.sensors_status = 'LibreHardwareMonitor library not installed'
+  $info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+  Say "info`tsensors_status=LibreHardwareMonitor library not installed"
+  exit 0
+}
+# PowerShell only looks for dependencies in its own folder, so load every DLL in lhm\ up front and answer
+# lookups (including other versions of the same library) from those.
+try {
+$loaded = @{}
+foreach ($f in Get-ChildItem '__DIR__' -Filter *.dll) {
+  try { $a = [Reflection.Assembly]::LoadFrom($f.FullName); $loaded[$a.GetName().Name] = $a } catch {}
+}
+[AppDomain]::CurrentDomain.add_AssemblyResolve({ param($s, $e) $loaded[(New-Object Reflection.AssemblyName $e.Name).Name] })
+$c = New-Object LibreHardwareMonitor.Hardware.Computer
+$c.IsCpuEnabled = $true; $c.IsGpuEnabled = $true; $c.IsMemoryEnabled = $true
+# Motherboard fans are sampled every 10 s; CPU/GPU/memory retain the existing 2 s cadence.
+# USB fan-controller and storage probing remain disabled. No control setters are called.
+$c.IsMotherboardEnabled = $true
+$c.Open()
+function Children($hardware) {
+  foreach ($h in $hardware) { $h; Children $h.SubHardware }
+}
+$hardware = @(Children $c.Hardware)
+foreach ($h in $hardware) { $h.Update() }
+Say "info`tsensors_status=available"
+# Every sensor name, so the mapping below can be checked against this PC.
+$hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name } } |
+  Set-Content -Path '__DATA__\sensors-found.txt' -ErrorAction SilentlyContinue
+$map = @(
+  @('cpu_temp',    'Cpu',  'Temperature', @('Core (Tctl/Tdie)', 'Core (Tctl)', 'CPU Package', 'Package')),
+  @('cpu_power',   'Cpu',  'Power',       @('Package', 'CPU Package')),
+  @('cpu_load',    'Cpu',  'Load',        @('CPU Total')),
+  @('gpu_temp',    'Gpu*', 'Temperature', @('GPU Core')),
+  @('gpu_hotspot', 'Gpu*', 'Temperature', @('GPU Hot Spot')),
+  @('gpu_power',   'Gpu*', 'Power',       @('GPU Package', 'GPU Power')),
+  @('gpu_clock',   'Gpu*', 'Clock',       @('GPU Core')),
+  @('gpu_load',    'Gpu*', 'Load',        @('GPU Core')),
+  @('gpu_vram_mb', 'Gpu*', 'SmallData',   @('GPU Memory Used', 'D3D Dedicated Memory Used')),
+  @('gpu_voltage', 'Gpu*', 'Voltage',     @('GPU Core')),
+  @('gpu_mem_clock', 'Gpu*', 'Clock',     @('GPU Memory')),
+  @('gpu_fan_rpm', 'Gpu*', 'Fan',         @('GPU Fan')),
+  @('gpu_fan_pct', 'Gpu*', 'Control', @('GPU Fan')),
+  @('gpu_memory_temp', 'Gpu*', 'Temperature', @('GPU Memory', 'GPU Memory Junction')),
+  @('ram_load', 'Memory', 'Load', @('Memory')),
+  @('cpu_clock',   'Cpu',  'Clock',       @('Cores (Average)')),
+  @('cpu_clock_eff', 'Cpu', 'Clock',      @('Cores (Average Effective)'))
+)
+# Highest requested core voltage (VID) across the CPU's cores.
+$vids = @($c.Hardware | Where-Object { "$($_.HardwareType)" -eq 'Cpu' } | ForEach-Object { $_.Sensors } |
+  Where-Object { "$($_.SensorType)" -eq 'Voltage' -and $_.Name -like 'Core #* VID' })
+$dgpu = @($c.Hardware | Where-Object { "$($_.HardwareType)" -like 'Gpu*' -and $_.Name -eq $gpu.Name })
+$pick = @{}
+foreach ($m in $map) {
+  foreach ($n in $m[3]) {
+    $hw = if ($m[1] -eq 'Gpu*' -and $dgpu.Count) { $dgpu } else { $hardware | Where-Object { "$($_.HardwareType)" -like $m[1] } }
+    $s = $hw | ForEach-Object { $_.Sensors } |
+      Where-Object { "$($_.SensorType)" -eq $m[2] -and $_.Name -eq $n } | Select-Object -First 1
+    if ($s) { $pick[$m[0]] = $s; break }
+  }
+}
+$fanIndex = 0
+foreach ($h in $hardware) {
+  foreach ($sensor in @($h.Sensors | Where-Object { "$($_.SensorType)" -eq 'Fan' } | Sort-Object Identifier)) {
+    if ($fanIndex -ge 8) { break }
+    $fanIndex++
+    $key = 'fan_' + $fanIndex + '_rpm'
+    $pick[$key] = $sensor
+    $info['fan_' + $fanIndex + '_name'] = InfoValue ($h.Name + ' / ' + $sensor.Name)
+    Say ("info`t" + 'fan_' + $fanIndex + '_name=' + $info['fan_' + $fanIndex + '_name'])
+  }
+}
+$info.sensors_status = 'available'
+$info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+$boardTick = 0
+while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  foreach ($h in $hardware) {
+    if ("$($h.HardwareType)" -in @('Motherboard', 'SuperIO', 'EmbeddedController') -and ($boardTick % 5) -ne 0) { continue }
+    $h.Update()
+  }
+  $boardTick++
+  $parts = @(foreach ($k in $pick.Keys) { $v = $pick[$k].Value; if ($v -ne $null) { $k + '=' + ([double]$v).ToString('0.000', $inv) } })
+  $vmax = ($vids | ForEach-Object { $_.Value } | Where-Object { $_ -ne $null } | Measure-Object -Maximum).Maximum
+  if ($vmax -ne $null) { $parts += 'cpu_vid_max=' + ([double]$vmax).ToString('0.000', $inv) }
+  $timer.Stop()
+  $parts += 'sensor_poll_ms=' + $timer.Elapsed.TotalMilliseconds.ToString('0.000', $inv)
+  Say ("s`t" + ($parts -join "`t"))
+  Start-Sleep -Seconds 2
+}
+} catch {
+  Say "info`tsensors_status=unavailable"
+} finally {
+  if ($c) { try { $c.Close() } catch {} }
+}
