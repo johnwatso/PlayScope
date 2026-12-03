@@ -43,6 +43,10 @@ for m in matches:
     assert detail["series"]["fps"] == [m["fps_avg"]] * 2, (m["pc"], detail["series"])  # only this PC's seconds
     assert get(f"/api/session/{urllib.parse.quote(str(m['id']))}")["pc"] == m["pc"]
 assert {p["name"]: p["now"]["fps"] for p in get("/api/live")["pcs"]} == names
+for name, fps in names.items():
+    live = f"/api/live/series?{urllib.parse.urlencode({'pc': name})}"
+    assert get(live)["series"]["fps"] == [fps], name  # the match an hour ago is not part of this one
+    assert get(f"{live}&since={now - 2}")["series"] == {}, name
 assert {r["name"] for r in get("/api/compare?by=pc")["rows"]} == set(names)
 assert get("/api/network")["regions"][0]["count"] == 3
 print("ok: three PCs, one second, no collisions")

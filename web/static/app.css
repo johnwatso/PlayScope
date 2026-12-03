@@ -31,6 +31,7 @@ nav { display: flex; align-self: stretch; gap: 2px; }
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 nav a { display: flex; align-items: center; gap: 7px; padding: 0 11px; color: var(--muted); border-block: 2px solid transparent; }
 nav a:hover { color: var(--text); }
+nav a.on .icon { color: var(--good); }
 nav a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
 .who { margin-left: auto; display: flex; align-items: center; gap: 14px; white-space: nowrap; }
 .status { font-size: var(--sm); color: var(--muted); }
@@ -89,6 +90,11 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; }
 .playing .fps { font-size: 40px; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; }
 .playing .fps small { font-size: var(--md); font-weight: 400; color: var(--muted); margin-left: 5px; }
 .playing .chart { height: 90px; }
+.latest { display: grid; grid-template-columns: minmax(200px, auto) minmax(0, 1fr); gap: 8px 32px; align-items: center; margin-bottom: 28px; }
+.latest .fps { margin: 10px 0; font-size: 34px; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; }
+.latest .fps small { font-size: var(--sm); font-weight: 400; color: var(--muted); margin-left: 6px; }
+.latest .chart { height: 190px; margin: 0; }
+.playing .watch { grid-column: 1 / -1; }
 .playing .now { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 22px; color: var(--muted); font-size: var(--sm); }
 .playing .now b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -128,8 +134,9 @@ details[open] > summary { margin-bottom: 12px; }
 @media (max-width: 800px) { .charts { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 700px) {
   .top, main, footer { padding-left: 16px; padding-right: 16px; }
+  .latest { grid-template-columns: minmax(0, 1fr); }
   nav { margin: 0; justify-content: space-between; }
-  nav { height: 56px; } nav a { flex-direction: column; justify-content: center; gap: 2px; padding: 0 4px; font-size: var(--xs); } nav .icon { width: 20px; height: 20px; }
+  nav { height: 56px; gap: 0; } nav a { flex-direction: column; justify-content: center; gap: 2px; padding: 0 2px; font-size: var(--xs); } nav .icon { width: 20px; height: 20px; }
   .top { gap: 0 12px; flex-wrap: wrap; } .who { flex: 1 1 0; justify-content: flex-end; gap: 10px; min-width: 0; }
   .status { white-space: normal; text-align: right; font-size: var(--xs); line-height: 1.3; } .who select { max-width: 120px; }
   .stats { grid-template-columns: 1fr 1fr; }

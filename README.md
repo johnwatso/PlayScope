@@ -201,6 +201,8 @@ Ping is supporting information when available; unanswered ICMP, lag spikes and F
 
 ## Diagnostics and dashboard
 
+**Live** shows a match while it is being played, refreshed every two seconds: frame rate, lag spikes, frame time, latency, temperatures, power and packets over the last 2, 10 or 30 minutes. It starts by itself when a match begins, so you can leave it open on a phone or second screen. With several PCs playing, choose which to watch.
+
 **Compare** sets drivers, tuning profiles or PCs side by side for one game, against a baseline you choose. Filter by region, profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational. On a match page, drag across any chart to zoom all of them, and double-click to go back. The dashboard's **What the numbers mean** page, linked at the bottom of every page, explains each measurement.
 
 On **Games**, charts space matches evenly by default. **By date** restores proportional gaps.

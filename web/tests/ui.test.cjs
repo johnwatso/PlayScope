@@ -25,6 +25,11 @@ test('game charts space matches evenly by default and can show elapsed time', ()
   assert.equal(run(`gameTrend(${g},45,"matches").x.data.length`), 2);
   assert.equal(run(`gameTrend(${g},45,"time").series[0].data[1][1]`), null);
 });
+test('live data keeps the seconds held, adds the new ones and drops the oldest', () => {
+  assert.deepEqual(json('appendSeries({t:[1,2,3],fps:[10,20,30],old:[1,1,1]}, {t:[4],fps:[40],gpu:[7]}, 2)'),
+    { t: [2, 3, 4], fps: [20, 30, 40], old: [1, 1, null], gpu: [null, null, 7] });
+  assert.deepEqual(json('appendSeries({}, {t:[1],fps:[5]}, 0)'), { t: [1], fps: [5] });
+});
 test('missing values sort last in both directions', () => {
   assert.deepEqual(json('[true,false].map((asc) => sortRows([null,2,1].map((v) => ({v})), (r) => r.v, asc).map((r) => r.v))'), [[1, 2, null], [2, 1, null]]);
 });

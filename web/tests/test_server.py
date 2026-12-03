@@ -265,6 +265,14 @@ class PcTests(unittest.TestCase):
         _, pcs = self.load(self.row(), {**self.row(pc="LUMI"), "_time": "2026-12-02T00:00:00Z"})
         self.assertEqual([(p["name"], p["matches"]) for p in pcs], [("Lumi", 2)])
 
+    def test_live_series_is_only_this_pcs_current_match(self):
+        from unittest.mock import patch
+        rows = [dict(_time=f"2026-12-01T00:{minute:02}:{second:02}Z", server=ip, fps=fps, **tags) for minute, second, ip, fps, tags in [
+            (0, 0, "1.1.1.1:1", 1, {}), (5, 0, "2.2.2.2:1", 2, {}), (8, 0, "2.2.2.2:1", 3, {}), (8, 1, "2.2.2.2:1", 99, {"pc": "Other"}), (8, 1, "2.2.2.2:1", 4, {"pc": "LUMI"})]]
+        with patch.object(server, "DEFAULT_PC", "Lumi"), patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]):
+            self.assertEqual(server.live_series("Lumi", 10, 0), {"server": "2.2.2.2:1", "series": {"fps": [3, 4], "t": [1796083680, 1796083681]}})
+            self.assertEqual(server.live_series("Nobody", 10, 0), {"server": None, "series": {}})
+
     def test_names_that_look_like_numbers_stay_text(self):
         import io
         from unittest.mock import patch

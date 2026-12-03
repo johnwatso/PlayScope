@@ -273,6 +273,15 @@ def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
     return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options}
 
 
+def columns(secs: list[dict]) -> dict[str, list]:
+    """Per-second rows turned into one list per metric: smaller, and what the charts want."""
+    for s in secs:
+        if "_time" in s:
+            s["t"] = to_unix(s.pop("_time"))
+    names = dict.fromkeys(k for s in secs for k in s if k not in ("game", "server", "region", "profile", "pc"))
+    return {c: [s.get(c) for s in secs] for c in names}
+
+
 def match_detail(mid: str) -> dict | None:
     start, tag = parse_match_id(mid)
     ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start}, stop: {start + 1})
@@ -285,15 +294,7 @@ def match_detail(mid: str) -> dict | None:
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
-    cols: list[str] = []
-    for s in secs:
-        s["t"] = to_unix(s.pop("_time"))
-        for k in s:
-            if k not in cols:
-                cols.append(k)
-    # Column-oriented: smaller and what the charts want.
-    series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile", "pc")}
-    return {"match": m, "series": series}
+    return {"match": m, "series": columns(secs)}
 
 
 def live() -> dict:
@@ -317,6 +318,30 @@ def live() -> dict:
     for r in newest.values():
         regions.enrich(r)
     return {"pcs": [{"name": name, "now": r, "history": history.get(name, [])} for name, r in sorted(newest.items())]}
+
+
+# What the Live page draws. Asking for these alone keeps a page that refreshes every two seconds cheap.
+LIVE_FIELDS = ("fps", "max_frametime_ms", "stall", "max_rx_gap_ms", "rx_pps", "lost_packets", "gpu_temp", "gpu_hotspot", "cpu_temp",
+               "gpu_power", "cpu_power", "gpu_load", "cpu_load", "pm_between_presents_ms", "pm_gpu_busy_ms", "pm_cpu_busy_ms",
+               "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms")
+
+
+def live_series(pc: str, minutes: int, since: int) -> dict:
+    """One PC's current match, second by second: the last few minutes, or only what is newer than `since`."""
+    start = max(int(time.time()) - minutes * 60, since + 1)
+    fields = " or ".join(f"r._field == {q(f)}" for f in LIVE_FIELDS)
+    secs = [r for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start})
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and ({fields}))
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+      |> group() |> sort(columns: ["_time"])''') if pc_name(r.get("pc")) == pc]
+    for s in secs:
+        s["t"] = to_unix(s.pop("_time"))
+    # A different server or a pause means an earlier match, which has its own page.
+    first = len(secs) - 1
+    while first > 0 and secs[first - 1].get("server") == secs[first].get("server") and secs[first]["t"] - secs[first - 1]["t"] <= LIVE_WINDOW:
+        first -= 1
+    secs = secs[max(first, 0):]
+    return {"server": secs[-1].get("server") if secs else None, "series": columns(secs)}
 
 
 def region_networks(ms: list[dict]) -> list[dict]:
@@ -572,6 +597,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(comparison_data(ms, by, p))
             elif u.path == "/api/live":
                 self.json(live())
+            elif u.path == "/api/live/series":
+                minutes = max(1, min(30, int(p.get("minutes", ["10"])[0])))
+                self.json(live_series(p.get("pc", [DEFAULT_PC])[0], minutes, max(0, int(p.get("since", ["0"])[0]))))
             elif u.path.startswith("/api/"):
                 self.json({"error": "unknown endpoint"}, 404)
             else:
