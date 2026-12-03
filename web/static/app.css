@@ -28,7 +28,8 @@ a:hover { text-decoration: underline; }
 .brand { display: flex; align-items: center; gap: 9px; color: var(--text); font-weight: 650; font-size: var(--lg); }
 .brand:hover, nav a:hover { text-decoration: none; }
 nav { display: flex; align-self: stretch; gap: 2px; }
-nav a { display: flex; align-items: center; padding: 0 11px; color: var(--muted); border-block: 2px solid transparent; }
+.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+nav a { display: flex; align-items: center; gap: 7px; padding: 0 11px; color: var(--muted); border-block: 2px solid transparent; }
 nav a:hover { color: var(--text); }
 nav a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
 .who { margin-left: auto; display: flex; align-items: center; gap: 14px; white-space: nowrap; }
@@ -73,7 +74,7 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; }
 /* headline numbers */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
 .stats > div { background: var(--panel); padding: 12px 16px; }
-.stats dt { color: var(--muted); font-size: var(--sm); }
+.stats dt { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: var(--sm); }
 .stats dd { font-size: var(--num); line-height: 1.3; font-weight: 600; font-variant-numeric: tabular-nums; }
 .stats dd small { font-size: var(--sm); font-weight: 400; color: var(--muted); margin-left: 4px; }
 .stats dd.sub { font-size: var(--sm); line-height: 1.5; font-weight: 400; color: var(--muted); }
@@ -128,7 +129,7 @@ details[open] > summary { margin-bottom: 12px; }
 @media (max-width: 700px) {
   .top, main, footer { padding-left: 16px; padding-right: 16px; }
   nav { margin: 0; justify-content: space-between; }
-  nav a { padding: 0 4px; font-size: var(--sm); }
+  nav { height: 56px; } nav a { flex-direction: column; justify-content: center; gap: 2px; padding: 0 4px; font-size: var(--xs); } nav .icon { width: 20px; height: 20px; }
   .top { gap: 0 12px; flex-wrap: wrap; } .who { flex: 1 1 0; justify-content: flex-end; gap: 10px; min-width: 0; }
   .status { white-space: normal; text-align: right; font-size: var(--xs); line-height: 1.3; } .who select { max-width: 120px; }
   .stats { grid-template-columns: 1fr 1fr; }

@@ -54,9 +54,26 @@ const multiPc = () => state.pcs.length > 1;
 const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="muted">–</span>`);
 
 // ---------- pieces ----------
+/** 24×24 line drawings: one per page in the menu, the rest for headline numbers. */
+const ICONS = {
+  overview: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+  matches: '<path d="M8 3h12v18H4V7zM8 3v4H4M8 11h8M8 15h8"/>',
+  games: '<path d="M7 7h10a4 4 0 0 1 4 4l1 6a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-6a4 4 0 0 1 4-4zM5 11h6M8 8v6M16 11h.01M19 13h.01"/>',
+  network: '<path d="M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 20h.01"/>',
+  compare: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
+  pcs: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',
+  pulse: '<path d="M2 12h4l3-8 6 16 3-8h4"/>',
+  low: '<path d="M3 6l6 6 4-4 8 9M21 11v6h-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  thermal: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9"/>',
+  spike: '<path d="M2 18h6l4-13 4 13h6"/>',
+  lost: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM9.5 9.5l5 5M14.5 9.5l-5 5"/>',
+};
+const STAT_ICONS = { "Average FPS": "pulse", "1% low": "low", "PC latency": "clock", "GPU hotspot peak": "thermal", "Lag spikes": "spike", "Lost packets": "lost", "Packet loss": "lost", Connection: "network", Ping: "clock", Matches: "matches" };
+const icon = (name) => (Object.hasOwn(ICONS, name) ? `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>` : "");
 /** rows: [label, value, unit, sub]. Values and subs are HTML, already escaped. */
 const stats = (rows) => `<dl class="stats">${rows.map(([k, v, u, sub]) =>
-  `<div><dt>${esc(k)}</dt><dd>${v}${u && v !== "–" ? `<small>${u}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}</div>`).join("")}</dl>`;
+  `<div><dt>${esc(k)}${icon(STAT_ICONS[k])}</dt><dd>${v}${u && v !== "–" ? `<small>${u}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}</div>`).join("")}</dl>`;
 const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
 const pageHead = (title, sub, controls = "", back = "") =>
@@ -631,6 +648,7 @@ const refresh = () => route({ keepScroll: true });
 
 async function start() {
   readInk();
+  document.querySelectorAll("#nav a").forEach((a) => a.insertAdjacentHTML("afterbegin", icon(a.dataset.page)));
   document.querySelector(".skip").onclick = (e) => { e.preventDefault(); document.getElementById("app").focus(); };
   window.addEventListener("hashchange", () => route());
   window.addEventListener("resize", () => charts.forEach((c) => c.resize()));
