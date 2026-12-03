@@ -6,7 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the changelog and version numbers
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/changelog.py release "$GITHUB_REF_NAME"
   windows:
+    needs: notes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +65,7 @@ jobs:
             dist/playscope-windows-x64.zip
             dist/windows-dependencies.txt
   docker:
+    needs: notes
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -77,9 +86,9 @@ jobs:
           cp .env.example .env
           python3 - <<'PY'
           from pathlib import Path
-          import secrets
+          import re, secrets
           p=Path('.env')
-          s=p.read_text().replace('ghcr.io/johnwatso/playscope:0.5.1','playscope:test')
+          s=re.sub(r'ghcr\.io/johnwatso/playscope:\S+','playscope:test',p.read_text())
           s=s.replace('replace-with-a-long-random-password',secrets.token_hex(24))
           s=s.replace('replace-with-a-long-random-admin-token',secrets.token_hex(32))
           p.write_text(s)
@@ -156,4 +165,5 @@ jobs:
         run: |
           cp README.md dist/README.md
           (cd dist && sha256sum playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file docs/release-notes.md --verify-tag
+          python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag

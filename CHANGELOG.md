@@ -1,0 +1,68 @@
+# Changelog
+
+What changed in PlayScope, newest first. Anything under **Unreleased** is on `main` but not in a published release yet.
+
+**Windows app** entries need the new `playscope.exe` on each gaming PC. **Dashboard** entries only need the web container updated.
+
+## Unreleased
+
+### Dashboard
+
+#### Added
+
+- Live page: charts a match while it is being played, refreshed every two seconds, for any PC.
+- Several gaming PCs on one dashboard, with a PC picker, a PCs page and comparison by PC. Set `DEFAULT_PC_NAME` to name matches uploaded by earlier versions.
+- Network page: history for each region and server, a note when one region repeatedly loses far more packets than another, and links to the matches behind it.
+- Server advice: Insufficient history, No repeated issues, Watch or Consider blocking. Blocking is only suggested after repeated loss across several sessions, when other servers were cleaner.
+- Server locations come from the cloud providers' published address lists, refreshed daily and kept for offline use. Older matches gain locations too.
+- Fan speeds, PC details and tuning information on match pages, when the Windows app reports them.
+
+#### Changed
+
+- Rebuilt the interface: plainer layout, larger text, no external fonts, and one axis per chart.
+- "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s"), with a Smooth, Some lag or Rough rating for each match. Stored field names are unchanged.
+- Drivers and Profiles are now one Compare page. Old links redirect.
+- Database errors say which setting to check.
+
+#### Fixed
+
+- The PC status light was always green.
+- Latency was labelled as display latency when that had not been measured.
+- A few odd mouse-click readings skewed latency averages.
+- Chart zoom did not work as described.
+- A slow page could replace the one you had moved on to.
+
+### Windows app
+
+#### Added
+
+- A name for each PC in Server settings (the Windows computer name by default), sent with every upload.
+- Automatic, read-only detection of AMD GPU overclocks and undervolts.
+- Read-only PC details once per match: CPU, memory, Windows version, power plan and known tuning tools. Fan speeds are included where available.
+- A low-frequency background ping and received-packet totals, so packet loss can be shown as a percentage. This still needs checking on a Windows PC.
+
+### Project
+
+- Added this changelog. Pull requests that change PlayScope must add to it, and each release publishes its own section.
+
+## 0.5.1 - 2026-12-02
+
+### Added
+
+- Server settings window with a masked token field, input checks and a connection test. It opens on first launch, and existing upload settings are loaded automatically.
+
+### Known limits
+
+- The Windows app is unsigned and needs administrator access.
+- PresentMon and LibreHardwareMonitor are separate, optional downloads.
+- Uploads use HTTP and the dashboard has no login, so keep both on a trusted home network or VPN.
+
+## 0.5.0 - 2026-12-02
+
+First version packaged as PlayScope, combining the Hopwatch Windows app and the Gamestats dashboard. Tagged, but not published as a GitHub release.
+
+### Added
+
+- Windows tray app that records network quality for each match in The Finals and Call of Duty, with optional FPS and hardware sensors.
+- Web dashboard for sessions, matches, drivers and tuning profiles, with Docker images for AMD64 and ARM64.
+- Installation guide and automated release builds.

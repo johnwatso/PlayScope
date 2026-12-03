@@ -266,6 +266,8 @@ rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
 
 Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.
 
+Changes are listed in [CHANGELOG.md](CHANGELOG.md). Pull requests that change the app, dashboard or Docker files must add to it, and each release publishes its own section.
+
 ## Compatibility and project history
 
 PlayScope was previously called Hopwatch (Windows client), Gamestats (dashboard), and PingPing (project folder). Existing data paths, CSV filenames, ETW sessions, the `hopwatch` bucket, and `hopwatch_match` / `hopwatch_second` measurement names remain compatible. Existing deployments are upgraded explicitly; creating a release does not change their containers, hostnames, or scheduled tasks.
