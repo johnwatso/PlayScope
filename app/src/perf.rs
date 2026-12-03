@@ -249,6 +249,8 @@ impl Session {
             let frames_dir = data.join("frames");
             let _ = std::fs::create_dir_all(&frames_dir);
             prune_frames(&frames_dir);
+            // Steam titles can contain Windows filename characters (e.g. "Game: Part II").
+            let label = label.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
             let raw_path = frames_dir.join(format!("{label}.csv"));
             let mut raw: Option<std::io::BufWriter<std::fs::File>> = None; // created on the first frame, so no empty files
             let sh = shared.clone();

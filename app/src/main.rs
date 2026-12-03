@@ -1,4 +1,4 @@
-// PlayScope: tray app that shows which game server MW4 / The Finals is connected to.
+// PlayScope: tray app that identifies game servers and records gaming performance.
 // UI: Raven (https://github.com/oscar-soirey/Raven), linked statically.
 #![windows_subsystem = "windows"]
 use ferrisetw::parser::Parser;
@@ -23,6 +23,7 @@ mod settings;
 mod tuning;
 mod regions;
 mod ping;
+mod steam;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -38,24 +39,21 @@ fn game_for(exe: &str) -> Option<&'static str> {
 // The capture identifies the game; provider hosting locations apply to every captured game.
 fn region(_game: &str, ip: IpAddr) -> Option<String> { regions::lookup(ip) }
 
-// Exe name from the system process list. Toolhelp never opens a handle to the
-// game process (sysinfo would, and reads its memory), so anti-cheat sees nothing.
-fn exe_name(pid: u32) -> Option<String> {
+// Exe name from the system process list, used for the known-game fallbacks.
+// Steam detection separately queries the executable path with limited access.
+fn process_names() -> HashMap<u32, String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE { return None }
+        if snap == INVALID_HANDLE_VALUE { return HashMap::new() }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
+        let mut found = HashMap::new();
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
-            if e.th32ProcessID == pid {
-                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-                found = Some(String::from_utf16_lossy(&e.szExeFile[..len]));
-                break;
-            }
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            found.insert(e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len]));
             ok = Process32NextW(snap, &mut e);
         }
         CloseHandle(snap);
@@ -161,7 +159,7 @@ fn start_trace(counts: Counts) -> Result<UserTrace, String> {
 #[derive(Clone, Default, PartialEq)]
 struct Status {
     error: bool,
-    game: Option<&'static str>,
+    game: Option<String>,
     server: Option<(IpAddr, u16, bool)>,
     pps: u64,
     kbps: u64, // tenths of KB/s, so Status stays PartialEq-friendly
@@ -297,7 +295,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
         m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples));
     use push::F::*;
-    let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(m.game, a.ip())).unwrap_or_default();
+    let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
     let mut diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
     diagnostics.push(("tuning_source".into(), if configured_profile.is_empty() || configured_profile.eq_ignore_ascii_case("auto") { "AMD ADLX" } else { "manual" }.into()));
@@ -306,7 +304,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
         .filter_map(|(k, v)| Some((k, v?))).collect();
     let modes: Vec<(String, String)> = p.map(|p| p.pm_text_keys().into_iter().filter_map(|k| Some((format!("{k}_mode"), p.pm_mode(&k)?))).collect())
         .unwrap_or_default();
-    pusher().send(push::line("hopwatch_match", &[("game", m.game), ("region", &region), ("profile", profile)], &[
+    pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region), ("profile", profile)], &[
         ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))), ("stalls", Some(I(m.stalls as i64))),
         ("worst_stall_ms", Some(I(m.worst_ms as i64))), ("loss_events", Some(I(m.loss_events as i64))), ("lost_packets", Some(I(m.lost as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
@@ -360,9 +358,9 @@ fn log_line(line: &str) {
 // Once a second: pick the busiest public endpoint of a running game.
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut probe = ping::Probe::new();
-    let mut names: HashMap<u32, Option<&'static str>> = HashMap::new();
-    let mut last_logged: Option<(&'static str, IpAddr, u16)> = None;
-    let mut streak: (Option<(&'static str, IpAddr, u16)>, u32) = (None, 0);
+    let mut steam = steam::Catalog::default();
+    let mut last_logged: Option<(String, IpAddr, u16)> = None;
+    let mut streak: (Option<(String, IpAddr, u16)>, u32) = (None, 0);
     let mut current: Option<week::Match> = None;
     let mut pruned_at: Option<Instant> = None;
     let mut match_seen = Instant::now(); // last second the match server was the busy endpoint
@@ -377,12 +375,22 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             pruned_at = Some(Instant::now());
         }
         let snap: Vec<_> = counts.lock().unwrap().drain().collect();
-        let mut best: Option<(&'static str, Key, u64, u64)> = None;
+        steam.refresh();
+        let processes = process_names();
+        // Cache only within this sample: PIDs can be reused after a game exits,
+        // and a previously unknown process can become identifiable after a catalog refresh.
+        let mut names: HashMap<u32, Option<String>> = HashMap::new();
+        let mut best: Option<(String, Key, u64, u64)> = None;
         let mut rxtx: HashMap<Key, (u64, u64, u64, u64)> = HashMap::new();
         for (k, (rx, tx, bytes, gap, tx_gap)) in snap {
             rxtx.insert(k, (rx, tx, gap, tx_gap));
             let pkts = rx + tx;
-            let game = *names.entry(k.pid).or_insert_with(|| exe_name(k.pid).as_deref().and_then(game_for));
+            let game = names.entry(k.pid).or_insert_with(|| {
+                // Preserve historical names and support non-Steam Finals/COD installations.
+                processes.get(&k.pid).and_then(|exe| game_for(exe)).map(str::to_owned)
+                    .or_else(|| steam::process_path(k.pid).as_deref()
+                        .and_then(|path| steam.game_for_path(path)).map(str::to_owned))
+            }).clone();
             if let Some(g) = game {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts, bytes)) }
             }
@@ -399,12 +407,12 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             Some((g, k, pkts, bytes)) => {
                 // Log only once it has been the busy endpoint for 3s straight at 20+ pkt/s, so brief
                 // matchmaking/lobby connections stay out (FinalMon needed the same kind of gate).
-                let cand = Some((g, k.ip, k.port));
-                streak = if pkts >= 20 && streak.0 == cand { (cand, streak.1 + 1) } else { (cand, (pkts >= 20) as u32) };
+                let cand = Some((g.clone(), k.ip, k.port));
+                streak = if pkts >= 20 && streak.0 == cand { (cand.clone(), streak.1 + 1) } else { (cand.clone(), (pkts >= 20) as u32) };
                 if streak.1 >= 3 && last_logged != cand {
                     let ip = Status { server: Some((k.ip, k.port, k.udp)), ..Default::default() }.ip_text().unwrap();
-                    log_line(&format!("{g:<17} {ip:<46} UDP  {}", region(g, k.ip).unwrap_or_default()));
-                    last_logged = Some((g, k.ip, k.port));
+                    log_line(&format!("{g:<17} {ip:<46} UDP  {}", region(&g, k.ip).unwrap_or_default()));
+                    last_logged = Some((g.clone(), k.ip, k.port));
                 }
                 if streak.1 >= 3 {
                     let (rx, tx, gap, tx_gap) = rxtx[&k];
@@ -412,7 +420,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     // A new server means a new match.
                     if current.as_ref().map_or(true, |m| m.game != g || m.server != ip) {
                         if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile); s.week = week_text(); }
-                        current = Some(week::Match::new(now_str(), g, ip.clone()));
+                        current = Some(week::Match::new(now_str(), &g, ip.clone()));
                         probe.start(k.ip);
                         let label = format!("{} {g}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
                         perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
@@ -430,7 +438,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     for result in &probe_results { m.add_probe(*result); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
                     let effective_profile = tuning::profile(&profile, &perf_s.as_ref().map(|p| p.info()).unwrap_or_default());
-                    push_second(g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &effective_profile, probe_results.last().copied());
+                    push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &effective_profile, probe_results.last().copied());
                     s.push = if s.push.is_empty() { format!("GPU tuning: {effective_profile}") } else { format!("{} · GPU tuning: {effective_profile}", s.push) };
                     s.perf = perf_s.as_ref().filter(|p| p.active()).map(|p| {
                         let mut parts = vec![];
@@ -483,7 +491,7 @@ const WINDOW_XML: &str = r##"
   <VBox Spacing="12" Slot.Padding="18">
     <HBox Spacing="8">
       <Border Name="dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
-      <Label Name="title" Text="Waiting for MW4 or The Finals" TextSize="14"/>
+      <Label Name="title" Text="Waiting for game traffic" TextSize="14"/>
     </HBox>
     <Border CornerRadius="12" Background="#FFFFFF12" Padding="16">
       <VBox Spacing="4">
@@ -779,11 +787,11 @@ fn main() {
             let s = status.lock().unwrap().clone();
             if shown.as_ref() == Some(&s) { continue }
 
-            let (rgb, t) = match (s.error, s.game) {
+            let (rgb, t) = match (s.error, s.game.as_deref()) {
                 (true, _) => ((0.94, 0.36, 0.36), "Not running as administrator".to_string()),
                 (false, Some(g)) if s.pps > 0 => ((0.24, 0.84, 0.55), g.to_string()),
                 (false, Some(g)) => ((0.91, 0.70, 0.23), format!("{g} - idle")),
-                (false, None) => ((0.54, 0.56, 0.61), "Waiting for MW4 or The Finals".to_string()),
+                (false, None) => ((0.54, 0.56, 0.61), "Waiting for game traffic".to_string()),
             };
             Rborder_set_background(dot, rgb.0, rgb.1, rgb.2, 1.0);
             set_label(title, &t);
@@ -791,7 +799,7 @@ fn main() {
             set_label(detail, &match (s.error, s.server) {
                 (true, _) => "Close this and restart it as administrator".to_string(),
                 (false, Some((addr, _, _))) => {
-                    let r = s.game.and_then(|g| region(g, addr)).map(|r| format!("{r} · ")).unwrap_or_default();
+                    let r = s.game.as_deref().and_then(|g| region(g, addr)).map(|r| format!("{r} · ")).unwrap_or_default();
                     format!("{r}UDP · {} pkt/s · {:.1} KB/s", s.pps, s.kbps as f64 / 10.0)
                 }
                 (false, None) => "Join a match and the server shows up here".to_string(),

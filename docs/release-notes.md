@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Added automatic Steam game identification from local manifests and the network process executable path, including libraries on other drives. Libraries refresh every 30 seconds, with no Steam login or API key. Existing Finals/COD detection remains available outside Steam; capture still requires public UDP traffic.
+
 - Replaced numerical network health with evidence-based server avoidance recommendations: Insufficient history, No repeated issues, Watch and Consider blocking. Blocking advice requires repeated estimated percentage loss across multiple sessions and cleaner other-server comparisons, with missing-data and broad-connection-issue guards.
 - Added recommendation reasons, comparison match links, attention sorting and a Watch / Consider blocking filter. Diagnostic flags remain separate and do not change recommendations.
 - Retained average ICMP ping, probe coverage and estimated loss percentage as independent metrics. Missing ping, stalls and FPS never cause avoidance advice. Older loss counts can support Watch but cannot support blocking.

@@ -7,7 +7,7 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 ## What is supported?
 
 - **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). A Vulkan-capable graphics driver is required for the tray window. The release is an unsigned portable executable, not an installer.
-- **Games:** The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, currently labelled Modern Warfare 4). Other games are not detected yet. Server regions use a static snapshot and may be missing or outdated.
+- **Games:** Steam-installed games are identified from their local manifests and the executable path of the process sending game traffic, including libraries on other drives. No Steam login, API key or internet lookup is needed. The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, currently labelled Modern Warfare 4) also retain process-name detection for non-Steam installations. Server regions use provider hosting locations and may be unknown.
 - **Dashboard server:** Python 3.10+ with InfluxDB **2.x**, or Docker Compose. The dashboard Docker image supports Linux AMD64 and ARM64. InfluxDB 3 is not compatible with the current Flux queries.
 - **Network metrics:** Server address, packet rates, gaps/stalls, and local match history. This is passive monitoring, not a ping/latency probe. A packet gap alone does not prove packet loss or its cause.
 - **Optional metrics:** FPS/frame times via PresentMon; temperatures, clocks, power, and driver information via LibreHardwareMonitor.
@@ -17,7 +17,7 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 1. Download `playscope-windows-x64.zip` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and extract it to a permanent folder, for example `C:\Program Files\PlayScope`. The standalone `playscope.exe` asset is also available; the ZIP includes third-party notices.
 2. Right-click `playscope.exe` and choose **Run as administrator**. It appears in the system tray and opens **Server settings** on first launch. Windows may prompt about the unsigned application.
 3. If you only want local monitoring, leave **Upload gaming and network performance** off and click **Save settings**. If you already have a server, enter its settings as described in step 3 below.
-4. Start a supported game and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
+4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -218,7 +218,7 @@ For a source installation, build the web image from this repository (`PLAYSCOPE_
 - **Windows update:** exit the tray app, replace `playscope.exe`, then restart it as administrator. Keep optional helper files alongside it. Data and settings remain in `C:\ProgramData\Hopwatch`.
 - **Docker update:** download the new Compose file, select the new image version in `.env`, then run `docker compose pull` and `docker compose up -d`. For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
 - **Back up InfluxDB:** `docker compose exec influxdb influx backup /tmp/playscope-backup`, then `docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup`. Store the backup, your `.env`, and Windows data folder securely.
-- **No game detected:** check the process name in Task Manager, run as administrator, and exit any older Hopwatch/PlayScope instance.
+- **No game detected:** run as administrator and exit any older Hopwatch/PlayScope instance. Steam libraries refresh every 30 seconds; detection requires a readable Steam manifest and permission to query the executable path. Games outside Steam need an existing process-name rule. Only public UDP traffic is captured, and match recording requires at least 20 packets/second for three consecutive seconds. TCP-only, offline and low-traffic games may not produce matches. Steam launchers or tools inside a game installation can also be attributed to that title. Steam shortcuts for non-Steam games are not included. Game-specific stall/loss thresholds may need adjustment for other tick rates.
 - **No FPS/sensors:** check helper locations and `hopwatch-log.txt` / `sensors-found.txt`; join a new match after restarting.
 - **Live push disabled/unauthorized:** check the LAN address, firewall, bucket/org, `enabled=true`, and write-only token. The tray window shows push state and queued rows. Authentication errors cannot be retried successfully until configuration is fixed.
 - **Dashboard empty or showing an error:** check `docker compose logs web influxdb`, verify the read-only token, and confirm a new match has been uploaded. Changing `.env` requires recreating the web container with `docker compose up -d web`.

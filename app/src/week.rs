@@ -11,7 +11,7 @@ pub fn is_stall(rx: u64, gap_ms: u64) -> bool {
 
 pub struct Match {
     pub start: String, // "YYYY-MM-DD HH:MM:SS"
-    pub game: &'static str,
+    pub game: String,
     pub server: String,
     pub secs: u64,
     pub stalls: u64,
@@ -32,8 +32,8 @@ pub struct Match {
 }
 
 impl Match {
-    pub fn new(start: String, game: &'static str, server: String) -> Self {
-        Match { start, game, server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
+    pub fn new(start: String, game: &str, server: String) -> Self {
+        Match { start, game: game.to_owned(), server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
                 rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0,
                 health_samples: 0, healthy_samples: 0, probe_rx: 0, probe_lost: 0,
                 hist: vec![0; 256], prev: [None; 3], skip: false }

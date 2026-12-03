@@ -1,0 +1,281 @@
+// Local Steam manifests identify installs; the network process identifies which one is active.
+// No Steam API, credentials, process memory reads, or game injection.
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Debug)]
+enum Value { Text(String), Object(Vec<(String, Value)>) }
+
+// Steam's text KeyValues format (libraryfolders.vdf and appmanifest_*.acf).
+fn parse(text: &str) -> Option<Vec<(String, Value)>> {
+    fn token(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+        loop {
+            while chars.peek().is_some_and(|c| c.is_whitespace() || *c == '\u{feff}') { chars.next(); }
+            if chars.peek() != Some(&'/') { break }
+            chars.next();
+            if chars.next()? != '/' { return None }
+            for c in chars.by_ref() { if c == '\n' { break } }
+        }
+        let first = chars.next()?;
+        if first == '{' || first == '}' { return Some(first.to_string()) }
+        let mut out = String::new();
+        if first == '"' {
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => return Some(out),
+                    '\\' => {
+                        let next = chars.next()?;
+                        if next != '\\' && next != '"' { out.push('\\'); }
+                        out.push(next);
+                    }
+                    _ => out.push(c),
+                }
+            }
+            return None;
+        }
+        out.push(first);
+        while chars.peek().is_some_and(|c| !c.is_whitespace() && *c != '{' && *c != '}') {
+            out.push(chars.next()?);
+        }
+        Some(out)
+    }
+    fn object(tokens: &[String], pos: &mut usize, depth: usize) -> Option<Vec<(String, Value)>> {
+        if depth > 32 { return None }
+        let mut entries = Vec::new();
+        while let Some(key) = tokens.get(*pos) {
+            *pos += 1;
+            if key == "}" { return (depth > 0).then_some(entries) }
+            if key == "{" { return None }
+            let value = tokens.get(*pos)?;
+            *pos += 1;
+            let value = match value.as_str() {
+                "{" => Value::Object(object(tokens, pos, depth + 1)?),
+                "}" => return None,
+                _ => Value::Text(value.clone()),
+            };
+            entries.push((key.clone(), value));
+        }
+        (depth == 0).then_some(entries)
+    }
+    let mut chars = text.chars().peekable();
+    let mut tokens = Vec::new();
+    while chars.peek().is_some() {
+        // Permit whitespace/comments at EOF, but reject incomplete quoted strings.
+        while chars.peek().is_some_and(|c| c.is_whitespace() || *c == '\u{feff}') { chars.next(); }
+        if chars.peek().is_none() { break }
+        if chars.peek() == Some(&'/') {
+            chars.next();
+            if chars.next()? != '/' { return None }
+            for c in chars.by_ref() { if c == '\n' { break } }
+            continue;
+        }
+        tokens.push(token(&mut chars)?);
+    }
+    object(&tokens, &mut 0, 0)
+}
+
+fn get<'a>(entries: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    entries.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+}
+fn text(entries: &[(String, Value)], key: &str) -> Option<String> {
+    match get(entries, key)? { Value::Text(s) => Some(s.clone()), _ => None }
+}
+
+fn libraries(root: &Path, contents: &str) -> Vec<PathBuf> {
+    let mut paths = vec![root.to_path_buf()];
+    if let Some(entries) = parse(contents) {
+        if let Some(Value::Object(folders)) = get(&entries, "libraryfolders") {
+            for (key, value) in folders {
+                if key.parse::<u32>().is_err() { continue }
+                let path = match value {
+                    Value::Text(s) => Some(s.clone()), // Older Steam clients.
+                    Value::Object(entries) => text(entries, "path"),
+                };
+                if let Some(path) = path.filter(|p| !p.is_empty()) { paths.push(PathBuf::from(path)); }
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+#[derive(Debug)]
+struct Game { directory: String, name: String }
+
+fn normalized(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase()
+}
+
+fn manifest(library: &Path, contents: &str) -> Option<Game> {
+    let entries = parse(contents)?;
+    let Value::Object(state) = get(&entries, "AppState")? else { return None };
+    let install = text(state, "installdir")?;
+    // An invalid manifest must never turn an entire drive/library into a game directory.
+    if install.is_empty() || install.contains(['/', '\\', ':'])
+        || !Path::new(&install).components().all(|c| matches!(c, Component::Normal(_))) { return None }
+    let name = text(state, "name")?;
+    // The existing CSV readers use comma-separated fields without quoting.
+    let name = name.replace([',', '"', '\r', '\n'], " ").trim().to_string();
+    if name.is_empty() { return None }
+    Some(Game { directory: normalized(&library.join("steamapps").join("common").join(install)), name })
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    games: Vec<Game>,
+    refreshed: Option<Instant>,
+}
+
+impl Catalog {
+    pub fn refresh(&mut self) {
+        if self.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) { return }
+        self.load(&steam_roots());
+        self.refreshed = Some(Instant::now());
+    }
+
+    fn load(&mut self, roots: &[PathBuf]) {
+        let mut games = Vec::new();
+        for root in roots {
+            let contents = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+            for library in libraries(root, &contents) {
+                let Ok(files) = std::fs::read_dir(library.join("steamapps")) else { continue };
+                for file in files.flatten() {
+                    let name = file.file_name().to_string_lossy().to_lowercase();
+                    if !name.starts_with("appmanifest_") || !name.ends_with(".acf") { continue }
+                    if let Ok(contents) = std::fs::read_to_string(file.path()) {
+                        if let Some(game) = manifest(&library, &contents) { games.push(game); }
+                    }
+                }
+            }
+        }
+        // Prefer the most specific directory in case installs are nested.
+        games.sort_by_key(|g| std::cmp::Reverse(g.directory.len()));
+        self.games = games;
+    }
+
+    pub fn game_for_path(&self, exe: &Path) -> Option<&str> {
+        let exe = normalized(exe);
+        self.games.iter().find(|g| exe.strip_prefix(&g.directory).is_some_and(|s| s.starts_with('\\')))
+            .map(|g| g.name.as_str())
+    }
+}
+
+#[cfg(windows)]
+fn steam_roots() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::*;
+    fn read(key: HKEY, subkey: &str, value: &str, flags: u32) -> Option<PathBuf> {
+        let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+        let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+        let mut buffer = vec![0u16; 32768];
+        let mut size = (buffer.len() * 2) as u32;
+        let result = unsafe {
+            RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ | flags,
+                std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+        };
+        if result != 0 { return None }
+        let len = buffer.iter().position(|&c| c == 0)?;
+        (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+    }
+    let mut roots = Vec::new();
+    if let Some(path) = read(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath", 0) { roots.push(path); }
+    for view in [RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY] {
+        if let Some(path) = read(HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", "InstallPath", view) { roots.push(path); }
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(path) = std::env::var_os(var) { roots.push(PathBuf::from(path).join("Steam")); }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+#[cfg(not(windows))]
+fn steam_roots() -> Vec<PathBuf> { Vec::new() }
+
+/// Limited-information query only; never requests VM_READ or reads game memory.
+#[cfg(windows)]
+pub fn process_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return None }
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modern_and_legacy_libraries() {
+        let paths = libraries(Path::new("C:/Steam"), r#"
+            // A library on another drive, with nested app IDs.
+            "libraryfolders" { "0" { "path" "C:/Steam" "apps" { "730" "123" } }
+                "1" { "path" "D:\\SteamLibrary" } "2" "E:/OldLibrary" }
+        "#);
+        assert_eq!(paths.len(), 3);
+        assert!(paths.contains(&PathBuf::from(r"D:\SteamLibrary")));
+        assert!(paths.contains(&PathBuf::from("E:/OldLibrary")));
+    }
+
+    #[test]
+    fn matches_full_directory_case_and_separators() {
+        let game = manifest(Path::new("D:/SteamLibrary"),
+            r#""AppState" { "appid" "730" "name" "Counter-Strike 2" "installdir" "Counter-Strike Global Offensive" }"#).unwrap();
+        let catalog = Catalog { games: vec![game], ..Default::default() };
+        assert_eq!(catalog.game_for_path(Path::new(r"D:\STEAMLIBRARY\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe")), Some("Counter-Strike 2"));
+        assert_eq!(catalog.game_for_path(Path::new(r"\\?\D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\cs2.exe")), Some("Counter-Strike 2"));
+        assert_eq!(catalog.game_for_path(Path::new("D:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive Copy/cs2.exe")), None);
+        assert_eq!(catalog.game_for_path(Path::new("C:/Other/cs2.exe")), None);
+        assert_eq!(catalog.game_for_path(Path::new("D:/SteamLibrary/steam.exe")), None);
+    }
+
+    #[test]
+    fn rejects_broken_manifests_and_unsafe_directories() {
+        for value in ["", ".", "..", "../Other", r"..\Other", "C:/", "/"] {
+            let content = format!(r#""AppState" {{ "name" "Test" "installdir" "{value}" }}"#);
+            assert!(manifest(Path::new("C:/Steam"), &content).is_none(), "{value}");
+        }
+        for content in [r#""AppState" { "name" "Test" "installdir" "Test""#, r#""AppState" { "name" "unfinished"#, "}", "{"] {
+            assert!(manifest(Path::new("C:/Steam"), content).is_none());
+        }
+        assert_eq!(libraries(Path::new("C:/Steam"), "bad"), vec![PathBuf::from("C:/Steam")]);
+    }
+
+    #[test]
+    fn unicode_names_and_csv_safety() {
+        let game = manifest(Path::new("C:/Steam"),
+            "\"appstate\" { \"Name\" \"遊戲, \\\"Deluxe\\\"\nEdition\" \"InstallDir\" \"遊戲\" }").unwrap();
+        assert_eq!(game.name, "遊戲   Deluxe  Edition");
+        assert_eq!(parse("// comment at EOF").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn discovers_refreshes_and_removes_installs() {
+        let root = std::env::temp_dir().join(format!("playscope-steam-{}", std::process::id()));
+        let other = root.join("other-library");
+        std::fs::create_dir_all(root.join("steamapps")).unwrap();
+        std::fs::create_dir_all(other.join("steamapps")).unwrap();
+        let path = other.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(root.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ "1" {{ "path" "{path}" }} }}"#)).unwrap();
+        let file = other.join("steamapps/appmanifest_123.acf");
+        std::fs::write(&file, r#""AppState" { "name" "Another Game" "installdir" "Game" }"#).unwrap();
+        let mut catalog = Catalog::default();
+        catalog.load(&[root.clone()]);
+        let exe = other.join("steamapps/common/Game/bin/game.exe");
+        assert_eq!(catalog.game_for_path(&exe), Some("Another Game"));
+        std::fs::remove_file(file).unwrap();
+        catalog.load(&[root.clone()]);
+        assert_eq!(catalog.game_for_path(&exe), None);
+        catalog.load(&[root.join("missing")]);
+        assert!(catalog.games.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
