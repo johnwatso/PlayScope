@@ -47,7 +47,16 @@ Check 'sensor library loads in Windows PowerShell' (($out -join "`n") -match 'se
 
 # Updating replaces the sensor library instead of mixing versions.
 Set-Content "$dir\lhm\old.dll" 'old'
+# A stand-in for the app, with a child process like PresentMon. Exactly one copy, as on a real PC.
+$fake = Join-Path $env:TEMP 'playscope.exe'
+Copy-Item "$env:SystemRoot\System32\cmd.exe" $fake -Force
+$app = Start-Process $fake -ArgumentList '/c ping -t 127.0.0.1' -PassThru -WindowStyle Hidden
+Start-Sleep 2
+$child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='PING.EXE'"
+Check 'stand-in app is running' ($null -ne $child -and -not $app.HasExited)
 Install '/S'
+Check 'running copy closed' ($app.HasExited)
+Check 'its helper closed' ($null -eq (Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue))
 Check 'sign-in task kept' ($null -ne (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
 Remove-Item "$dir\PresentMon.exe"
 Install '/S'

@@ -12,14 +12,15 @@ function Log($text) {
     Add-Content (Join-Path $data 'install-log.txt') ('{0:yyyy-MM-dd HH:mm:ss}  {1}: {2}' -f (Get-Date), $Action, $text)
   } catch {}
 }
+# Wrap calls in @(): one process comes back as a bare object, which has no Count in Windows PowerShell.
 function Running { @(Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name }) }
 try {
   switch ($Action) {
-    'running' { if ((Running).Count) { exit 10 } }
+    'running' { if (@(Running).Count) { Log 'PlayScope is running'; exit 10 } }
     'stop' {
       # PresentMon and the sensor helper are children of the app, and would keep their files locked.
-      $app = Running
-      $ids = @($app.ProcessId)
+      $app = @(Running)
+      $ids = @($app | ForEach-Object { $_.ProcessId })
       $children = @(Get-CimInstance Win32_Process | Where-Object { $ids -contains $_.ParentProcessId })
       $all = @($app + $children | ForEach-Object { $_.ProcessId } | Select-Object -Unique)
       $all | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }

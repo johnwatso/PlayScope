@@ -44,7 +44,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 #### Added
 
-- Installer, `PlayScope-Setup.exe`. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
+- Installer, `PlayScope-Setup.exe`. Closes a running copy first. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
 - Offers new versions and installs them when you agree. It checks once a day while no game is running, or when you choose **Check for updates** from the tray icon. Updates are signed. This starts with the first version installed by the installer.
 - Opens from the dashboard's **Connect this PC** button with the server settings filled in, ready to check and save.
 - Starting PlayScope while it is already running shows its window instead of starting a second copy.
