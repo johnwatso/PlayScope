@@ -21,7 +21,9 @@ Check 'starts at sign-in as administrator, with no time limit' ($task.Principal.
 # PowerShell 7's Get-Service may not list kernel drivers, so ask Windows itself.
 & sc.exe query PawnIO
 if ($LASTEXITCODE -ne 0) {
-  Write-Output 'The driver is missing. Trying again to see why:'
+  Write-Output 'The driver is missing. The installer logged:'
+  Get-Content "$env:ProgramData\Hopwatch\install-log.txt"
+  Write-Output 'Trying again directly:'
   & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '../installer/setup.ps1') driver $dir
   Write-Output "setup.ps1 driver exited with $LASTEXITCODE"
   & sc.exe query PawnIO

@@ -42,7 +42,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 #### Added
 
-- Installer, `PlayScope-Setup.exe`. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in.
+- Installer, `PlayScope-Setup.exe`. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
 - Opens from the dashboard's **Connect this PC** button with the server settings filled in, ready to check and save.
 - Starting PlayScope while it is already running shows its window instead of starting a second copy.
 - Steam games are recognised automatically, including those installed on other drives, so more than The Finals and Call of Duty can be recorded. No Steam login or API key is needed. Only games that send enough online traffic produce matches. This still needs checking on a Windows PC.

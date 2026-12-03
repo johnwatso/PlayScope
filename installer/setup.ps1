@@ -3,6 +3,15 @@ param([string]$Action, [string]$Dir)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $names = 'playscope.exe', 'hopwatch.exe'
+# A silent install shows nothing, so keep a record beside the app's own log.
+$data = Join-Path $env:ProgramData 'Hopwatch'
+function Log($text) {
+  Write-Output $text
+  try {
+    $null = New-Item -ItemType Directory -Force $data
+    Add-Content (Join-Path $data 'install-log.txt') ('{0:yyyy-MM-dd HH:mm:ss}  {1}: {2}' -f (Get-Date), $Action, $text)
+  } catch {}
+}
 function Running { @(Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name }) }
 try {
   switch ($Action) {
@@ -31,18 +40,20 @@ try {
       Get-ScheduledTask -TaskName 'PlayScope' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
     }
     'driver' {
-      if (Get-Service PawnIO -ErrorAction SilentlyContinue) { Write-Output 'PawnIO is already installed.'; exit 0 }
+      if (Get-Service PawnIO -ErrorAction SilentlyContinue) { Log 'PawnIO is already installed.'; exit 0 }
       $file = Join-Path $PSScriptRoot 'PawnIO_setup.exe'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -UseBasicParsing 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $file
       if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
       $p = Start-Process $file -ArgumentList '-install', '-silent' -Wait -PassThru
+      Log "PawnIO's installer finished with code $($p.ExitCode)."
       exit $p.ExitCode
     }
     default { throw "Unknown action: $Action" }
   }
+  Log 'done'
   exit 0
 } catch {
-  Write-Output $_.Exception.Message
+  Log "failed: $($_.Exception.Message)"
   exit 1
 }
