@@ -18,7 +18,16 @@ Check 'listed in Installed apps' ((Get-ItemProperty $key).DisplayVersion -eq $Ve
 Check 'Connect links open PlayScope' ((Get-ItemProperty 'HKLM:\SOFTWARE\Classes\playscope\shell\open\command').'(default)' -eq "`"$dir\playscope.exe`" `"%1`"")
 $task = Get-ScheduledTask -TaskName PlayScope
 Check 'starts at sign-in as administrator, with no time limit' ($task.Principal.RunLevel -eq 'Highest' -and $task.Actions[0].Execute -eq "$dir\playscope.exe" -and $task.Settings.ExecutionTimeLimit -eq 'PT0S')
-Check 'PawnIO driver installed' ($null -ne (Get-Service PawnIO -ErrorAction SilentlyContinue))
+# PowerShell 7's Get-Service may not list kernel drivers, so ask Windows itself.
+& sc.exe query PawnIO
+if ($LASTEXITCODE -ne 0) {
+  Write-Output 'The driver is missing. Trying again to see why:'
+  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '../installer/setup.ps1') driver $dir
+  Write-Output "setup.ps1 driver exited with $LASTEXITCODE"
+  & sc.exe query PawnIO
+  throw 'Failed: PawnIO driver installed'
+}
+Write-Output 'ok: PawnIO driver installed'
 
 # The bundled tools really run.
 & "$dir\PresentMon.exe" --help | Out-Null
