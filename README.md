@@ -268,7 +268,7 @@ rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
 
 Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.
 
-Changes are listed in [CHANGELOG.md](CHANGELOG.md). Pull requests that change the app, dashboard or Docker files must add to it, and each release publishes its own section.
+Changes are listed in [CHANGELOG.md](CHANGELOG.md). Changes to the app, dashboard or Docker files must add to it, and each release publishes its own section.
 
 ## Compatibility and project history
 
