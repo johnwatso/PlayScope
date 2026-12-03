@@ -636,6 +636,52 @@ fn poll_settings_test() {
     }
 }
 
+fn fill_settings(form: &settings::Form) {
+    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    unsafe {
+        Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile), ("pc", &form.pc)] {
+            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
+        }
+    }
+}
+
+// ---------- one copy at a time ----------
+// Starting PlayScope again, or choosing Connect in the dashboard, leaves a note for the copy already running.
+
+fn request_path() -> std::path::PathBuf { data_dir().join("open-request.txt") }
+
+/// False if PlayScope is already running. Windows drops the name when this process ends.
+fn first_copy() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    let name: Vec<u16> = "Local\\PlayScope\0".encode_utf16().collect();
+    unsafe {
+        let mutex = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+fn leave_request(link: &str) {
+    let temp = request_path().with_extension("tmp");
+    if std::fs::write(&temp, link).is_ok() { let _ = std::fs::rename(&temp, request_path()); }
+}
+
+/// Any web page can open a Connect link, so this only fills in the form. Nothing changes until Save.
+fn poll_request() {
+    let Ok(link) = std::fs::read_to_string(request_path()) else { return };
+    let _ = std::fs::remove_file(request_path());
+    if link.is_empty() { unsafe { Rwindow_show(WINDOW.load(Ordering::Relaxed)) } return }
+    show_settings();
+    let saved = std::fs::read_to_string(data_dir().join("push.ini")).map(|t| settings::Form::parse(&t)).unwrap_or_default();
+    match saved.with_link(&link) {
+        Some(form) => {
+            fill_settings(&form);
+            settings_message(&format!("Filled in from your dashboard. If {} is your server, check the PC name and choose Save settings.", form.url.trim()));
+        }
+        None => settings_message("That link was incomplete, so nothing was filled in. Open the dashboard and choose Connect this PC again."),
+    }
+}
+
 fn show_settings() {
     unsafe {
         let mut window = SETTINGS_WINDOW.load(Ordering::Relaxed);
@@ -655,10 +701,7 @@ fn show_settings() {
                 return;
             }
         };
-        Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
-        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile), ("pc", &form.pc)] {
-            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
-        }
+        fill_settings(&form);
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
             settings_message("No server? Leave uploads off and use PlayScope on its own.");
         }
@@ -718,6 +761,10 @@ fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } 
 
 fn main() {
     if std::env::args().any(|arg| arg == "--probe-amd-tuning") { tuning::probe(); return; }
+    let link = std::env::args().nth(1).filter(|a| a.starts_with("playscope:")).unwrap_or_default();
+    if !first_copy() { leave_request(&link); return }
+    let _ = std::fs::remove_file(request_path());
+    if !link.is_empty() { leave_request(&link) }
     regions::start_refresh(&data_dir());
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
@@ -781,6 +828,7 @@ fn main() {
         let mut copied_shown = false;
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
+            poll_request();
             let copied = copied_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
             if copied != copied_shown {
                 Rbutton_set_text(copy, cstr(if copied { "Copied" } else { "Copy IP" }).as_ptr());

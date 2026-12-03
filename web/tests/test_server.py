@@ -1,7 +1,10 @@
 import importlib.util
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("playscope_server", Path(__file__).parents[1] / "server.py")
 server = importlib.util.module_from_spec(spec)
@@ -354,6 +357,28 @@ class ConnectionTests(unittest.TestCase):
 
     def test_one_bad_match_is_not_a_regional_problem(self):
         self.assertIsNone(self.regions([500, 0, 0, 0])["Singapore"]["finding"])
+
+
+
+class ConnectTests(unittest.TestCase):
+    def test_a_token_can_come_from_a_file_and_the_variable_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "write"
+            file.write_text("from-file\n")
+            with mock.patch.dict(os.environ, {"T_FILE": str(file), "T": ""}):
+                self.assertEqual(server.secret("T"), "from-file")
+                os.environ["T"] = "from-env"
+                self.assertEqual(server.secret("T"), "from-env")
+            with mock.patch.dict(os.environ, {"T_FILE": str(file) + "-missing"}):
+                self.assertEqual(server.secret("T"), "")
+
+    def test_nothing_is_offered_without_a_write_token(self):
+        with mock.patch.object(server, "WRITE_TOKEN", ""):
+            self.assertEqual(server.connect_info(), {})
+
+    def test_the_read_token_is_never_offered(self):
+        with mock.patch.object(server, "WRITE_TOKEN", "write"), mock.patch.object(server, "TOKEN", "read"):
+            self.assertEqual(server.connect_info(), {"url": "", "org": "home", "bucket": "hopwatch", "token": "write"})
 
 
 if __name__ == "__main__":

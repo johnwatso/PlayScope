@@ -1,0 +1,48 @@
+# The parts of installing that NSIS can't do itself. Called by playscope.nsi.
+param([string]$Action, [string]$Dir)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$names = 'playscope.exe', 'hopwatch.exe'
+function Running { @(Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name }) }
+try {
+  switch ($Action) {
+    'running' { if ((Running).Count) { exit 10 } }
+    'stop' {
+      # PresentMon and the sensor helper are children of the app, and would keep their files locked.
+      $app = Running
+      $ids = @($app.ProcessId)
+      $children = @(Get-CimInstance Win32_Process | Where-Object { $ids -contains $_.ParentProcessId })
+      $all = @($app + $children | ForEach-Object { $_.ProcessId } | Select-Object -Unique)
+      $all | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+      $all | ForEach-Object { Wait-Process -Id $_ -Timeout 10 -ErrorAction SilentlyContinue }
+    }
+    'autostart' {
+      $exe = Join-Path $Dir 'playscope.exe'
+      $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+      $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+      $null = Register-ScheduledTask -TaskName 'PlayScope' -Force -Description 'Starts PlayScope in the system tray.' `
+        -Action (New-ScheduledTaskAction -Execute $exe -WorkingDirectory $Dir) `
+        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
+        -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest) -Settings $settings
+      # Two copies would fight over the same capture session, so turn off the one from before the rename.
+      Get-ScheduledTask -TaskName 'Hopwatch' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null
+    }
+    'remove-autostart' {
+      Get-ScheduledTask -TaskName 'PlayScope' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+    }
+    'driver' {
+      if (Get-Service PawnIO -ErrorAction SilentlyContinue) { Write-Output 'PawnIO is already installed.'; exit 0 }
+      $file = Join-Path $PSScriptRoot 'PawnIO_setup.exe'
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -UseBasicParsing 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $file
+      if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
+      $p = Start-Process $file -ArgumentList '-install', '-silent' -Wait -PassThru
+      exit $p.ExitCode
+    }
+    default { throw "Unknown action: $Action" }
+  }
+  exit 0
+} catch {
+  Write-Output $_.Exception.Message
+  exit 1
+}

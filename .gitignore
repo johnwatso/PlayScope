@@ -28,3 +28,6 @@ push.ini
 # Local dashboard labels
 *.sqlite3
 *.sqlite3-journal
+
+# Packaged releases
+/dist/

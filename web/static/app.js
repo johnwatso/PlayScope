@@ -10,7 +10,7 @@ const state = {
   days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
   compare: { game: "", region: "", profile: "", gpu_driver: "" }, baseline: {},
-  pcs: [], live: [],
+  pcs: [], live: [], connect: {},
 };
 
 // ---------- formatting ----------
@@ -90,10 +90,19 @@ function bindFilters() {
   if (game) game.onchange = () => { state.game = game.value; refresh(); };
 }
 const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, ...extra }).filter(([, v]) => v)).toString();
-const addPcSteps = () => `<ol><li>Install the PlayScope app on the gaming PC and run it as administrator.</li>
-  <li>Open <b>Server settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
-  <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>
-  <li>Play a match. It appears here when the match ends.</li></ol>`;
+const uploadUrl = (c, host) => c.url || `http://${host}:8086`;
+const connectLink = (c, host) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
+const addPcSteps = () => {
+  const c = state.connect, host = location.hostname;
+  return `<ol><li>Run <b>PlayScope-Setup.exe</b> on the gaming PC.</li>
+  ${c.token ? `<li>On that PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host))}">Connect this PC</a></p></li>
+  <li>PlayScope opens with the server filled in. Check the PC name, then save. Each PC needs a different name.</li>`
+    : `<li>Open <b>Server settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
+  <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>`}
+  <li>Play a match. It appears here when the match ends.</li></ol>
+  ${c.token ? `<details><summary>Enter the settings by hand</summary><p>In <b>Server settings</b>, from the PlayScope tray icon:</p>
+  <ul><li>Server URL: <code>${esc(uploadUrl(c, host))}</code></li><li>Organization: <code>${esc(c.org)}</code></li><li>Bucket: <code>${esc(c.bucket)}</code></li><li>Token: <code style="overflow-wrap:anywhere">${esc(c.token)}</code></li></ul></details>` : ""}`;
+};
 const nothing = (text) => (state.pcs.length ? `<p class="empty">${text}</p>`
   : `<section class="panel prose"><h2 style="margin-top:0">No PC has reported a match yet</h2>${addPcSteps()}</section>`);
 
@@ -231,7 +240,9 @@ function mergePcs(recorded, live) {
   return [...recorded, ...live.filter((p) => !known.has(p.name)).map((p) => ({ name: p.name, matches: 0, last: p.now.t, gpu: null }))];
 }
 async function loadPcs() {
-  state.pcs = mergePcs((await api("/api/pcs")).pcs, state.live);
+  const [recorded, connect] = await Promise.all([api("/api/pcs"), api("/api/connect")]);
+  state.connect = connect;
+  state.pcs = mergePcs(recorded.pcs, state.live);
   if (state.pc && !state.pcs.some((p) => p.name === state.pc)) { state.pc = ""; store("pc", ""); }
 }
 /** Returns whether a match has started or ended since the last look. */

@@ -1,0 +1,50 @@
+# Installs, updates and uninstalls PlayScope on a disposable Windows machine, such as a GitHub runner.
+# Not for a PC you use: it removes PlayScope at the end and leaves the PawnIO driver installed.
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:ProgramFiles 'PlayScope'
+$key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PlayScope'
+function Check($what, $ok) { if (-not $ok) { throw "Failed: $what" }; Write-Output "ok: $what" }
+function Install($options) {
+  $p = Start-Process $Setup -ArgumentList $options -Wait -PassThru
+  Check "installer finished ($options)" ($p.ExitCode -in 0, 3010)
+}
+
+Install '/S /DRIVER'
+foreach ($f in 'playscope.exe', 'PresentMon.exe', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
+  Check "$f installed" (Test-Path (Join-Path $dir $f))
+}
+Check 'listed in Installed apps' ((Get-ItemProperty $key).DisplayVersion -eq $Version)
+Check 'Connect links open PlayScope' ((Get-ItemProperty 'HKLM:\SOFTWARE\Classes\playscope\shell\open\command').'(default)' -eq "`"$dir\playscope.exe`" `"%1`"")
+$task = Get-ScheduledTask -TaskName PlayScope
+Check 'starts at sign-in as administrator, with no time limit' ($task.Principal.RunLevel -eq 'Highest' -and $task.Actions[0].Execute -eq "$dir\playscope.exe" -and $task.Settings.ExecutionTimeLimit -eq 'PT0S')
+Check 'PawnIO driver installed' ($null -ne (Get-Service PawnIO -ErrorAction SilentlyContinue))
+
+# The bundled tools really run.
+& "$dir\PresentMon.exe" --help | Out-Null
+Check 'PresentMon runs' ($LASTEXITCODE -in 0, 1)
+$data = Join-Path $env:TEMP 'playscope-sensors'
+$null = New-Item -ItemType Directory -Force $data
+$script = (Get-Content -Raw (Join-Path $PSScriptRoot '../app/src/sensors.ps1')).Replace('__DIR__', "$dir\lhm").Replace('__DATA__', $data).Replace('__PARENT__', '999999')
+$file = Join-Path $data 'sensors.ps1'
+Set-Content $file $script -Encoding utf8
+$out = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $file
+Check 'sensor library loads in Windows PowerShell' (($out -join "`n") -match 'sensors_status=available')
+
+# Updating replaces the sensor library instead of mixing versions, and turns off the old Hopwatch task.
+Set-Content "$dir\lhm\old.dll" 'old'
+$null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
+Install '/S'
+Check 'old sensor files removed' (-not (Test-Path "$dir\lhm\old.dll"))
+Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
+
+$history = Join-Path $env:ProgramData 'Hopwatch'
+$null = New-Item -ItemType Directory -Force $history
+Set-Content "$history\matches.csv" 'kept'
+# _?= makes the uninstaller run in place, so it can be waited for. It can't delete itself that way.
+$p = Start-Process "$dir\uninstall.exe" -ArgumentList "/S _?=$dir" -Wait -PassThru
+Check 'uninstaller finished' ($p.ExitCode -eq 0)
+Check 'program removed' (-not (Test-Path "$dir\playscope.exe") -and -not (Test-Path "$dir\lhm"))
+Check 'sign-in task removed' ($null -eq (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
+Check 'registry entries removed' (-not (Test-Path $key) -and -not (Test-Path 'HKLM:\SOFTWARE\Classes\playscope'))
+Check 'match history kept' (Test-Path "$history\matches.csv")

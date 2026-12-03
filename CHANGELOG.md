@@ -10,6 +10,8 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 #### Added
 
+- **Connect this PC** button on the PCs page: opens the Windows app with the server and upload token filled in. Set `CONNECT_BUTTON=false` to turn it off.
+- Docker setup creates the database tokens itself, so `docker compose up -d` is all it takes. Tokens already in `.env` keep working.
 - Live page: charts a match while it is being played, refreshed every two seconds, for any PC.
 - Several gaming PCs on one dashboard, with a PC picker, a PCs page and comparison by PC. Set `DEFAULT_PC_NAME` to name matches uploaded by earlier versions.
 - Network page: history for each region and server, a note when one region repeatedly loses far more packets than another, and links to the matches behind it.
@@ -29,6 +31,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 #### Fixed
 
+- The downloaded server region lists were lost whenever the container was recreated.
 - The PC status light was always green.
 - Latency was labelled as display latency when that had not been measured.
 - A few odd mouse-click readings skewed latency averages.
@@ -39,6 +42,9 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 #### Added
 
+- Installer, `PlayScope-Setup.exe`. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in.
+- Opens from the dashboard's **Connect this PC** button with the server settings filled in, ready to check and save.
+- Starting PlayScope while it is already running shows its window instead of starting a second copy.
 - Steam games are recognised automatically, including those installed on other drives, so more than The Finals and Call of Duty can be recorded. No Steam login or API key is needed. Only games that send enough online traffic produce matches. This still needs checking on a Windows PC.
 - A name for each PC in Server settings (the Windows computer name by default), sent with every upload.
 - Automatic, read-only detection of AMD GPU overclocks and undervolts.

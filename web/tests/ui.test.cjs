@@ -56,3 +56,8 @@ test('charts have one y axis, and a legend only when there is more than one seri
 test('servers worth attention come first and missing ping is not a penalty', () => {
   assert.ok(run('serverConcern({count:5,assessment:{priority:3},flag_reasons:[]}) > serverConcern({count:900,assessment:{priority:1},flag_reasons:["x"]})'));
 });
+test('the Connect link carries the settings the Windows app needs', () => {
+  const c = '{url:"",org:"my home",bucket:"hopwatch",token:"a+b/c=="}';
+  assert.equal(run(`connectLink(${c}, "192.168.1.10")`), 'playscope://connect?url=http%3A%2F%2F192.168.1.10%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
+  assert.ok(run(`connectLink({...${c}, url:"http://nas:9000"}, "x")`).includes('url=http%3A%2F%2Fnas%3A9000&'));
+});

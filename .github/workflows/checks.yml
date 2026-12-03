@@ -57,3 +57,41 @@ jobs:
         run: python3 web/tests/integration.py
       - name: Build web image
         run: docker build -t playscope:check .
+  compose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Follow the Docker setup from an empty folder
+        run: |
+          docker build -t playscope:check .
+          scripts/test-compose.sh playscope:check
+  build-installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows cross compiler and NSIS
+        run: |
+          sudo apt-get update -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake nsis
+          rustup target add x86_64-pc-windows-gnu
+      - run: scripts/build-windows.sh
+      - run: scripts/build-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/PlayScope-Setup.exe
+          retention-days: 7
+  installer:
+    needs: build-installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: dist
+      - name: Install, update and uninstall on Windows
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content -Raw app/Cargo.toml), '(?m)^version = "(.+?)"').Groups[1].Value
+          ./scripts/test-installer.ps1 -Setup (Resolve-Path dist/PlayScope-Setup.exe) -Version $version

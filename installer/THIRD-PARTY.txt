@@ -1,0 +1,11 @@
+The PlayScope installer includes these programs, unmodified:
+
+PresentMon 2.6.0, by Intel. MIT licence (PresentMon-LICENSE.txt).
+https://github.com/GameTechDev/PresentMon/tree/v2.6.0
+
+LibreHardwareMonitor 0.9.6 and the libraries it ships with. Mozilla Public License 2.0
+(LibreHardwareMonitor-LICENSE.txt and LibreHardwareMonitor-THIRD-PARTY-NOTICES.txt).
+Source code: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6
+
+PawnIO, by namazso, is not included. If you choose it, the installer downloads it from
+https://github.com/namazso/PawnIO.Setup. Source code: https://github.com/namazso/PawnIO

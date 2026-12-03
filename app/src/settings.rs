@@ -39,6 +39,27 @@ impl Form {
         f
     }
 
+    /// Fills in the server from the dashboard's Connect link: playscope://connect?url=…&org=…&bucket=…&token=…
+    /// The PC name and tuning profile stay as they are. None if the link is incomplete or unsafe.
+    pub fn with_link(mut self, link: &str) -> Option<Self> {
+        let query = link.strip_prefix("playscope://connect")?.trim_start_matches('/').strip_prefix('?')?;
+        self.enabled = true;
+        for slot in [&mut self.url, &mut self.org, &mut self.bucket, &mut self.token] { slot.clear() }
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=')?;
+            let value = unescape(value)?;
+            match key {
+                "url" => self.url = value,
+                "org" => self.org = value,
+                "bucket" => self.bucket = value,
+                "token" => self.token = value,
+                _ => {},
+            }
+        }
+        self.config().ok()?;
+        Some(self)
+    }
+
     fn validate_fields(&self) -> Result<(), String> {
         for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("Profile", &self.profile), ("PC name", &self.pc)] {
             if value.chars().any(char::is_control) { return Err(format!("{name} must be a single line.")) }
@@ -73,6 +94,19 @@ impl Form {
     }
 }
 
+/// Decodes %XX. None if it is cut short or isn't text.
+fn unescape(s: &str) -> Option<String> {
+    let mut bytes = s.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let (high, low) = (bytes.next()? as char, bytes.next()? as char);
+            (high.to_digit(16)? * 16 + low.to_digit(16)?) as u8
+        } else { b });
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +126,25 @@ mod tests {
         assert_eq!(f.config().unwrap().pc, "Living room");
         assert_eq!(Form::parse("url=http://server:8086\n").pc, push::computer_name());
         assert!(Form { pc: "a\nb".into(), ..valid() }.config().is_err());
+    }
+    #[test]
+    fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {
+        let before = Form { pc: "Living room".into(), profile: "undervolt".into(), enabled: false, ..valid() };
+        for path in ["connect?", "connect/?"] {
+            let f = before.clone().with_link(&format!("playscope://{path}url=http%3A%2F%2F192.168.1.20%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D")).unwrap();
+            assert_eq!((f.url.as_str(), f.org.as_str(), f.token.as_str()), ("http://192.168.1.20:8086", "my home", "a+b/c=="));
+            assert_eq!((f.pc.as_str(), f.profile.as_str(), f.enabled), ("Living room", "undervolt", true));
+        }
+    }
+    #[test]
+    fn a_bad_connect_link_is_refused() {
+        for link in ["", "playscope://other?url=x", "playscope://connect", "playscope://connect?",
+            "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch", // no token: never reuse the saved one
+            "playscope://connect?url=https%3A%2F%2Fhost&org=home&bucket=hopwatch&token=t",
+            "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%0D%0Aenabled=true",
+            "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%2"] {
+            assert!(valid().with_link(link).is_none(), "{link}");
+        }
     }
     #[test]
     fn rejects_invalid_or_unsafe_input() {

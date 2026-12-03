@@ -1,0 +1,156 @@
+; PlayScope installer. Build it with scripts/build-installer.sh, which supplies VERSION, PAYLOAD and OUT.
+Unicode true
+!include MUI2.nsh
+!include x64.nsh
+!include LogicLib.nsh
+!include FileFunc.nsh
+!include Sections.nsh
+
+!define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayScope"
+
+Name "PlayScope"
+OutFile "${OUT}"
+InstallDir "$PROGRAMFILES64\PlayScope"
+RequestExecutionLevel admin
+SetCompressor /SOLID lzma
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey ProductName "PlayScope"
+VIAddVersionKey FileDescription "PlayScope installer"
+VIAddVersionKey FileVersion "${VERSION}"
+VIAddVersionKey ProductVersion "${VERSION}"
+VIAddVersionKey LegalCopyright ""
+
+!define MUI_ABORTWARNING
+!define MUI_COMPONENTSPAGE_SMALLDESC
+!define MUI_FINISHPAGE_RUN "$INSTDIR\playscope.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Start PlayScope (it appears in the system tray)"
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+; Runs one action of setup.ps1 in 64-bit PowerShell and leaves its exit code in $0.
+!macro Setup ACTION
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\setup.ps1" "setup.ps1"
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\setup.ps1" ${ACTION} "$INSTDIR"'
+  Pop $0
+!macroend
+
+!macro StopRunning
+  !insertmacro Setup running
+  ${If} $0 == 10
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "PlayScope is running and will be closed. If you are in a match, its summary won't be saved." /SD IDOK IDOK +2
+    Abort
+    !insertmacro Setup stop
+  ${EndIf}
+!macroend
+
+Section "PlayScope" SecMain
+  SectionIn RO
+  !insertmacro StopRunning
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  File "${PAYLOAD}/playscope.exe"
+  SetOutPath "$INSTDIR\licenses"
+  File /r "${PAYLOAD}/licenses/*"
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\PlayScope.lnk" "$INSTDIR\playscope.exe"
+  ; The dashboard's Connect button opens playscope:// links.
+  WriteRegStr HKLM "Software\Classes\playscope" "" "URL:PlayScope"
+  WriteRegStr HKLM "Software\Classes\playscope" "URL Protocol" ""
+  WriteRegStr HKLM "Software\Classes\playscope\shell\open\command" "" '"$INSTDIR\playscope.exe" "%1"'
+  WriteRegStr HKLM "${UNINSTALL}" DisplayName "PlayScope"
+  WriteRegStr HKLM "${UNINSTALL}" DisplayVersion "${VERSION}"
+  WriteRegStr HKLM "${UNINSTALL}" Publisher "PlayScope"
+  WriteRegStr HKLM "${UNINSTALL}" DisplayIcon "$INSTDIR\playscope.exe"
+  WriteRegStr HKLM "${UNINSTALL}" InstallLocation "$INSTDIR"
+  WriteRegStr HKLM "${UNINSTALL}" UninstallString '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINSTALL}" QuietUninstallString '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINSTALL}" NoModify 1
+  WriteRegDWORD HKLM "${UNINSTALL}" NoRepair 1
+SectionEnd
+
+Section "Frame rate (PresentMon)" SecFps
+  SetOutPath "$INSTDIR"
+  File "${PAYLOAD}/PresentMon.exe"
+SectionEnd
+
+Section "Sensors (LibreHardwareMonitor)" SecSensors
+  ; Start clean, so libraries from two versions never mix.
+  RMDir /r "$INSTDIR\lhm"
+  SetOutPath "$INSTDIR\lhm"
+  File "${PAYLOAD}/lhm/*.dll"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
+Section /o "CPU sensor driver (PawnIO)" SecDriver
+  DetailPrint "Installing the PawnIO driver..."
+  !insertmacro Setup driver
+  ${If} $0 == 3010
+    SetRebootFlag true
+  ${ElseIf} $0 != 0
+    MessageBox MB_OK|MB_ICONINFORMATION "The PawnIO driver could not be installed, so CPU temperature and power may be missing. Everything else will work. You can install it later from https://pawnio.eu." /SD IDOK
+  ${EndIf}
+SectionEnd
+
+Section "Start when I sign in" SecStart
+  !insertmacro Setup autostart
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONINFORMATION "PlayScope could not be set to start when you sign in. You can still start it from the Start menu." /SD IDOK
+  ${EndIf}
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Match history and network performance."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFps} "Adds FPS, 1% lows and frame times."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecSensors} "Adds temperatures, clocks, power and fan speeds."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "Needed for CPU temperature and power. Downloads a kernel driver from its official GitHub release. Some anti-cheat software may object to it."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "Starts PlayScope in the system tray, without a Windows prompt each time."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "PlayScope needs 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
+  SetRegView 64
+  SetShellVarContext all
+  ; Update in place, unless /D chose a folder.
+  ReadRegStr $1 HKLM "${UNINSTALL}" InstallLocation
+  ${If} $1 != ""
+  ${AndIf} $INSTDIR == "$PROGRAMFILES64\PlayScope"
+    StrCpy $INSTDIR $1
+  ${EndIf}
+  ; For unattended installs: /DRIVER also installs PawnIO.
+  ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/DRIVER" $2
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SecDriver}
+  ${EndIf}
+FunctionEnd
+
+Function un.onInit
+  SetRegView 64
+  SetShellVarContext all
+FunctionEnd
+
+; Matches and settings in C:\ProgramData\Hopwatch are kept, and so is PawnIO, which other tools may use.
+Section "Uninstall"
+  !insertmacro StopRunning
+  !insertmacro Setup remove-autostart
+  Delete "$SMPROGRAMS\PlayScope.lnk"
+  Delete "$INSTDIR\playscope.exe"
+  Delete "$INSTDIR\PresentMon.exe"
+  RMDir /r "$INSTDIR\lhm"
+  RMDir /r "$INSTDIR\licenses"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKLM "Software\Classes\playscope"
+  DeleteRegKey HKLM "${UNINSTALL}"
+SectionEnd

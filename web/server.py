@@ -2,7 +2,8 @@
 
 Data comes from the PlayScope Windows app on each gaming PC (hopwatch_match = one row per match, hopwatch_second = one row per second).
 Each PC tags its rows with pc=<name>. Rows from collectors that predate the tag are shown as DEFAULT_PC_NAME.
-Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME.
+Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), INFLUX_WRITE_TOKEN (write-only, for the Connect button),
+INFLUX_PUBLIC_URL, CONNECT_BUTTON, PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME. Either token can come from a file named by <NAME>_FILE.
 Run locally: INFLUX_URL=http://localhost:8086 INFLUX_TOKEN=... python3 server.py
 """
 from __future__ import annotations
@@ -24,10 +25,20 @@ from urllib.parse import urlparse, parse_qs, unquote
 sys.path.insert(0, str(Path(__file__).parent))
 import regions
 
+
+def secret(name: str) -> str:
+    """An environment variable, or the contents of the file that <name>_FILE points to."""
+    value = os.environ.get(name, "").strip()
+    file = os.environ.get(f"{name}_FILE", "")
+    return value or (Path(file).read_text().strip() if file and Path(file).is_file() else "")
+
+
 INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/")
 ORG = os.environ.get("INFLUX_ORG", "home")
 BUCKET = os.environ.get("INFLUX_BUCKET", "hopwatch")
-TOKEN = os.environ.get("INFLUX_TOKEN", "")
+TOKEN = secret("INFLUX_TOKEN")
+WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN") if os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no") else ""
+PUBLIC_URL = os.environ.get("INFLUX_PUBLIC_URL", "").rstrip("/")  # where gaming PCs reach InfluxDB; empty = this host on port 8086
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
@@ -630,10 +641,15 @@ def influx_error(e: urllib.error.URLError) -> str:
     """What to fix, for someone who has just deployed this."""
     code = getattr(e, "code", None)
     if code in (401, 403):
-        return "InfluxDB rejected the dashboard's token. Check INFLUX_READ_TOKEN in .env, then recreate the web container."
+        return "InfluxDB rejected the dashboard's token. If you set INFLUX_READ_TOKEN in .env, check it, then recreate the web container."
     if code == 404:
         return f"InfluxDB has no bucket \"{BUCKET}\" in organization \"{ORG}\", or the token can't read it. Check INFLUX_ORG, INFLUX_BUCKET and INFLUX_READ_TOKEN."
     return f"Can't query InfluxDB at {INFLUX} ({e}). Check that the database container is running."
+
+
+def connect_info() -> dict:
+    """What the Windows app needs to upload here. The token can only add data."""
+    return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if WRITE_TOKEN else {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -667,6 +683,8 @@ class Handler(BaseHTTPRequestHandler):
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
+            elif u.path == "/api/connect":
+                self.json(connect_info())
             elif u.path == "/api/overview":
                 ms, choices = selection(p)
                 self.json({**choices, "summary": summary(ms), "sessions": sessions_of(ms)[:30]})

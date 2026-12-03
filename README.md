@@ -6,7 +6,7 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 
 ## What is supported?
 
-- **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). A Vulkan-capable graphics driver is required for the tray window. The release is an unsigned portable executable, not an installer.
+- **Client:** 64-bit Windows. Run as administrator to capture Windows network events (ETW). A Vulkan-capable graphics driver is required for the tray window. The installer is not code-signed.
 - **Games:** Steam-installed games are identified from their local manifests and the executable path of the process sending game traffic, including libraries on other drives. No Steam login, API key or internet lookup is needed. The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, currently labelled Modern Warfare 4) also retain process-name detection for non-Steam installations. Server regions use provider hosting locations and may be unknown.
 - **Dashboard server:** Python 3.10+ with InfluxDB **2.x**, or Docker Compose. The dashboard Docker image supports Linux AMD64 and ARM64. InfluxDB 3 is not compatible with the current Flux queries.
 - **Network metrics:** Server address, packet rates, gaps/stalls, and local match history. This is passive monitoring, not a ping/latency probe. A packet gap alone does not prove packet loss or its cause.
@@ -14,10 +14,21 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 
 ## 1. Install the Windows app
 
-1. Download `playscope-windows-x64.zip` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and extract it to a permanent folder, for example `C:\Program Files\PlayScope`. The standalone `playscope.exe` asset is also available; the ZIP includes third-party notices.
-2. Right-click `playscope.exe` and choose **Run as administrator**. It appears in the system tray and opens **Server settings** on first launch. Windows may prompt about the unsigned application.
-3. If you only want local monitoring, leave **Upload gaming and network performance** off and click **Save settings**. If you already have a server, enter its settings as described in step 3 below.
-4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics. Optional tools and a server are not needed for network monitoring.
+1. Download `PlayScope-Setup.exe` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and run it. It isn't code-signed, so Windows may say it doesn't recognise it: choose **More info → Run anyway**.
+2. Choose what to include:
+
+   | Part | What it adds | On by default |
+   | --- | --- | --- |
+   | Frame rate (PresentMon) | FPS, 1% lows, frame times | Yes |
+   | Sensors (LibreHardwareMonitor) | GPU temperature, clocks, power and fans | Yes |
+   | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | No |
+   | Start when I sign in | Starts in the system tray, without a Windows prompt each time | Yes |
+
+   PresentMon and LibreHardwareMonitor are inside the installer. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs. Some anti-cheat software may object to it, so it is your choice.
+3. PlayScope appears in the system tray and opens **Server settings** the first time. If you only want local monitoring, leave **Upload gaming and network performance** off and choose **Save settings**. To use a dashboard, see step 3 below.
+4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics.
+
+To update, run the newer installer. To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -32,23 +43,15 @@ Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
 The app keeps seven days of CSV/log history. Raw frame captures are capped at approximately 2 GB. Pending uploads are capped at 50 MB; beyond that cap, new uploads may be dropped, while local CSV recording continues.
 
-### Start automatically at sign-in (optional)
+### Without the installer
 
-Open **Task Scheduler → Create Task**. Name it `PlayScope`, select **Run only when user is logged on** and **Run with highest privileges**. Add an **At log on** trigger for your account and a **Start a program** action pointing to the full path of `playscope.exe`. Under Settings, disable the execution time limit and choose **Do not start a new instance** if it is already running.
+Extract `playscope-windows-x64.zip` to a permanent folder and run `playscope.exe` as administrator. For FPS, put the [PresentMon 2.6.0 x64 console build](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) beside it, named `PresentMon.exe`. For sensors, put the DLLs from [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) (`LibreHardwareMonitor.zip`) in a folder named `lhm` beside it. The dashboard's **Connect this PC** button needs the installer; enter the server settings by hand instead.
 
-If upgrading from Hopwatch, exit the old tray app and disable its scheduled task before starting PlayScope. Run only one copy: the collector retains the old ETW session names and data folder.
+If sensors are missing, see `sensors-found.txt` in the data folder. Available sensors depend on your hardware.
 
-### Add FPS and frame-time metrics (optional)
+### Upgrading from Hopwatch
 
-Download the **2.6.0 x64 console build** from [Intel PresentMon releases](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0), rename the console executable to `PresentMon.exe`, and place it next to `playscope.exe`. Restart PlayScope and join a new match.
-
-PlayScope starts PresentMon for the detected game process and records FPS averages, 1%/0.1% lows, frame-time breakdowns, dropped frames, and other available columns. PresentMon is downloaded separately and is not bundled in the PlayScope release.
-
-### Add hardware sensors (optional)
-
-Download a release of [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases) containing its **net472** library. Create `lhm` next to `playscope.exe` and put `LibreHardwareMonitorLib.dll`, `HidSharp.dll`, and the distribution's required accompanying files there. Restart PlayScope. The hidden Windows PowerShell sensor helper runs during matches. Driver availability, permissions, and hardware support determine which sensors are available; see `sensors-found.txt` in the data folder if values are missing.
-
-These tools are optional, third-party downloads. The base release includes the network collector and tray UI.
+The installer closes the old app and turns off its scheduled task. The old program folder is left for you to delete. Settings and history carry over, because PlayScope uses the same data folder.
 
 ## 2. Set up the dashboard (optional)
 
@@ -68,7 +71,6 @@ Edit `.env` before starting:
 
 - Set `INFLUX_ADMIN_PASSWORD` to a unique password of at least eight characters.
 - Set `INFLUX_ADMIN_TOKEN` to a long random value (for example, the output of `openssl rand -hex 32`).
-- Leave the temporary `INFLUX_READ_TOKEN` placeholder until you create the database token below.
 - For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
 **Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope:0.5.1`. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
@@ -86,31 +88,19 @@ gunzip -c playscope-docker-linux-amd64.tar.gz | docker load
 
 For ARM64, use the multi-platform registry image or build from source: clone the repository and run `docker compose build web`, then `docker compose up -d --pull never` when starting the full stack. The build uses the image name configured in `.env`.
 
-Start just the database first:
+Then start it:
 
 ```sh
-docker compose up -d influxdb
+docker compose up -d
 ```
 
-Open `http://YOUR_SERVER_IP:8086` (or `http://localhost:8086`) and sign in with `INFLUX_ADMIN_USER` / `INFLUX_ADMIN_PASSWORD`. The first startup creates the `home` organization and `hopwatch` bucket by default.
+Open **`http://YOUR_SERVER_IP:3060`**. An empty dashboard is expected until you connect a PC and play a match.
 
-Under **Load Data → API Tokens**, generate two **custom API tokens**, scoped to your bucket:
-
-1. **Read-only token:** put its value in `.env` as `INFLUX_READ_TOKEN`.
-2. **Write-only token:** save it for the Windows app's `push.ini` in step 3.
-
-Then start the dashboard:
-
-```sh
-docker compose up -d web
-docker compose ps
-```
-
-Open **`http://YOUR_SERVER_IP:3060`**. An empty dashboard is expected until you play a match with live push enabled. Named Docker volumes preserve the database through container updates. Do not run `docker compose down -v` unless you intend to delete those volumes. Influx initialization environment variables only apply to a new, empty database; changing them later does not rotate existing credentials.
+The first start creates the database, a read-only token for the dashboard and a write-only token for the gaming PCs. The `tokens` container does this and then stops, which is normal. To use your own tokens, set `INFLUX_READ_TOKEN` and `INFLUX_WRITE_TOKEN` in `.env`; tokens already set there keep working. Named Docker volumes preserve the database and tokens through updates. Do not run `docker compose down -v` unless you intend to delete them. Influx initialization environment variables only apply to a new, empty database; changing them later does not rotate existing credentials.
 
 ### Option B: Python and an existing InfluxDB server
 
-Install Python **3.10+** and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). Create an organization, a bucket, and separate read-only/write-only tokens as above. Download the release source archive or clone this repository; Python has no extra package requirements.
+Install Python **3.10+** and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). Create an organization, a bucket, and separate read-only/write-only tokens under **Load Data → API Tokens**. Download the release source archive or clone this repository; Python has no extra package requirements.
 
 On Linux/macOS:
 
@@ -120,6 +110,10 @@ export INFLUX_ORG=home
 export INFLUX_BUCKET=hopwatch
 # Set your actual read-only token here, locally.
 export INFLUX_TOKEN=YOUR_READ_ONLY_TOKEN
+# Optional: your write-only token, for the Connect this PC button.
+export INFLUX_WRITE_TOKEN=YOUR_WRITE_ONLY_TOKEN
+# Optional: the InfluxDB address gaming PCs should use, if it is not on this server.
+export INFLUX_PUBLIC_URL=http://YOUR_INFLUX_SERVER:8086
 export PORT=3060
 python3 web/server.py
 ```
@@ -139,11 +133,17 @@ The server listens on all interfaces; use your firewall to control access. Keep 
 
 ### Access and privacy
 
-The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads nothing from other sites.
+The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. Anyone who can open it can also see the write-only upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to stop that and enter the settings on each PC by hand. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads nothing from other sites.
 
 The repository and release are currently private. Other people need GitHub repository access to download them, and package access to pull a private registry image. Publishing this release does not make the project public.
 
 ## 3. Connect the Windows app to the dashboard
+
+On the gaming PC, open the dashboard in a browser, go to **PCs** and choose **Connect this PC**. The browser and Windows each ask before opening PlayScope. It opens with the server filled in: check the **PC name**, then choose **Save settings**. Nothing changes until you save, so if a link you didn't expect opens this window, close it.
+
+If InfluxDB isn't at the dashboard's own address on port 8086, set `INFLUX_PUBLIC_URL` in `.env` to the address gaming PCs should use.
+
+### By hand
 
 Open **Server settings** from the tray menu or the main window (it opens automatically on first launch):
 
@@ -233,13 +233,13 @@ For a source installation, build the web image from this repository (`PLAYSCOPE_
 
 ## Updates, backups, and troubleshooting
 
-- **Windows update:** exit the tray app, replace `playscope.exe`, then restart it as administrator. Keep optional helper files alongside it. Data and settings remain in `C:\ProgramData\Hopwatch`.
-- **Docker update:** download the new Compose file, select the new image version in `.env`, then run `docker compose pull` and `docker compose up -d`. For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
+- **Windows update:** run the newer `PlayScope-Setup.exe`. Without the installer, exit the tray app, replace `playscope.exe`, then restart it as administrator. Data and settings remain in `C:\ProgramData\Hopwatch`.
+- **Docker update:** download the new Compose file, add any new settings from `env.example` to your `.env`, select the new image version in `.env`, then run `docker compose pull` and `docker compose up -d`. For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
 - **Back up InfluxDB:** `docker compose exec influxdb influx backup /tmp/playscope-backup`, then `docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup`. Store the backup, your `.env`, and Windows data folder securely.
 - **No game detected:** run as administrator and exit any older Hopwatch/PlayScope instance. Steam libraries refresh every 30 seconds; detection requires a readable Steam manifest and permission to query the executable path. Games outside Steam need an existing process-name rule. Only public UDP traffic is captured, and match recording requires at least 20 packets/second for three consecutive seconds. TCP-only, offline and low-traffic games may not produce matches. Steam launchers or tools inside a game installation can also be attributed to that title. Steam shortcuts for non-Steam games are not included. Game-specific stall/loss thresholds may need adjustment for other tick rates.
 - **No FPS/sensors:** check helper locations and `hopwatch-log.txt` / `sensors-found.txt`; join a new match after restarting.
 - **Live push disabled/unauthorized:** check the LAN address, firewall, bucket/org, `enabled=true`, and write-only token. The tray window shows push state and queued rows. Authentication errors cannot be retried successfully until configuration is fixed.
-- **Dashboard empty or showing an error:** check `docker compose logs web influxdb`, verify the read-only token, and confirm a new match has been uploaded. Changing `.env` requires recreating the web container with `docker compose up -d web`.
+- **Dashboard empty or showing an error:** check `docker compose logs web influxdb`, check `docker compose logs tokens`, and confirm a new match has been uploaded. Changing `.env` requires recreating the web container with `docker compose up -d web`.
 - **Port conflict:** change `WEB_PORT` in `.env`. An existing InfluxDB installation can be used through Option B; do not run a second copy on the same port.
 
 ## Build from source
@@ -253,7 +253,7 @@ rustup target add x86_64-pc-windows-gnu
 scripts/build-windows.sh
 ```
 
-Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`. Use a fresh checkout if old CMake build caches contain paths from before the project rename.
+Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`. To pack it into `dist/PlayScope-Setup.exe`, install NSIS (Debian: `nsis`, Homebrew: `makensis`) and run `scripts/build-installer.sh`, which downloads PresentMon and LibreHardwareMonitor and checks them against fixed checksums. Use a fresh checkout if old CMake build caches contain paths from before the project rename.
 
 Collector logic tests can run on any Rust host:
 

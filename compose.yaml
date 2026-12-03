@@ -21,6 +21,32 @@ services:
       timeout: 5s
       retries: 30
       start_period: 15s
+  # Runs once: creates a read-only token for the dashboard and a write-only one for the gaming PCs.
+  tokens:
+    image: influxdb:2.7
+    restart: "no"
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    environment:
+      INFLUX_HOST: http://influxdb:8086
+      INFLUX_TOKEN: ${INFLUX_ADMIN_TOKEN:?Set INFLUX_ADMIN_TOKEN in .env}
+      INFLUX_ORG: ${INFLUX_ORG:-home}
+      BUCKET: ${INFLUX_BUCKET:-hopwatch}
+    volumes:
+      - tokens:/tokens
+    entrypoint: ["bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        if [ -s /tokens/read ] && [ -s /tokens/write ]; then exit 0; fi
+        bucket=$$(influx bucket list --name "$$BUCKET" --hide-headers | cut -f1)
+        for kind in read write; do
+          influx auth create --$$kind-bucket "$$bucket" --description "PlayScope $$kind" --json | sed -n 's/.*"token": "\(.*\)".*/\1/p' > /tokens/$$kind.new
+          test -s /tokens/$$kind.new
+          chown 65532:65532 /tokens/$$kind.new
+          chmod 400 /tokens/$$kind.new
+          mv /tokens/$$kind.new /tokens/$$kind
+        done
   web:
     image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:0.5.1}
     build: .
@@ -31,13 +57,25 @@ services:
       INFLUX_URL: http://influxdb:8086
       INFLUX_ORG: ${INFLUX_ORG:-home}
       INFLUX_BUCKET: ${INFLUX_BUCKET:-hopwatch}
-      INFLUX_TOKEN: ${INFLUX_READ_TOKEN:?Set INFLUX_READ_TOKEN in .env}
+      INFLUX_TOKEN: ${INFLUX_READ_TOKEN:-}
+      INFLUX_TOKEN_FILE: /tokens/read
+      INFLUX_WRITE_TOKEN: ${INFLUX_WRITE_TOKEN:-}
+      INFLUX_WRITE_TOKEN_FILE: /tokens/write
+      INFLUX_PUBLIC_URL: ${INFLUX_PUBLIC_URL:-}
+      CONNECT_BUTTON: ${CONNECT_BUTTON:-true}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
       LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
       DEFAULT_PC_NAME: ${DEFAULT_PC_NAME:-}
+    volumes:
+      - tokens:/tokens:ro
+      - web-cache:/data
     depends_on:
       influxdb:
         condition: service_healthy
+      tokens:
+        condition: service_completed_successfully
 volumes:
   influx-data:
   influx-config:
+  tokens:
+  web-cache:

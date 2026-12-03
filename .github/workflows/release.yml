@@ -21,7 +21,7 @@ jobs:
       - name: Install Windows cross compiler
         run: |
           sudo apt-get update -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake nsis
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
@@ -57,10 +57,13 @@ jobs:
             cp "$file" "$dest"
           done
           (cd dist/windows && zip -r ../playscope-windows-x64.zip .)
+      - name: Build installer
+        run: scripts/build-installer.sh
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
+            dist/PlayScope-Setup.exe
             dist/playscope.exe
             dist/playscope-windows-x64.zip
             dist/windows-dependencies.txt
@@ -83,30 +86,7 @@ jobs:
       - name: Build and test the Docker installation
         run: |
           docker build -t playscope:test .
-          cp .env.example .env
-          python3 - <<'PY'
-          from pathlib import Path
-          import re, secrets
-          p=Path('.env')
-          s=re.sub(r'ghcr\.io/johnwatso/playscope:\S+','playscope:test',p.read_text())
-          s=s.replace('replace-with-a-long-random-password',secrets.token_hex(24))
-          s=s.replace('replace-with-a-long-random-admin-token',secrets.token_hex(32))
-          p.write_text(s)
-          PY
-          docker compose up -d influxdb --wait
-          docker compose exec -T influxdb sh -c 'influx auth create --org "$DOCKER_INFLUXDB_INIT_ORG" --read-buckets --json' > /tmp/read-auth.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          p=Path('.env'); p.write_text(p.read_text().replace('replace-after-influxdb-setup',json.loads(Path('/tmp/read-auth.json').read_text())['token']))
-          PY
-          docker compose up -d web --wait
-          curl -fsS http://127.0.0.1:3060/ | grep PlayScope
-          curl -fsS http://127.0.0.1:3060/api/overview | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["sessions"] == []'
-          curl -fsS http://127.0.0.1:3060/api/live | python3 -m json.tool
-      - name: Stop test stack
-        if: always()
-        run: docker compose down -v
+          scripts/test-compose.sh playscope:test
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -164,6 +144,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp README.md dist/README.md
-          (cd dist && sha256sum playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
+          (cd dist && sha256sum PlayScope-Setup.exe playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag
