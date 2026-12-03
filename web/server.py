@@ -14,6 +14,7 @@ import os
 import statistics
 import sys
 import math
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -113,7 +114,7 @@ def pc_filter(tag) -> str:
 def pcs() -> list[dict]:
     """Every PC that has recorded a match, most recently played first."""
     out: dict[str, dict] = {}
-    for m in matches(None):  # oldest first, so the latest hardware wins
+    for m in recorded(None):  # oldest first, so the latest hardware wins
         p = out.setdefault(m["pc"], {"name": m["pc"], "matches": 0, "last": 0, "gpu": None, "cpu": None})
         p["matches"] += 1
         p["last"] = max(p["last"], m["end"])
@@ -134,11 +135,10 @@ def normalise(m: dict) -> dict:
     m["gpu_driver"] = str(m.get("gpu_driver") or "unknown")
     m["profile"] = str(m.get("profile") or "unlabelled")
     regions.enrich(m)
-    m["connection"] = connection(m)
     return m
 
 
-def matches(days: float | None = None) -> list[dict]:
+def recorded(days: float | None = None) -> list[dict]:
     rng = f"-{int(days * 86400)}s" if days else "0"
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
       |> filter(fn: (r) => r._measurement == "hopwatch_match")
@@ -147,23 +147,106 @@ def matches(days: float | None = None) -> list[dict]:
     return [normalise(m) for m in rows]
 
 
+def matches(days: float | None = None) -> list[dict]:
+    return with_quality(recorded(days))
+
+
 def rate(count, minutes):
     """Events per hour, or None without a usable duration."""
     return count * 60 / minutes if minutes else None
 
 
-# A lag spike is a second in which the game server went quiet for 50 ms or more (the collector's "stall").
-# Same limits as the default diagnostic rules: 2 spikes a minute, or 60 lost packets an hour.
-ROUGH_SPIKES, SOME_SPIKES, ROUGH_LOSS = 120.0, 60.0, 60.0
+# ---------- connection quality, worked out from the per-second rows ----------
+# The collector's own "stall" counts any 50 ms gap, which includes ordinary jitter at 30 updates a second, loading
+# screens and moments when the PC itself froze. These rules look at the seconds around a gap to leave those out.
+SPIKE_MS = 100       # shorter gaps are common in matches with no other sign of trouble
+SPIKE_INTERVALS = 3  # and the gap must be this many times the server's usual interval
+EDGE_S = 15          # joining and leaving a match pauses updates
+RATE_CHANGE = 1.3    # the server changed how often it sends (round end, killcam), rather than going quiet
+# Ratings: spikes an hour, and the percentage of updates that never arrived.
+ROUGH_SPIKES, SOME_SPIKES = 60.0, 15.0
+ROUGH_LOSS_PCT, SOME_LOSS_PCT = 1.0, 0.1
+FINDING_LOSS = 60.0  # lost packets an hour before a region is worth pointing out
+
+
+def mark_gaps(secs: list[dict], began=True, ended=True) -> None:
+    """Sets spike and pc_freeze (0 or 1) on each row of one match, oldest first.
+
+    began / ended: whether the rows reach the real start / end of the match. The Live page has neither."""
+    for i, r in enumerate(secs):
+        r["spike"] = r["pc_freeze"] = 0
+        gap = r.get("max_rx_gap_ms") or 0
+        if gap < SPIKE_MS or (began and r["t"] - secs[0]["t"] < EDGE_S) or (ended and secs[-1]["t"] - r["t"] < EDGE_S):
+            continue
+        # A frame that hung in the same second points at the PC. A pause in what the PC sends does not: games can wait
+        # for the server before sending, so that gap also appears when the server is the one that went quiet.
+        if (r.get("max_frametime_ms") or 0) >= gap / 2:
+            r["pc_freeze"] = 1
+            continue
+        # A gap can spill into the next second, so that one isn't used to judge the usual rate.
+        around = [[x["rx_pps"] for x in part if x.get("rx_pps")] for part in (secs[max(0, i - 4):i], secs[i + 2:i + 6])]
+        rates = [statistics.median(x) for x in around if x]
+        if around[0] and gap >= SPIKE_INTERVALS * 1000 / max(rates) and max(rates) <= RATE_CHANGE * min(rates):
+            r["spike"] = 1
+
+
+def quality(m: dict, secs: list[dict]) -> dict:
+    """Spikes, PC freezes and packet loss for one match. Empty when its per-second rows are missing."""
+    if not any(isinstance(r.get("max_rx_gap_ms"), (int, float)) for r in secs):
+        return {}
+    mark_gaps(secs)
+    packets, lost = sum(r.get("rx_pps") or 0 for r in secs), m.get("lost_packets") or 0
+    return {"spikes": sum(r["spike"] for r in secs), "pc_freezes": sum(r["pc_freeze"] for r in secs),
+            "worst_spike_ms": max((r["max_rx_gap_ms"] for r in secs if r["spike"]), default=0),
+            "loss_pct": round(100 * lost / (packets + lost), 3) if packets else None}
+
+
+QUALITY: dict = {}  # match id -> quality(), for matches that can no longer change
+
+
+def with_quality(ms: list[dict]) -> list[dict]:
+    """Adds quality() and the rating. Per-second rows are read once per match, a play session at a time."""
+    todo, spans = [m for m in ms if m["id"] not in QUALITY], []
+    for m in sorted(todo, key=lambda m: m["start"]):
+        if spans and m["start"] - spans[-1][-1]["end"] < 3600:
+            spans[-1].append(m)
+        else:
+            spans.append([m])
+    for span in spans:
+        rows: dict[tuple, list] = {}
+        for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {span[0]["start"] - 5}, stop: {max(m["end"] for m in span) + 5})
+          |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "rx_pps" or r._field == "max_rx_gap_ms" or r._field == "max_frametime_ms"))
+          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+          |> group() |> sort(columns: ["_time"])'''):
+            r["t"] = to_unix(r.pop("_time"))
+            rows.setdefault((pc_name(r.get("pc")), r.get("server")), []).append(r)
+        for m in span:
+            found = quality(m, [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5])
+            if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
+                QUALITY[m["id"]] = found
+            m.update(found)
+    for m in ms:
+        m.update(QUALITY.get(m["id"], {}))
+        m["connection"] = connection(m)
+    return ms
+
+
+def warm_up() -> None:
+    """Reads the history once in the background, so the first visitor doesn't wait for it."""
+    try:
+        matches(None)
+    except Exception as e:  # the database may still be starting; pages load what they need themselves
+        print("history not loaded yet:", repr(e), flush=True)
 
 
 def connection(m: dict) -> str | None:
-    """smooth / some / rough, in terms of what a player would notice. None when there is too little to judge."""
+    """smooth / some / rough. None when there is too little to judge."""
     minutes = m.get("minutes")
-    if not isinstance(minutes, (int, float)) or minutes < 3 or not isinstance(m.get("stalls"), (int, float)):
+    if not isinstance(minutes, (int, float)) or minutes < 3 or m.get("spikes") is None:
         return None
-    spikes, lost = rate(m["stalls"], minutes), rate(m.get("lost_packets") or 0, minutes)
-    return "rough" if spikes >= ROUGH_SPIKES or lost >= ROUGH_LOSS else "some" if spikes >= SOME_SPIKES else "smooth"
+    spikes, loss = rate(m["spikes"], minutes), m.get("loss_pct") or 0
+    return ("rough" if spikes >= ROUGH_SPIKES or loss >= ROUGH_LOSS_PCT else
+            "some" if spikes >= SOME_SPIKES or loss >= SOME_LOSS_PCT else "smooth")
 
 
 def sessions_of(ms: list[dict]) -> list[dict]:
@@ -207,6 +290,7 @@ def wavg(ms, key):
 
 def summary(ms: list[dict]) -> dict:
     minutes = sum(float(m.get("minutes") or 0) for m in ms)
+    timed = [m for m in ms if m.get("spikes") is not None]
     return {
         "count": len(ms),
         "minutes": round(minutes, 1),
@@ -234,9 +318,10 @@ def summary(ms: list[dict]) -> dict:
         "cpu_temp_avg": wavg(ms, "cpu_temp_avg"),
         "cpu_clock_eff_avg": wavg(ms, "cpu_clock_eff_avg"),
         "cpu_vid_max_avg": wavg(ms, "cpu_vid_max_avg"),
-        "stalls_per_hour": rate(sum(m.get("stalls") or 0 for m in ms), minutes),
+        "spikes_per_hour": rate(sum(m["spikes"] for m in timed), sum(float(m.get("minutes") or 0) for m in timed)),
+        "pc_freezes": sum(m.get("pc_freezes") or 0 for m in timed),
         "lost_per_hour": rate(sum(m.get("lost_packets") or 0 for m in ms), minutes),
-        "worst_gap_ms": max((m.get("worst_stall_ms") or 0 for m in ms), default=0),
+        "worst_gap_ms": max((m.get("worst_spike_ms") or 0 for m in timed), default=0),
     }
 
 
@@ -294,6 +379,10 @@ def match_detail(mid: str) -> dict | None:
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
+    for r in secs:
+        r["t"] = to_unix(r.pop("_time"))
+    m.update(quality(m, secs))
+    m["connection"] = connection(m)
     return {"match": m, "series": columns(secs)}
 
 
@@ -321,7 +410,7 @@ def live() -> dict:
 
 
 # What the Live page draws. Asking for these alone keeps a page that refreshes every two seconds cheap.
-LIVE_FIELDS = ("fps", "max_frametime_ms", "stall", "max_rx_gap_ms", "rx_pps", "lost_packets", "gpu_temp", "gpu_hotspot", "cpu_temp",
+LIVE_FIELDS = ("fps", "max_frametime_ms", "max_rx_gap_ms", "rx_pps", "lost_packets", "gpu_temp", "gpu_hotspot", "cpu_temp",
                "gpu_power", "cpu_power", "gpu_load", "cpu_load", "pm_between_presents_ms", "pm_gpu_busy_ms", "pm_cpu_busy_ms",
                "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms")
 
@@ -329,8 +418,9 @@ LIVE_FIELDS = ("fps", "max_frametime_ms", "stall", "max_rx_gap_ms", "rx_pps", "l
 def live_series(pc: str, minutes: int, since: int) -> dict:
     """One PC's current match, second by second: the last few minutes, or only what is newer than `since`."""
     start = max(int(time.time()) - minutes * 60, since + 1)
+    context = start - 2 * EDGE_S  # judging a gap needs the seconds before it
     fields = " or ".join(f"r._field == {q(f)}" for f in LIVE_FIELDS)
-    secs = [r for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start})
+    secs = [r for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {context})
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and ({fields}))
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''') if pc_name(r.get("pc")) == pc]
@@ -341,6 +431,9 @@ def live_series(pc: str, minutes: int, since: int) -> dict:
     while first > 0 and secs[first - 1].get("server") == secs[first].get("server") and secs[first]["t"] - secs[first - 1]["t"] <= LIVE_WINDOW:
         first -= 1
     secs = secs[max(first, 0):]
+    # Rows that don't reach back to the start of the window mean the match began inside it.
+    mark_gaps(secs, began=bool(secs) and secs[0]["t"] > context + 5, ended=False)
+    secs = [s for s in secs if s["t"] >= start]
     return {"server": secs[-1].get("server") if secs else None, "series": columns(secs)}
 
 
@@ -363,7 +456,7 @@ def region_networks(ms: list[dict]) -> list[dict]:
         r["finding"] = region_finding(r, [p for p in out if p["game"] == r["game"] and p is not r])
     for r in out:
         del r["_rows"]
-    return sorted(out, key=lambda r: (r["game"], -(r["lost_per_hour"] or 0), -(r["stalls_per_hour"] or 0)))
+    return sorted(out, key=lambda r: (r["game"], -(r["lost_per_hour"] or 0), -(r["spikes_per_hour"] or 0)))
 
 
 def region_finding(region: dict, others: list[dict]) -> dict | None:
@@ -377,7 +470,7 @@ def region_finding(region: dict, others: list[dict]) -> dict | None:
     worst = max(rows, key=lambda m: m.get("lost_packets") or 0)
     rest = [m for m in rows if m is not worst]
     without = rate(sum(m.get("lost_packets") or 0 for m in rest), sum(m.get("minutes") or 0 for m in rest))
-    if without is None or without < ROUGH_LOSS or without < 3 * best["lost_per_hour"]:
+    if without is None or without < FINDING_LOSS or without < 3 * best["lost_per_hour"]:
         return None
     total = sum(m.get("lost_packets") or 0 for m in rows)
     return {"region": best["region"], "lost_per_hour": best["lost_per_hour"], "count": best["count"],
@@ -489,7 +582,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     return result
 
 
-def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.0) -> list[dict]:
+def server_networks(ms: list[dict], minimum=3, spike_limit=ROUGH_SPIKES, loss_limit=60.0) -> list[dict]:
     groups = {}
     for m in ms:
         ip = regions.server_ip(m.get("server"))
@@ -500,19 +593,19 @@ def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.
     for (game, ip), rows in groups.items():
         s = summary(rows)
         bad_loss = sum((m.get("lost_packets") or 0) * 60 / m["minutes"] >= loss_limit for m in rows if (m.get("minutes") or 0) > 0)
-        bad_stalls = sum((m.get("stalls") or 0) * 60 / m["minutes"] >= stall_limit for m in rows if (m.get("minutes") or 0) > 0)
+        bad_spikes = sum((m.get("spikes") or 0) * 60 / m["minutes"] >= spike_limit for m in rows if (m.get("minutes") or 0) > 0)
         required = math.ceil(len(rows) * 2 / 3)
         reasons = []
         session_count = len({session_ids[m["id"]] for m in rows})
         if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
             if bad_loss >= required: reasons.append("Repeated packet loss")
-            if bad_stalls >= required: reasons.append("Repeated lag spikes")
+            if bad_spikes >= required: reasons.append("Repeated lag spikes")
         out.append({**s, "network_metrics":network_metrics(rows), "assessment":server_assessment(rows,ms,session_ids), "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
                     "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
-                    "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
+                    "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("spikes") or 0)*60/m["minutes"] >= spike_limit) for m in rows if (m.get("minutes") or 0)>0),
                     "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),
                     "match_ids":[m["id"] for m in sorted(rows,key=lambda m:-m["start"])],
-                    "recent_matches":[{k:m.get(k) for k in ("id","pc","start","minutes","fps_avg","stalls","lost_packets","connection")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
+                    "recent_matches":[{k:m.get(k) for k in ("id","pc","start","minutes","fps_avg","spikes","lost_packets","connection")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
     return sorted(out, key=lambda r:(-r["assessment"]["priority"], -r["count"], -r["last"]))
 
 
@@ -567,11 +660,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/network":
                 minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
-                stalls = max(1.0, min(1000000.0, float(p.get("stalls", ["120"])[0])))
+                spikes = max(1.0, min(1000000.0, float(p.get("spikes", [ROUGH_SPIKES])[0])))
                 loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))
                 ms, choices = selection(p)
-                self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, stalls, loss),
-                           "region_data": regions.status(), "rules": {"minimum": minimum, "stalls": stalls, "loss": loss}})
+                self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, spikes, loss),
+                           "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
             elif u.path == "/api/overview":
@@ -618,5 +711,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     regions.start_updates()
+    threading.Thread(target=warm_up, daemon=True).start()
     print(f"PlayScope web on :{PORT} -> {INFLUX} ({ORG}/{BUCKET})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

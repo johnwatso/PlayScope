@@ -20,7 +20,9 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 #### Changed
 
 - Rebuilt the interface: plainer layout, larger text, no external fonts, and one axis per chart.
-- "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s"), with a Smooth, Some lag or Rough rating for each match. Stored field names are unchanged.
+- "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s"), with a Smooth, Some lag or Rough rating for each match.
+- Lag spikes only count gaps of 100 ms or more that stand out from the server's usual rate. Loading at the start and end of a match, changes in the server's update rate and moments when the PC itself froze no longer count. Existing matches are re-rated. The Windows app still shows its own, higher count.
+- Match ratings use packet loss as a percentage, so a handful of lost packets no longer makes a match Rough.
 - Drivers and Profiles are now one Compare page. Old links redirect.
 - Database errors say which setting to check.
 - The Network icon is an Ethernet port instead of a Wi-Fi symbol.

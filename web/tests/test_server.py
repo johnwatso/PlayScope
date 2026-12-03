@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("playscope_server", Path(__file__).parents[1] / "server.py")
@@ -53,7 +54,7 @@ class CollectorLabelTests(unittest.TestCase):
         from unittest.mock import patch
         rows = [dict(_time="2026-12-01T00:00:00Z", game="Test", profile="overclock + undervolt", tuning_source="AMD ADLX")]
         with patch.object(server, "flux", return_value=rows):
-            result = server.matches()
+            result = server.recorded()
         self.assertEqual(result[0]["profile"], "overclock + undervolt")
         self.assertEqual(result[0]["tuning_source"], "AMD ADLX")
 
@@ -84,7 +85,7 @@ class CollectorLabelTests(unittest.TestCase):
 
 class NetworkTests(unittest.TestCase):
     def rows(self, losses=(100,100,100), starts=(1000,1100,7200)):
-        return [{**match(t), 'server':f'34.126.176.219:{7000+i}', 'lost_packets':losses[i], 'stalls':0, 'worst_stall_ms':50} for i,t in enumerate(starts)]
+        return [{**match(t), 'server':f'34.126.176.219:{7000+i}', 'lost_packets':losses[i], 'spikes':0, 'worst_spike_ms':50} for i,t in enumerate(starts)]
 
     def test_groups_server_ip_across_ports_and_flags_repeated_loss(self):
         data=server.server_networks(self.rows())
@@ -115,9 +116,9 @@ class NetworkTests(unittest.TestCase):
         with patch.object(server, 'matches', return_value=self.rows()):
             thread.start()
             try:
-                with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/network?minimum=5&loss=100&stalls=200') as response:
+                with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/network?minimum=5&loss=100&spikes=200') as response:
                     result = json.load(response)
-                self.assertEqual(result['rules'], {'minimum':5,'stalls':200,'loss':100})
+                self.assertEqual(result['rules'], {'minimum':5,'spikes':200,'loss':100})
                 self.assertEqual(result['servers'][0]['server_ip'], '34.126.176.219')
                 self.assertEqual(len(result['servers'][0]['recent_matches']), 3)
                 self.assertFalse(result['servers'][0]['flag_reasons'])
@@ -134,8 +135,8 @@ class AssessmentTests(unittest.TestCase):
         for session in range(3):
             base=1000+session*10000
             for offset in (0,700):
-                rows.append({**match(base+offset), 'server':'1.1.1.1:1234', 'rx_packets':10000,'lost_packets':loss,'stalls':0})
-            rows.append({**match(base+1400), 'server':'8.8.8.8:4321', 'rx_packets':10000,'lost_packets':peer_loss,'stalls':0})
+                rows.append({**match(base+offset), 'server':'1.1.1.1:1234', 'rx_packets':10000,'lost_packets':loss,'spikes':0})
+            rows.append({**match(base+1400), 'server':'8.8.8.8:4321', 'rx_packets':10000,'lost_packets':peer_loss,'spikes':0})
         return rows
 
     def assess(self, rows):
@@ -196,12 +197,12 @@ class AssessmentTests(unittest.TestCase):
             rows.append({**match(1010+i), 'server':'1.1.1.1:1234', 'lost_packets':0})
         self.assertEqual(self.assess(rows)['status'],'watch')
 
-    def test_bad_measurements_stalls_and_diagnostic_rules_do_not_create_advice(self):
+    def test_bad_measurements_spikes_and_diagnostic_rules_do_not_create_advice(self):
         rows=self.rows(loss=0)
-        for m in rows: m['stalls']=100000
+        for m in rows: m['spikes']=100000
         a=self.assess(rows)
         self.assertEqual(a['status'],'clear')
-        b=next(s for s in server.server_networks(rows,minimum=100,stall_limit=100000,loss_limit=100000) if s['server_ip']=='1.1.1.1')['assessment']
+        b=next(s for s in server.server_networks(rows,minimum=100,spike_limit=100000,loss_limit=100000) if s['server_ip']=='1.1.1.1')['assessment']
         self.assertEqual(a,b)
         for m in rows: m['lost_packets']=float('nan')
         self.assertEqual(self.assess(rows)['status'],'insufficient')
@@ -269,8 +270,10 @@ class PcTests(unittest.TestCase):
         from unittest.mock import patch
         rows = [dict(_time=f"2026-12-01T00:{minute:02}:{second:02}Z", server=ip, fps=fps, **tags) for minute, second, ip, fps, tags in [
             (0, 0, "1.1.1.1:1", 1, {}), (5, 0, "2.2.2.2:1", 2, {}), (8, 0, "2.2.2.2:1", 3, {}), (8, 1, "2.2.2.2:1", 99, {"pc": "Other"}), (8, 1, "2.2.2.2:1", 4, {"pc": "LUMI"})]]
-        with patch.object(server, "DEFAULT_PC", "Lumi"), patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]):
-            self.assertEqual(server.live_series("Lumi", 10, 0), {"server": "2.2.2.2:1", "series": {"fps": [3, 4], "t": [1796083680, 1796083681]}})
+        with patch.object(server, "DEFAULT_PC", "Lumi"), patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]), \
+                patch.object(server.time, "time", return_value=1796083682):
+            self.assertEqual(server.live_series("Lumi", 10, 0), {"server": "2.2.2.2:1", "series": {"fps": [3, 4], "t": [1796083680, 1796083681], "spike": [0, 0], "pc_freeze": [0, 0]}})
+            self.assertEqual(server.live_series("Lumi", 10, 1796083680)["series"]["fps"], [4])
             self.assertEqual(server.live_series("Nobody", 10, 0), {"server": None, "series": {}})
 
     def test_names_that_look_like_numbers_stay_text(self):
@@ -295,17 +298,52 @@ class PcTests(unittest.TestCase):
 
 class ConnectionTests(unittest.TestCase):
     def test_rating_uses_lag_spikes_and_lost_packets(self):
-        rate = lambda stalls, lost=0, minutes=10: server.connection({"minutes": minutes, "stalls": stalls, "lost_packets": lost})
-        self.assertEqual([rate(9), rate(10), rate(20), rate(0, lost=10)], ["smooth", "some", "rough", "rough"])
+        rate = lambda spikes, loss=0, minutes=10: server.connection({"minutes": minutes, "spikes": spikes, "loss_pct": loss})
+        self.assertEqual([rate(2), rate(3), rate(10), rate(0, 0.05), rate(0, 0.1), rate(0, 1)], ["smooth", "some", "rough", "smooth", "some", "rough"])
         self.assertIsNone(rate(5, minutes=2))
-        self.assertIsNone(server.connection({"minutes": 10}))
+        self.assertIsNone(server.connection({"minutes": 10}))  # no per-second rows
+
+    def seconds(self, rates, gaps):
+        """One row a second. gaps: {second: (server gap ms, longest frame ms)}."""
+        return [{"t": 1000 + i, "rx_pps": r, "max_rx_gap_ms": gaps.get(i, (20, 10))[0], "max_frametime_ms": gaps.get(i, (20, 10))[1]} for i, r in enumerate(rates)]
+
+    def marked(self, rates, gaps, **kw):
+        rows = self.seconds(rates, gaps)
+        server.mark_gaps(rows, **kw)
+        return [i for i, r in enumerate(rows) if r["spike"]], [i for i, r in enumerate(rows) if r["pc_freeze"]]
+
+    def test_only_gaps_that_stand_out_are_spikes(self):
+        self.assertEqual(self.marked([60] * 60, {20: (99, 10), 30: (100, 10), 40: (250, 10)}), ([30, 40], []))
+        # At 20 updates a second the usual wait is 50 ms, so it takes 150 ms to stand out.
+        self.assertEqual(self.marked([20] * 60, {20: (120, 10), 30: (150, 10)}), ([30], []))
+
+    def test_loading_rate_changes_and_pc_freezes_are_not_spikes(self):
+        self.assertEqual(self.marked([60] * 60, {5: (300, 10), 50: (300, 10)}), ([], []))
+        self.assertEqual(self.marked([60] * 30 + [30] * 30, {30: (300, 10)}), ([], []))
+        self.assertEqual(self.marked([60] * 60, {30: (300, 290), 35: (300, 100)}), ([35], [30]))
+
+    def test_a_match_in_progress_has_no_end_to_leave_out(self):
+        self.assertEqual(self.marked([60] * 60, {5: (300, 10), 59: (300, 10)}, began=False, ended=False), ([5, 59], []))
+        self.assertEqual(self.marked([60] * 60, {5: (300, 10), 59: (300, 10)}, ended=False), ([59], []))
+
+    def test_history_is_read_once_and_split_by_pc_and_server(self):
+        from unittest.mock import patch
+        rows = [{**r, "server": "1.1.1.1:1", "pc": pc} for pc, gap in (("A", 200), ("B", 20)) for r in self.seconds([60] * 60, {30: (gap, 10)})]
+        for r in rows:
+            r["_time"] = datetime.fromtimestamp(r.pop("t"), timezone.utc).isoformat()
+        ms = lambda: [{**match(1000), "id": f"1000~{pc}", "pc": pc, "end": 1060, "server": "1.1.1.1:1", "lost_packets": 36} for pc in "AB"]
+        with patch.object(server, "QUALITY", {}), patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]) as flux:
+            first, again = server.with_quality(ms()), server.with_quality(ms())
+            self.assertEqual(flux.call_count, 1)
+        self.assertEqual([(m["spikes"], m["worst_spike_ms"], m["loss_pct"]) for m in first], [(1, 200, 0.99), (0, 0, 0.99)])
+        self.assertEqual(first, again)
 
     def regions(self, singapore):
         ms = []
         for i in range(4):
             start = 1000 + i * 20000
-            ms.append({**match(start), "server": "1.1.1.1:1", "region": "Melbourne", "lost_packets": 1, "stalls": 2})
-            ms.append({**match(start + 700), "server": "8.8.8.8:1", "region": "Singapore", "lost_packets": singapore[i], "stalls": 30})
+            ms.append({**match(start), "server": "1.1.1.1:1", "region": "Melbourne", "lost_packets": 1, "spikes": 0})
+            ms.append({**match(start + 700), "server": "8.8.8.8:1", "region": "Singapore", "lost_packets": singapore[i], "spikes": 30})
         return {r["region"]: r for r in server.region_networks(ms)}
 
     def test_a_region_that_repeatedly_loses_packets_is_called_out(self):

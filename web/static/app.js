@@ -8,7 +8,7 @@ const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { 
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const state = {
   days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
-  rules: { minimum: stored("networkMinimum", "3"), stalls: stored("networkStalls", "120"), loss: stored("networkLoss", "60") },
+  rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
   compare: { game: "", region: "", profile: "", gpu_driver: "" }, baseline: {},
   pcs: [], live: [],
 };
@@ -141,7 +141,7 @@ const COL = {
   low: { k: "fps_1pct_low", label: "1% low", html: (r) => f0(r.fps_1pct_low) },
   hotspot: { k: "gpu_hotspot_max", label: "GPU hotspot", html: (r) => unit(f0(r.gpu_hotspot_max), "°"), sm: false },
   latency: { k: "pc_latency_ms", label: "PC latency", opt: true, html: (r) => unit(f1(r.pc_latency_ms), " ms"), sm: false },
-  spikes: { k: "stalls_per_hour", label: "Lag spikes", html: (r) => every(r.stalls_per_hour) },
+  spikes: { k: "spikes_per_hour", label: "Lag spikes", html: (r) => every(r.spikes_per_hour) },
   lost: { k: "lost_per_hour", label: "Lost packets / h", html: (r) => f0(r.lost_per_hour) },
   worst: { k: "worst_gap_ms", label: "Longest spike", html: (r) => (r.worst_gap_ms ? `${f0(r.worst_gap_ms)} ms` : "–"), sm: false },
   loss: { k: "loss", label: "Packet loss", opt: true, v: (r) => r.network_metrics.loss_pct, html: (r) => unit(f2(r.network_metrics.loss_pct), "%") },
@@ -154,7 +154,7 @@ const matchColumns = () => [
   { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
   { k: "pm_pc_latency_ms_avg", label: "PC latency", opt: true, html: (m) => unit(f1(m.pm_pc_latency_ms_avg), " ms"), sm: false }, COL.hotspot,
   { k: "connection", label: "Connection", l: true, v: (m) => ({ smooth: 0, some: 1, rough: 2 })[m.connection], html: (m) => rating(m.connection) },
-  { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.stalls, m.minutes), html: (m) => every(perHour(m.stalls, m.minutes)) },
+  { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) },
   { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) },
   { k: "profile", label: "Profile", l: true, html: (m) => profileText(m.profile), sm: false },
   { k: "gpu_driver", label: "Driver", l: true, sm: false },
@@ -284,7 +284,7 @@ const summaryStats = (s, against) => stats([
   ["1% low", `${f0(s.fps_1pct_low)}${against ? delta(s.fps_1pct_low, against.fps_1pct_low) : ""}`, "fps", `0.1% low ${f0(s.fps_01pct_low)}`],
   latencyStat(s, against),
   ["GPU hotspot peak", f0(s.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(s.cpu_temp_max), "°C")}`],
-  ["Lag spikes", every(s.stalls_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
+  ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
   ["Lost packets", f0(s.lost_per_hour), "per hour"],
 ]);
 
@@ -379,7 +379,7 @@ function matchFacts(m) {
     ["GPU voltage, average / max", pair(m.gpu_voltage_avg, m.gpu_voltage_max, f2, " V")], ["CPU VID, average / max", pair(m.cpu_vid_max_avg, m.cpu_vid_max_max, f2, " V")],
     ["GPU fan, average / max", pair(m.gpu_fan_rpm_avg, m.gpu_fan_rpm_max, f0, " rpm")],
     ["Server", m.server], ["Hosting", [m.region_provider, m.region_code].filter(Boolean).join(", ")], ["Times packets were lost", f0(m.loss_events)],
-    ["Packet loss", isNum(m.rx_packets) && m.rx_packets > 0 ? `${f2((100 * (m.lost_packets || 0)) / (m.rx_packets + (m.lost_packets || 0)))}%` : null],
+    ["Packet loss", unit(f2(m.loss_pct), "%")], ["Times this PC froze", isNum(m.pc_freezes) ? f0(m.pc_freezes) : null],
     ["Ping, average", m.ping_samples > 0 ? `${f0(m.ping_sum_ms / m.ping_samples)} ms` : null],
   ]);
 }
@@ -402,11 +402,13 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String }) {
   const col = (k) => (s[k] || []).map((v, i) => [t[i], isNum(v) ? v : null]);
   const lines = (list) => list.filter(([, k]) => has(k)).map(([name, k, slot]) => line(name, col(k), slot));
   const display = has("pm_display_latency") ? ["Display latency", "pm_display_latency", 1] : ["Until displayed", "pm_until_displayed_ms", 1];
-  // The height of a spike is how long the server went quiet for. Seconds without one stay empty.
-  const spikes = t.map((x, i) => [x, s.stall?.[i] ? s.max_rx_gap_ms?.[i] ?? null : null]);
+  // The height of a bar is how long updates stopped for. Seconds without one stay empty.
+  const gaps = (kind) => t.map((x, i) => [x, s[kind]?.[i] ? s.max_rx_gap_ms?.[i] ?? null : null]);
+  const froze = (s.pc_freeze || []).some(Boolean);
   return [
     ["Frame rate (fps)", "", lines([["FPS", "fps", 0]]), { wide: true }],
-    ["Lag spikes (ms)", "Each bar is a moment the game server went quiet. Taller means longer.", anySpikes ? [bar("Server quiet for", spikes, 3, { barWidth: 3 })] : [], { wide: true, fromZero: true }],
+    ["Lag spikes (ms)", `Each bar is a moment the game server went quiet. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
+      anySpikes || froze ? [bar("Server quiet for", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
     ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
     ["Longest frame each second (ms)", "Tall peaks are visible stutters.", lines([["Longest frame", "max_frametime_ms", 0]]), { digits: 1, fromZero: true }],
     ["Latency (ms)", "", lines([["PC latency", "pm_pc_latency_ms", 0], display, ["Render to present", "pm_render_present_latency_ms", 2], ["GPU latency", "pm_gpu_latency_ms", 3]]), { digits: 1 }],
@@ -426,16 +428,16 @@ const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , 
 
 async function viewMatch([id]) {
   const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
-  const panels = timePanels(s, { anySpikes: m.stalls, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => m[`fan_${i}_name`] || `Fan ${i}` });
-  const spikeRate = perHour(m.stalls, m.minutes);
+  const panels = timePanels(s, { anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => m[`fan_${i}_name`] || `Fan ${i}` });
+  const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: "matches",
     html: `${pageHead(`${esc(m.game)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Matches</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
-        ["Connection", rating(m.connection), "", `${f0(m.lost_packets)} lost packets`],
-        ["Lag spikes", every(spikeRate), "", m.stalls ? `${f0(m.stalls)} in all, longest ${f0(m.worst_stall_ms)} ms` : ""]])}
+        ["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
+        ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
       <section class="panel section"><h3 style="margin-bottom:8px">Match details</h3>${matchFacts(m)}</section>
@@ -500,7 +502,7 @@ function liveStats(s) {
   const t = s.t || [], span = t.length ? t.at(-1) - t[0] + 1 : 0, shown = `In the last ${span < 60 ? `${span}s` : dur(span / 60)}`, fps = list("fps");
   return stats([["FPS", f0(now("fps")), "", fps.length ? `Average ${f0(sum("fps") / fps.length)}` : ""], ["PC latency", f1(now("pm_pc_latency_ms")), "ms"],
     ["GPU hotspot", f0(now("gpu_hotspot")), "°C", `CPU ${unit(f0(now("cpu_temp")), "°C")}`],
-    ["Lag spikes", f0(sum("stall")), "", shown], ["Lost packets", f0(sum("lost_packets")), "", shown]]);
+    ["Lag spikes", f0(sum("spike")), "", shown], ["Lost packets", f0(sum("lost_packets")), "", shown]]);
 }
 function drawFeed(changed = true) {
   const f = feed, quiet = Math.round((Date.now() - f.arrived) / 1000);
@@ -573,7 +575,7 @@ async function viewNetwork() {
       <section class="section"><div class="section-head"><h2>Servers</h2><div class="controls"><label class="check"><input type="checkbox" id="flagged"> Only ones to watch</label><input type="search" id="search" aria-label="Find a server" placeholder="IP, game or region"></div></div><div id="servers"></div></section>
       <details class="panel"><summary>Repeat-problem thresholds</summary><form id="rules" class="controls">
         <label>Matches, at least<input name="minimum" type="number" min="3" max="100" value="${esc(state.rules.minimum)}" required></label>
-        <label>Lag spikes per hour<input name="stalls" type="number" min="1" max="1000000" value="${esc(state.rules.stalls)}" required></label>
+        <label>Lag spikes per hour<input name="spikes" type="number" min="1" max="1000000" value="${esc(state.rules.spikes)}" required></label>
         <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.rules.loss)}" required></label><button class="btn">Apply</button></form>
         <p class="muted small" style="margin-top:10px">A server is marked as a repeat problem when two-thirds of its matches pass one of these. This doesn’t change the advice column. <a href="#/help">How the advice works</a></p></details>` : nothing("No servers recorded in this range.")}`,
     mount() {
@@ -595,7 +597,7 @@ async function viewNetwork() {
       search.oninput = draw; flagged.onchange = draw; draw();
       document.getElementById("rules").onsubmit = (e) => {
         e.preventDefault();
-        for (const [k, name] of [["minimum", "networkMinimum"], ["stalls", "networkStalls"], ["loss", "networkLoss"]]) { state.rules[k] = e.target.elements[k].value; store(name, state.rules[k]); }
+        for (const [k, name] of [["minimum", "networkMinimum"], ["spikes", "networkSpikes"], ["loss", "networkLoss"]]) { state.rules[k] = e.target.elements[k].value; store(name, state.rules[k]); }
         refresh();
       };
     },
@@ -612,7 +614,7 @@ async function viewServer([game, ip]) {
     title: ip, page: "network",
     html: `${pageHead(esc(ip), [game, s.region || "Unknown region", s.region_provider].filter(Boolean).map(esc).join(" · "), filters(), back)}
       <div class="note"><p><b>${verdict(a)}</b></p>${a.reasons.map((r) => `<p>${esc(r)}</p>`).join("")}${s.flag_reasons.map((r) => `<p>${esc(r)}</p>`).join("")}</div>
-      ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.stalls_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
+      ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
         ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", f0(s.network_metrics.ping_ms), "ms", s.network_metrics.ping_ms == null ? "Not recorded" : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
       <section class="section"><div class="section-head"><h2>${s.count > 10 ? "Latest 10 matches" : "Matches"}</h2></div><div id="matches"></div></section>
       ${a.peer_matches.length ? `<section class="section"><div class="section-head"><h2>Compared with other servers</h2></div><div id="peers"></div></section>` : ""}`,
@@ -620,7 +622,7 @@ async function viewServer([game, ip]) {
       bindFilters();
       const started = { k: "start", label: "Started", l: true, html: (m) => when(m.start) };
       dataTable(document.getElementById("matches"), { rows: s.recent_matches, key: "start", link: matchLink, cols: [started, COL.pc(), { k: "minutes", label: "Length", html: (m) => dur(m.minutes) },
-        { k: "connection", label: "Connection", l: true, html: (m) => rating(m.connection) }, { k: "stalls", label: "Lag spikes", html: (m) => every(perHour(m.stalls, m.minutes)) }, { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) }, COL.fps] });
+        { k: "connection", label: "Connection", l: true, html: (m) => rating(m.connection) }, { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) }, { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) }, COL.fps] });
       if (a.peer_matches.length) dataTable(document.getElementById("peers"), { rows: a.peer_matches, key: "start", link: matchLink, cols: [started, { k: "server_ip", label: "Server", l: true }, { k: "loss_pct", label: "Packet loss", html: (m) => `${f2(m.loss_pct)}%` }] });
     },
   };
@@ -692,11 +694,12 @@ async function viewPcs() {
 
 async function viewHelp() {
   return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
-    <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for 50 milliseconds or more. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
+    <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for at least 100 milliseconds, and at least three times longer than the usual wait between updates. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
     <p>“Every 1m 12s” is how often they happened on average. At most one is counted per second. “Longest” is the longest the server was quiet for.</p>
-    <h2>Connection</h2><p><b>Smooth</b> means fewer than one lag spike a minute. <b>Some lag</b> means one to two a minute. <b>Rough</b> means two or more a minute, or at least 60 lost packets an hour. Matches under three minutes aren’t rated.</p>
+    <p>Some gaps aren’t counted: the first and last 15 seconds of a match, moments when the server changes how often it sends updates (such as the end of a round), and moments when a frame hung on your PC in the same second. Those last ones are shown on the match page as “This PC froze”. The 100 millisecond limit is a judgement, so a spike won’t always be something you felt.</p>
+    <h2>Connection</h2><p><b>Rough</b> means at least one lag spike a minute, or 1% packet loss. <b>Some lag</b> means at least one every four minutes, or 0.1% packet loss. Anything less is <b>Smooth</b>. Matches under three minutes, or without second-by-second data, aren’t rated.</p>
     <p>PlayScope sees what arrives at your PC. It can’t tell whether the game server, your internet provider or your home network caused a problem. Spikes on every server point towards your side; spikes in one region point towards that region.</p>
-    <h2>Lost packets and packet loss</h2><p>Updates that never arrived, estimated from gaps in the stream. Packet loss is the share of all updates that went missing. It needs a recent version of the Windows app, so older matches only have a count.</p>
+    <h2>Lost packets and packet loss</h2><p>Updates that never arrived, estimated from gaps in the stream. Packet loss is the share of all updates that went missing. On the Network page it only covers matches recorded by a recent version of the Windows app.</p>
     <h2>FPS, 1% low and 0.1% low</h2><p>The 1% low is the frame rate during the slowest 1% of a match. It shows stutter better than the average does. Over several matches, these are averages of each match’s figure, with longer matches counting for more.</p>
     <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
     <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
