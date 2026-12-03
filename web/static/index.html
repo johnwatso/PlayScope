@@ -3,31 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PlayScope · Lumi</title>
+  <title>PlayScope</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&family=Space+Grotesk:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="/app.css?v=16">
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
   <a class="skip" href="#app">Skip to content</a>
   <header class="top">
-    <a class="brand" href="#/"><img src="/icon.svg" alt=""><span>PlayScope</span></a>
-    <div class="nav-caption">WORKSPACE</div>
-    <nav id="nav" aria-label="Main navigation">
-      <a href="#/" data-r="overview">Overview</a>
-      <a href="#/matches" data-r="matches">Matches</a>
-      <a href="#/games" data-r="games">Games</a>
-      <a href="#/network" data-r="network">Network</a>
-      <a href="#/drivers" data-r="drivers">Drivers</a>
-      <a href="#/profiles" data-r="profiles">Profiles</a>
+    <a class="brand" href="#/"><img src="/icon.svg" alt="" width="22" height="22">PlayScope</a>
+    <nav id="nav" aria-label="Main">
+      <a href="#/" data-page="overview">Overview</a>
+      <a href="#/matches" data-page="matches">Matches</a>
+      <a href="#/games" data-page="games">Games</a>
+      <a href="#/network" data-page="network">Network</a>
+      <a href="#/compare" data-page="compare">Compare</a>
+      <a href="#/pcs" data-page="pcs">PCs</a>
     </nav>
-    <div id="livepill" class="livepill" hidden><span class="dot"></span><span id="livetext">Live</span></div>
-    <div class="rail-system"><span class="system-avatar">L</span><div><b>Lumi</b><span>Gaming PC</span></div><i></i></div>
+    <div class="who"><span id="status" class="status"></span><span id="pc"></span></div>
   </header>
-  <main id="app" tabindex="-1"><div class="loading">Loading…</div></main>
-  <footer>PlayScope · UI revision 16 · Times shown in your browser’s timezone</footer>
+  <main id="app" tabindex="-1"><p class="empty">Loading…</p></main>
+  <footer>Times are in this browser’s timezone. <a href="#/help">What the numbers mean</a></footer>
   <script src="/echarts.min.js"></script>
-  <script src="/app.js?v=16"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

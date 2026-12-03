@@ -1,592 +1,643 @@
-// PlayScope UI. Plain JS + ECharts; data from server.py's /api/*.
+// PlayScope UI. Plain JS + ECharts, no build step. Data comes from server.py's /api/*.
+// Each view fetches, then returns { title, html, mount }. Only route() touches the page, so a slow
+// response for a page you have already left can never replace the one you are on.
 "use strict";
 
-const C = { accent: "#62e4cf", blue: "#8799ff", violet: "#b19cff", amber: "#f5b14c", red: "#f0605d", cyan: "#38c6d9",
-  muted: "#98a7bb", faint: "#8495ac", line: "#253047", text: "#edf3fc", panel: "#111925" };
-const GAME_COLORS = [C.accent, C.blue, C.violet, C.amber, C.cyan];
-const $app = document.getElementById("app");
-const state = { days: localGet("days", "30"), game: "", tab: "", charts: [], baseline: {}, networkSort: localGet("networkSort", "worst"), networkMinimum: localGet("networkMinimum", "3"), networkStalls: localGet("networkStalls", "120"), networkLoss: localGet("networkLoss", "60"), gameAxis: localGet("gameAxis", "matches"), compare: { region: "", profile: "", gpu_driver: "" } };
+// ---------- state ----------
+const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+const state = {
+  days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"),
+  rules: { minimum: stored("networkMinimum", "3"), stalls: stored("networkStalls", "120"), loss: stored("networkLoss", "60") },
+  compare: { game: "", region: "", profile: "", gpu_driver: "" }, baseline: {},
+  pcs: [], live: [],
+};
 
-// ---------- helpers ----------
-function localGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }
-function localSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+// ---------- formatting ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isNum = (v) => typeof v === "number" && isFinite(v);
-const f0 = (v) => (isNum(v) ? Math.round(v).toLocaleString() : "–");
-const f1 = (v) => (isNum(v) ? v.toFixed(1) : "–");
-const f2 = (v) => (isNum(v) ? v.toFixed(2) : "–");
-const dur = (min) => { if (!isNum(min)) return "–"; const total = Math.round(min), h = Math.floor(total / 60), m = total % 60; return h ? `${h}h ${m}m` : `${m}m`; };
+const fixed = (digits) => (v) => (isNum(v) ? v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }) : "–");
+const f0 = fixed(0), f1 = fixed(1), f2 = fixed(2);
+const unit = (text, u) => (text === "–" ? text : `${text}${u}`);
+const plural = (n, one, many = `${one}s`) => `${f0(n)} ${n === 1 ? one : many}`;
+const dur = (min) => { if (!isNum(min)) return "–"; const t = Math.round(min), h = Math.floor(t / 60); return h ? `${h}h ${t % 60}m` : `${t}m`; };
 const dt = (t, o) => new Date(t * 1000).toLocaleString(undefined, o);
 const day = (t) => dt(t, { weekday: "short", day: "numeric", month: "short" });
 const clock = (t) => dt(t, { hour: "2-digit", minute: "2-digit" });
-const gameColor = (() => { const m = {}; let i = 0; return (g) => (m[g] ??= GAME_COLORS[i++ % GAME_COLORS.length]); })();
+const when = (t) => `${day(t)}, ${clock(t)}`;
+function ago(t, now = Date.now() / 1000) {
+  const s = Math.max(0, now - t);
+  const [n, u] = s < 3600 ? [s / 60, "minute"] : s < 86400 ? [s / 3600, "hour"] : [s / 86400, "day"];
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-Math.floor(n), u);
+}
+/** "every 9s" / "every 1m 12s": how often something happened, from a rate per hour. */
+function every(perHour) {
+  if (!isNum(perHour)) return "–";
+  if (perHour <= 0) return "none";
+  const s = Math.max(1, Math.round(3600 / perHour));
+  if (s < 60) return `every ${s}s`;
+  if (s < 3600) return `every ${Math.floor(s / 60)}m${s % 60 ? ` ${s % 60}s` : ""}`;
+  return `every ${dur(s / 60)}`;
+}
+const perHour = (n, minutes) => (isNum(n) && minutes > 0 ? (n * 60) / minutes : null);
+const RATINGS = { smooth: "Smooth", some: "Some lag", rough: "Rough" };
+const rating = (r) => (RATINGS[r] ? `<span class="rating ${r}">${RATINGS[r]}</span>` : `<span class="muted" title="Too short to judge">–</span>`);
+const verdict = (a) => `<span class="rating ${esc(a.status)}">${esc(a.label)}</span>`;
+function delta(a, b, higherIsBetter = true) {
+  if (!isNum(a) || !isNum(b) || b === 0) return "";
+  const p = ((a - b) / b) * 100;
+  if (Math.abs(p) < 0.5) return "";
+  return `<span class="delta ${(p > 0) === higherIsBetter ? "better" : "worse"}">${p > 0 ? "+" : "−"}${Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0)}%</span>`;
+}
+const href = (...parts) => `#/${parts.map((p) => encodeURIComponent(p)).join("/")}`;
+const multiPc = () => state.pcs.length > 1;
+const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="muted">–</span>`);
 
-async function api(path, options) {
-  const r = await fetch(path, options);
+// ---------- pieces ----------
+/** rows: [label, value, unit, sub]. Values and subs are HTML, already escaped. */
+const stats = (rows) => `<dl class="stats">${rows.map(([k, v, u, sub]) =>
+  `<div><dt>${esc(k)}</dt><dd>${v}${u && v !== "–" ? `<small>${u}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}</div>`).join("")}</dl>`;
+const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
+const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
+const pageHead = (title, sub, controls = "", back = "") =>
+  `${back}<div class="head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>${controls}</div>`;
+const RANGES = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["all", "All"]];
+const filters = (games) => `<div class="controls">
+  ${games && (games.length > 1 || state.game) ? `<select id="f-game" aria-label="Game">${options([["", "All games"], ...games.map((g) => [g, g])], state.game)}</select>` : ""}
+  <div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
+function bindFilters() {
+  document.querySelectorAll("#f-days button").forEach((b) => b.onclick = () => { state.days = b.dataset.v; store("days", state.days); refresh(); });
+  const game = document.getElementById("f-game");
+  if (game) game.onchange = () => { state.game = game.value; refresh(); };
+}
+const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, ...extra }).filter(([, v]) => v)).toString();
+const addPcSteps = () => `<ol><li>Install the PlayScope app on the gaming PC and run it as administrator.</li>
+  <li>Open <b>Server settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
+  <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>
+  <li>Play a match. It appears here when the match ends.</li></ol>`;
+const nothing = (text) => (state.pcs.length ? `<p class="empty">${text}</p>`
+  : `<section class="panel prose"><h2 style="margin-top:0">No PC has reported a match yet</h2>${addPcSteps()}</section>`);
+
+/**
+ * Sortable table that turns into labelled cards on phones.
+ * cols: { k, label, html(row), v(row) sort value, l: left-align, opt: drop when no row has a value, sm: false hides it on phones }
+ */
+function dataTable(el, { cols, rows, key, asc = false, link, limit = Infinity, empty = "Nothing to show." }) {
+  if (!rows.length) { el.innerHTML = `<p class="empty">${empty}</p>`; return; }
+  const value = (c, r) => (c.v ? c.v(r) : r[c.k]);
+  cols = cols.filter((c) => c && (!c.opt || rows.some((r) => value(c, r) != null && value(c, r) !== "")));
+  const draw = (focus) => {
+    const sorted = sortRows(rows, (r) => value(cols.find((c) => c.k === key) || cols[0], r), asc);
+    el.innerHTML = `<div class="sortbar"><label>Sort by <select>${options(cols.map((c) => [c.k, c.label]), key)}</select></label><button type="button" class="btn">${asc ? "Lowest first" : "Highest first"}</button></div>
+      <div class="table"><table><thead><tr>${cols.map((c) => `<th scope="col" class="${c.l ? "l" : ""}" aria-sort="${c.k === key ? (asc ? "ascending" : "descending") : "none"}"><button type="button" data-k="${c.k}">${esc(c.label)}${c.k === key ? (asc ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr></thead>
+      <tbody>${sorted.slice(0, limit).map((r) => `<tr${link ? ` data-href="${esc(link(r))}"` : ""}>${cols.map((c, i) => {
+        const cell = c.html ? c.html(r) : esc(r[c.k]);
+        return `<td data-label="${esc(c.label)}" class="${c.l ? "l" : ""}${c.sm === false ? " hide-sm" : ""}">${i === 0 && link ? `<a href="${esc(link(r))}">${cell}</a>` : cell}</td>`;
+      }).join("")}</tr>`).join("")}</tbody></table></div>
+      ${sorted.length > limit ? `<button type="button" class="btn more">Show all ${sorted.length}</button>` : ""}`;
+    el.querySelectorAll("th button").forEach((b) => b.onclick = () => { asc = key === b.dataset.k ? !asc : false; key = b.dataset.k; draw(`th button[data-k="${key}"]`); });
+    el.querySelector(".sortbar select").onchange = (e) => { key = e.target.value; draw(".sortbar select"); };
+    el.querySelector(".sortbar button").onclick = () => { asc = !asc; draw(".sortbar button"); };
+    el.querySelectorAll("tr[data-href]").forEach((tr) => tr.onclick = (e) => { if (!e.target.closest("a") && !String(getSelection())) location.hash = tr.dataset.href; });
+    const more = el.querySelector(".more");
+    if (more) more.onclick = () => { limit = Infinity; draw(); };
+    if (focus) el.querySelector(focus)?.focus();
+  };
+  draw();
+}
+/** Missing values sort last in either direction. */
+function sortRows(rows, value, asc) {
+  return [...rows].sort((a, b) => {
+    const x = value(a), y = value(b);
+    if (x == null || y == null) return (x == null) - (y == null);
+    const d = isNum(x) && isNum(y) ? x - y : String(x).localeCompare(String(y));
+    return asc ? d : -d;
+  });
+}
+
+// Columns shared between tables, so a number means the same thing everywhere.
+const COL = {
+  pc: () => multiPc() && { k: "pc", label: "PC", l: true, html: (r) => esc(r.pc) },
+  fps: { k: "fps_avg", label: "Avg FPS", html: (r) => f0(r.fps_avg) },
+  low: { k: "fps_1pct_low", label: "1% low", html: (r) => f0(r.fps_1pct_low) },
+  hotspot: { k: "gpu_hotspot_max", label: "GPU hotspot", html: (r) => unit(f0(r.gpu_hotspot_max), "°"), sm: false },
+  latency: { k: "pc_latency_ms", label: "PC latency", opt: true, html: (r) => unit(f1(r.pc_latency_ms), " ms"), sm: false },
+  spikes: { k: "stalls_per_hour", label: "Lag spikes", html: (r) => every(r.stalls_per_hour) },
+  lost: { k: "lost_per_hour", label: "Lost packets / h", html: (r) => f0(r.lost_per_hour) },
+  worst: { k: "worst_gap_ms", label: "Longest spike", html: (r) => (r.worst_gap_ms ? `${f0(r.worst_gap_ms)} ms` : "–"), sm: false },
+  loss: { k: "loss", label: "Packet loss", opt: true, v: (r) => r.network_metrics.loss_pct, html: (r) => unit(f2(r.network_metrics.loss_pct), "%") },
+  ping: { k: "ping", label: "Ping", opt: true, v: (r) => r.network_metrics.ping_ms, html: (r) => unit(f0(r.network_metrics.ping_ms), " ms") },
+  last: { k: "last", label: "Last played", html: (r) => day(r.last) },
+};
+const matchColumns = () => [
+  { k: "start", label: "Started", l: true, html: (m) => when(m.start) }, COL.pc(),
+  { k: "game", label: "Game", l: true }, { k: "region", label: "Region", l: true, html: (m) => esc(m.region || "Unknown") },
+  { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
+  { k: "pm_pc_latency_ms_avg", label: "PC latency", opt: true, html: (m) => unit(f1(m.pm_pc_latency_ms_avg), " ms"), sm: false }, COL.hotspot,
+  { k: "connection", label: "Connection", l: true, v: (m) => ({ smooth: 0, some: 1, rough: 2 })[m.connection], html: (m) => rating(m.connection) },
+  { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.stalls, m.minutes), html: (m) => every(perHour(m.stalls, m.minutes)) },
+  { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) },
+  { k: "profile", label: "Profile", l: true, html: (m) => profileText(m.profile), sm: false },
+  { k: "gpu_driver", label: "Driver", l: true, sm: false },
+];
+const matchLink = (m) => href("match", m.id);
+
+// ---------- charts ----------
+let charts = [];
+let INK = { series: ["#338ced", "#e76624", "#00a888", "#d28e05"], muted: "#a0a7b4", line: "#2a2f39", text: "#e8eaee", raised: "#20242c" };
+function readInk() {
+  const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), line: v("--line"), text: v("--text"), raised: v("--raised") };
+}
+const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
+  lineStyle: { width: 2, color: INK.series[slot] ?? INK.muted }, itemStyle: { color: INK.series[slot] ?? INK.muted }, ...o });
+const bar = (name, data, slot, o = {}) => ({ name, type: "bar", data, itemStyle: { color: INK.series[slot], borderRadius: [3, 3, 0, 0] }, barMaxWidth: 28, ...o });
+/** One y axis per chart, always. The unit goes in the panel title, so nothing has to share space with the legend. */
+function chartOption(series, { x, digits = 0, fromZero = false, ...rest } = {}) {
+  const legend = series.length > 1;
+  return {
+    animation: false, textStyle: { fontFamily: "system-ui, sans-serif", color: INK.muted },
+    grid: { left: 4, right: 12, top: legend ? 34 : 10, bottom: 4, containLabel: true },
+    legend: { show: legend, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
+    tooltip: { trigger: "axis", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12 }, axisPointer: { lineStyle: { color: INK.muted } },
+      valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–") },
+    xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
+    yAxis: { type: "value", scale: !fromZero, splitNumber: 4, axisLabel: { color: INK.muted, fontSize: 12 }, splitLine: { lineStyle: { color: INK.line } } },
+    series, ...rest,
+  };
+}
+function chart(id, series, opts) {
+  const c = echarts.init(document.getElementById(id));
+  c.setOption(chartOption(series, opts));
+  charts.push(c);
+  return c;
+}
+const categories = (data) => ({ type: "category", data });
+/** Drag selects a time range on every chart of the match; double-click or the button goes back. */
+function linkZoom(list, button) {
+  const reset = () => list[0]?.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+  list.forEach((c) => {
+    c.group = "match";
+    // A hidden slider holds the zoom that dragging and reset both change. (An "inside" zoom would capture the mouse wheel and stop the page scrolling.)
+    c.setOption({ dataZoom: [{ type: "slider", show: false }], toolbox: { top: -100, feature: { dataZoom: { yAxisIndex: "none", brushStyle: { color: INK.line, opacity: 0.5 } } } } });
+    c.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: true });
+    c.getZr().on("dblclick", reset);
+    c.on("dataZoom", () => { const z = c.getOption().dataZoom[0]; button.hidden = !z || (z.start <= 0.01 && z.end >= 99.99); });
+  });
+  echarts.connect("match");
+  button.onclick = reset;
+}
+
+// ---------- live and header ----------
+const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc);
+function drawHeader(error) {
+  const el = document.getElementById("status"), playing = livePcs();
+  const last = state.pcs.filter((p) => !state.pc || p.name === state.pc)[0];
+  el.className = `status ${error ? "down" : playing.length ? "live" : ""}`;
+  el.innerHTML = error ? "Can’t reach the database"
+    : playing.length > 1 ? `<a href="#/">${playing.length} PCs playing</a>`
+    : playing.length ? `<a href="#/">${esc(playing[0].now.game)} · ${f0(playing[0].now.fps)} fps</a>`
+    : last ? `Last match ${ago(last.last)}` : "";
+  const names = state.pcs.map((p) => p.name), box = document.getElementById("pc");
+  const wanted = names.join("\n") + `\n${state.pc}`;
+  if (box.dataset.shown === wanted) return; // don't close a select someone has open
+  box.dataset.shown = wanted;
+  box.innerHTML = names.length > 1 ? `<select aria-label="PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>` : esc(names[0] || "");
+  const select = box.querySelector("select");
+  if (select) select.onchange = () => { state.pc = select.value; store("pc", state.pc); drawHeader(); refresh(); };
+}
+function mergePcs(recorded, live) {
+  const known = new Set(recorded.map((p) => p.name));
+  return [...recorded, ...live.filter((p) => !known.has(p.name)).map((p) => ({ name: p.name, matches: 0, last: p.now.t, gpu: null }))];
+}
+async function loadPcs() {
+  state.pcs = mergePcs((await api("/api/pcs")).pcs, state.live);
+  if (state.pc && !state.pcs.some((p) => p.name === state.pc)) { state.pc = ""; store("pc", ""); }
+}
+async function pollLive() {
+  if (document.hidden) return;
+  try {
+    const before = state.live.map((p) => p.name).join("\n");
+    state.live = (await api("/api/live")).pcs;
+    const changed = before !== state.live.map((p) => p.name).join("\n");
+    if (changed) await loadPcs();
+    drawHeader();
+    // A match just started or ended, so the lists are out of date.
+    if (changed && ["overview", "pcs"].includes(currentPage())) refresh(); else drawLive();
+  } catch { drawHeader(true); }
+}
+const livePanels = () => livePcs().map((p, i) => `<section class="panel playing" data-live="${esc(p.name)}" aria-label="Playing now"><div><div class="muted small">${multiPc() ? esc(p.name) : "Playing now"}</div><div class="fps"></div></div><div class="chart" id="live-${i}"></div><div class="now"></div></section>`).join("");
+function drawLive() {
+  livePcs().forEach((p, i) => {
+    const el = document.querySelector(`[data-live="${CSS.escape(p.name)}"]`);
+    if (!el) return;
+    const n = p.now;
+    el.querySelector(".fps").innerHTML = `${f0(n.fps)}<small>fps</small>`;
+    el.querySelector(".now").innerHTML = [["Game", n.game], ["Server", n.region], ["Longest frame", unit(f1(n.max_frametime_ms), " ms")], ["PC latency", unit(f1(n.pm_pc_latency_ms), " ms")],
+      ["GPU hotspot", unit(f0(n.gpu_hotspot), "°")], ["CPU", unit(f0(n.cpu_temp), "°")], ["GPU power", unit(f0(n.gpu_power), " W")]]
+      .filter(([, v]) => v && v !== "–").map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("");
+    const series = [line("FPS", p.history.map((r) => [r[0] * 1000, r[1]]), 0)];
+    const c = charts.find((c) => c.getDom().id === `live-${i}`);
+    if (c) c.setOption({ series }); else chart(`live-${i}`, series);
+  });
+}
+
+// ---------- views ----------
+async function api(path) {
+  const r = await fetch(path);
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
 }
+const latencyStat = (s, against) => ["PC latency", `${f1(s.pc_latency_ms)}${against ? delta(s.pc_latency_ms, against.pc_latency_ms, false) : ""}`, "ms",
+  isNum(s.until_displayed_ms) ? `Frame on screen in ${f1(s.until_displayed_ms)} ms` : ""];
+const summaryStats = (s, against) => stats([
+  ["Average FPS", `${f0(s.fps_avg)}${against ? delta(s.fps_avg, against.fps_avg) : ""}`],
+  ["1% low", `${f0(s.fps_1pct_low)}${against ? delta(s.fps_1pct_low, against.fps_1pct_low) : ""}`, "fps", `0.1% low ${f0(s.fps_01pct_low)}`],
+  latencyStat(s, against),
+  ["GPU hotspot peak", f0(s.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(s.cpu_temp_max), "°C")}`],
+  ["Lag spikes", every(s.stalls_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
+  ["Lost packets", f0(s.lost_per_hour), "per hour"],
+]);
 
-const ICONS = {
-  overview: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
-  matches: '<path d="M8 3h12v18H4V7zM8 3v4H4M8 11h8M8 15h8"/>',
-  games: '<path d="M7 7h10a4 4 0 0 1 4 4l1 6a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-6a4 4 0 0 1 4-4zM5 11h6M8 8v6M16 11h.01M19 13h.01"/>',
-  drivers: '<path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/><rect x="7" y="7" width="10" height="10" rx="2"/>',
-  profiles: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
-  pulse: '<path d="M2 12h4l3-8 6 16 3-8h4"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  thermal: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9"/>',
-  network: '<path d="M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 20h.01"/>',
-  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>'
-};
-const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.pulse}</svg>`;
-function stat(k, v, unit = "", d = "", accent = false) {
-  const glyph = /latency/i.test(k) ? "clock" : /hotspot/i.test(k) ? "thermal" : /network|stalls/i.test(k) ? "network" : /GPU|power/i.test(k) ? "drivers" : "pulse";
-  return `<div class="stat${accent ? " accent" : ""}" data-tone="${glyph}"><div class="stat-top"><div class="k">${esc(k)}</div><span class="stat-icon">${icon(glyph)}</span></div><div class="v">${v}${unit ? `<small>${unit}</small>` : ""}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
-}
-function overviewHero(sessions) {
-  const latest = sessions[0];
-  if (!latest) return `<section class="hero"><div><span class="eyebrow">NO SESSIONS</span><h2>No sessions recorded.</h2><p>Play a match with PlayScope running to see your performance here.</p></div></section>`;
-  return `<section class="hero"><div class="hero-copy"><span class="eyebrow"><i></i> LATEST SESSION · ${day(latest.start)}</span><h2>${latest.games.map(esc).join(" + ")}</h2>
-    <p>${clock(latest.start)} – ${clock(latest.end)} <span class="hero-separator">/</span> ${dur(latest.minutes)} played</p>
-    <a class="primary-link" href="#/session/${latest.id}">View session ${icon("arrow")}</a></div>
-    <div class="hero-performance"><div class="hero-score"><div><span class="eyebrow">SESSION AVERAGE</span><strong>${f0(latest.fps_avg)}<small>FPS</small></strong></div><span class="hero-chip">${latest.count} matches · ${dur(latest.minutes)}</span></div>
-    <div class="hero-chart" id="hero-trend" role="img" aria-label="Average FPS and 1% low for each match in the latest session"></div>
-    <div class="hero-bottom"><span><i></i>Average FPS</span><span><i></i>1% low <b>${f0(latest.fps_1pct_low)}</b></span><span>Per match</span></div></div></section>`;
-}
-function renderHero(latest) {
-  if (!latest) return;
-  const ms = latest.matches;
-  chart("hero-trend", { grid: { left: 8, right: 8, top: 12, bottom: 10 }, legend: { show: false },
-    xAxis: { type: "category", data: ms.map(m => clock(m.start)), show: false, boundaryGap: false },
-    yAxis: yAxis({ show: false, scale: true }),
-    series: [area("Average FPS", ms.map(m => m.fps_avg), C.accent, { smooth: false, showSymbol: true, symbolSize: 6, lineStyle: { width: 2.5, color: C.accent } }),
-      line("1% low", ms.map(m => m.fps_1pct_low), C.blue, { smooth: false, lineStyle: { color: C.blue, width: 1.5, type: "dashed" } })]
-  });
-}
-const profChip = (v) => (v && v !== "unlabelled" ? chip(v, "prof") : "");
-function chip(text, cls = "") { return `<span class="chip ${cls}">${esc(text)}</span>`; }
-function gameChip(g) { return `<span class="chip g"><i style="width:7px;height:7px;border-radius:50%;background:${gameColor(g)}"></i>${esc(g)}</span>`; }
-const c2p = (v) => (isNum(v) ? `Mouse click→display ${f1(v)} ms` : "Mouse click latency unavailable");
-function metricHelp(s = {}) {
-  return `<details class="card metric-help"><summary>How to read these metrics</summary>
-    <p>Display latency and click→photon measure different parts of the pipeline. They are reported by PresentMon and should not be compared as equivalent measurements.</p>
-    <dl><dt>Display latency</dt><dd>PresentMon display latency, falling back to its until-displayed reading when needed.</dd>
-    <dt>Mouse click→display</dt><dd>PresentMon tracks mouse clicks; its all-input metric tracks keyboard and mouse. Controller input-to-photon measurement is not supported. These software estimates exclude parts of device and display latency. A missing reading does not establish whether input occurred.</dd>
-    <dt>FPS and lows</dt><dd>Summary values are match-duration-weighted averages of per-match metrics, including the 1% and 0.1% lows; they are not percentiles of all frames combined.</dd>
-    <dt>Network</dt><dd>Recorded stalls and lost packets, normalized per hour in summaries. These are observations, not a diagnosis of their cause.</dd></dl>
-    ${s.count != null ? `<p>Latency coverage: display readings in ${s.display_latency_count ?? "–"} of ${s.count} matches; mouse-click latency in ${s.click_to_photon_count ?? "–"}. Coverage counts matches, not individual input events.</p>` : ""}</details>`;
-}
-function observations(ms) {
-  if (!ms.length) return "";
-  const byNetwork = ms.filter(m => isNum(m.lost_packets) || isNum(m.stalls))
-    .sort((a, b) => (b.lost_packets || 0) - (a.lost_packets || 0) || (b.stalls || 0) - (a.stalls || 0));
-  const m = byNetwork[0];
-  if (!m || !((m.lost_packets || 0) + (m.stalls || 0))) return "";
-  return `<aside class="card insight"><h2>Highest recorded packet loss</h2><p><a href="#/match/${m.id}">${esc(m.game)} · ${day(m.start)} ${clock(m.start)} →</a></p>
-    <p>${f0(m.lost_packets)} lost packets · ${f0(m.stalls)} stalls in ${dur(m.minutes)}. This match has the most recorded packet loss in this view. Open its network timeline to investigate.</p></aside>`;
-}
-function sessionComparison(sessions) {
-  const latest = sessions[0];
-  if (!latest) return "";
-  const signature = s => JSON.stringify([s.games, s.drivers, s.profiles]);
-  const previous = sessions.slice(1).find(s => signature(s) === signature(latest));
-  if (!previous || !isNum(latest.fps_avg) || !isNum(previous.fps_avg)) return "";
-  return `<aside class="card insight"><h2>Latest session compared with ${day(previous.start)}</h2><p>Average FPS ${f0(latest.fps_avg)} ${pctDelta(latest.fps_avg, previous.fps_avg)} · 1% low ${f0(latest.fps_1pct_low)} ${pctDelta(latest.fps_1pct_low, previous.fps_1pct_low)}</p><p>Same recorded games, drivers and profiles. Mode, map and settings may differ; this is an observed change, not a controlled benchmark. <a href="#/session/${previous.id}">Open previous session →</a></p></aside>`;
-}
-function trendPoints(trend, index, gap = 45 * 60) {
-  const points = [];
-  [...trend].sort((a,b) => a[0] - b[0]).forEach((r, i, rows) => {
-    const prev = rows[i - 1];
-    if (prev && r[0] - (prev[3] ?? prev[0]) > gap) points.push([(prev[3] ?? prev[0]) * 1000 + 1, null]);
-    points.push([r[0] * 1000, r[index]]);
-  });
-  return points;
-}
-function pctDelta(a, b, higherIsBetter = true) {
-  if (!isNum(a) || !isNum(b) || b === 0) return "";
-  const p = ((a - b) / b) * 100; if (Math.abs(p) < 0.05) return "";
-  const good = higherIsBetter ? p > 0 : p < 0;
-  return `<span class="delta ${good ? "up" : "down"}">${p > 0 ? "+" : ""}${p.toFixed(1)}%</span>`;
-}
-
-function filters({ game = true, games = [] } = {}) {
-  const ranges = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["all", "All"]];
-  return `<div class="filters">
-    ${game && (games.length > 1 || state.game) ? `<select id="f-game" aria-label="Game"><option value="">All games</option>${[...new Set(games)].map((g) => `<option ${g === state.game ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>` : ""}
-    <div class="seg" id="f-days">${ranges.map(([v, l]) => `<button aria-pressed="${state.days === v}" data-v="${v}" class="${state.days === v ? "on" : ""}">${l}</button>`).join("")}</div>
-  </div>`;
-}
-function bindFilters() {
-  document.querySelectorAll("#f-days button").forEach((b) => b.onclick = () => { state.days = b.dataset.v; localSet("days", state.days); route(); });
-  const g = document.getElementById("f-game"); if (g) g.onchange = () => { state.game = g.value; route(); };
-}
-const qs = () => `days=${state.days}${state.game ? `&game=${encodeURIComponent(state.game)}` : ""}`;
-
-// ---------- charts ----------
-function disposeCharts() { state.charts.forEach((c) => c.dispose()); state.charts = []; }
-window.addEventListener("resize", () => state.charts.forEach((c) => c.resize()));
-
-function chart(el, option) {
-  const c = echarts.init(typeof el === "string" ? document.getElementById(el) : el, null, { renderer: "canvas" });
-  c.setOption(Object.assign({
-    backgroundColor: "transparent", animation: !window.matchMedia("(prefers-reduced-motion: reduce)").matches, animationDuration: 400,
-    textStyle: { fontFamily: "Inter, system-ui, sans-serif", color: C.muted },
-    grid: { left: 46, right: 16, top: 30, bottom: 26, containLabel: false },
-    tooltip: { trigger: "axis", backgroundColor: "#1a1e28", borderColor: C.line, textStyle: { color: C.text, fontSize: 12 },
-      axisPointer: { type: "line", lineStyle: { color: "#3a4256" } }, valueFormatter: (v) => (isNum(v) ? (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)) : "–") },
-    legend: { type: "scroll", top: 0, left: 0, right: 0, icon: "roundRect", itemWidth: 10, itemHeight: 4, textStyle: { color: C.muted, fontSize: 12 } },
-  }, option));
-  state.charts.push(c);
-  return c;
-}
-const yAxis = (o = {}) => Object.assign({ type: "value", splitLine: { lineStyle: { color: "#1b1f29" } }, axisLabel: { color: C.faint, fontSize: 11 }, axisLine: { show: false } }, o);
-const tAxis = () => ({ type: "time", axisLabel: { color: C.faint, fontSize: 11, hideOverlap: true }, axisLine: { lineStyle: { color: C.line } }, splitLine: { show: false } });
-const line = (name, data, color, o = {}) => Object.assign({ name, type: "line", data, showSymbol: false, smooth: 0.2, sampling: "lttb",
-  lineStyle: { width: 1.6, color }, itemStyle: { color }, connectNulls: false }, o);
-const area = (name, data, color, o = {}) => line(name, data, color, Object.assign({ areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: color + "44" }, { offset: 1, color: color + "00" }]) } }, o));
-
-// ---------- live ----------
-let liveTimer = null, liveData = null;
-async function pollLive() {
-  try {
-    liveData = await api("/api/live");
-    const pill = document.getElementById("livepill");
-    pill.hidden = !liveData.live;
-    if (liveData.live) {
-      const n = liveData.now;
-      document.getElementById("livetext").textContent = `${n.game} · ${f0(n.fps)} fps`;
-      pill.onclick = () => (location.hash = "#/");
-    }
-    renderLive();
-  } catch { /* keep last */ }
-}
-function renderLive() {
-  const el = document.getElementById("live");
-  if (!el) return;
-  if (!liveData?.live) { el.hidden = true; return; }
-  const n = liveData.now; el.hidden = false;
-  el.querySelector(".big").innerHTML = `${f0(n.fps)}<small>fps</small>`;
-  el.querySelector(".row").innerHTML = [
-    ["Game", esc(n.game) + (n.region ? ` · ${esc(n.region)}` : "")], ["Frame time max", `${f1(n.max_frametime_ms)} ms`],
-    ["GPU hotspot", `${f0(n.gpu_hotspot)}°`], ["CPU", `${f0(n.cpu_temp)}°`], ["GPU", `${f0(n.gpu_power)} W`],
-    ["Latency", `${f1(n.pm_display_latency ?? n.pm_until_displayed_ms)} ms`], ["Server", `${f0(n.rx_pps)} pkt/s`],
-  ].map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join("");
-  const c = state.charts.find((c) => c.getDom().id === "livechart");
-  const h = liveData.history || [];
-  const opt = { series: [area("FPS", h.map((r) => [r[0] * 1000, r[1]]), C.accent)] };
-  if (c) c.setOption(opt); else chart("livechart", Object.assign({ grid: { left: 36, right: 6, top: 8, bottom: 20 }, legend: { show: false },
-    xAxis: tAxis(), yAxis: yAxis({ scale: true }) }, opt));
-}
-
-// ---------- views ----------
 async function viewOverview() {
-  const d = await api(`/api/overview?${qs()}`);
-  const s = d.summary;
-  $app.innerHTML = `
-    <div class="head"><div><span class="eyebrow page-eyebrow">PERFORMANCE SUMMARY</span><h1>Performance overview<span class="title-dot">.</span></h1><div class="sub">${s.count} matches · ${dur(s.minutes)} played across the selected range</div></div>${filters({ games: d.games })}</div>
-    <div class="card live" id="live" hidden><div><div class="muted" style="font-weight:600;font-size:12px;letter-spacing:.06em">● LIVE</div><div class="big"></div></div>
-      <div><div class="chart short" id="livechart" style="height:110px"></div><div class="row"></div></div></div>
-    ${overviewHero(d.sessions)}
-    <div class="stats">
-      ${stat("Average FPS", f0(s.fps_avg), "", `Displayed ${f0(s.fps_displayed_avg)}`, true)}
-      ${stat("1% low", f0(s.fps_1pct_low), "", `0.1% low ${f0(s.fps_01pct_low)}`)}
-      ${stat("Display latency", f1(s.display_latency_ms), "ms", c2p(s.click_to_photon_ms))}
-      ${stat("GPU busy", f2(s.gpu_busy_ms), "ms", `CPU busy ${f2(s.cpu_busy_ms)} ms`)}
-      ${stat("Peak hotspot", f0(s.gpu_hotspot_max), "°C", `CPU peak ${f0(s.cpu_temp_max)}°C`)}
-      ${stat("Network", f1(s.stalls_per_hour), "stalls/h", `${f1(s.lost_per_hour)} lost pkts/h`)}
-    </div>
-    <div class="insights-grid">${sessionComparison(d.sessions)}${observations(d.sessions.flatMap(s => s.matches))}</div>${metricHelp(s)}
-    <div class="section-title"><h2>Play sessions</h2><span class="muted">Grouped by ${d.session_gap_min}+ minute breaks</span></div>
-    <div class="sessions">${d.sessions.length ? d.sessions.map(sessionCard).join("") : `<div class="card empty">No matches in this range yet. Play a match with PlayScope running.</div>`}</div>`;
-  bindFilters();
-  renderHero(d.sessions[0]);
-  renderLive();
+  const d = await api(`/api/overview?${query({ game: state.game })}`), s = d.summary;
+  return {
+    title: "Overview",
+    html: `${pageHead("Overview", s.count ? `${plural(s.count, "match", "matches")}, ${dur(s.minutes)} played` : "", filters(d.games))}${livePanels()}
+      ${s.count ? summaryStats(s) : nothing("No matches in this range.")}
+      ${d.sessions.length ? `<section class="section"><div class="section-head"><h2>Sessions</h2><span class="muted small">${d.sessions.length === 30 ? "Latest 30. " : ""}A break of ${d.session_gap_min} minutes starts a new one</span></div><div id="sessions"></div></section>` : ""}`,
+    mount() {
+      bindFilters(); drawLive();
+      if (!d.sessions.length) return;
+      dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", link: (r) => href("session", r.id), cols: [
+        { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}–${clock(r.end)}` }, COL.pc(),
+        { k: "games", label: "Games", l: true, v: (r) => r.games.join(), html: (r) => esc(r.games.join(", ")) },
+        { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Matches" },
+        { k: "trend", label: "FPS by match", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches), sm: false },
+        COL.fps, COL.low, COL.latency, COL.hotspot, COL.spikes, COL.lost] });
+    },
+  };
+}
+function sparkBars(ms) {
+  const max = Math.max(...ms.map((m) => m.fps_avg || 0), 1);
+  return `<span class="bars" role="img" aria-label="Average FPS by match: ${ms.map((m) => f0(m.fps_avg)).join(", ")}">${ms.map((m) => `<i title="${esc(m.game)}, ${clock(m.start)}: ${f0(m.fps_avg)} fps" style="height:${Math.max(6, ((m.fps_avg || 0) / max) * 100)}%"></i>`).join("")}</span>`;
 }
 
-function sessionCard(s) {
-  const max = Math.max(...s.matches.map((m) => m.fps_avg || 0), 1);
-  return `<a class="card session" href="#/session/${s.id}">
-    <div class="when"><span class="session-label">PLAY SESSION</span><b>${day(s.start)}</b><span>${clock(s.start)} – ${clock(s.end)} · ${dur(s.minutes)}</span></div>
-    <div><div class="tags">${s.games.map(gameChip).join("")}${s.drivers.map((v) => chip(`Driver ${v}`, "drv")).join("")}${(s.profiles || []).map(profChip).join("")}${chip(`${s.count} matches`)}</div>
-      <div class="bars" title="Average FPS per match">${s.matches.map((m) => `<i style="height:${Math.max(8, ((m.fps_avg || 0) / max) * 100)}%;background:${gameColor(m.game)}" title="${esc(m.game)} · ${f0(m.fps_avg)} fps"></i>`).join("")}</div></div>
-    <div class="nums"><div><b>${f0(s.fps_avg)}</b><span>avg fps</span></div><div><b>${f0(s.fps_1pct_low)}</b><span>1% low</span></div>
-      <div><b>${f1(s.display_latency_ms)}</b><span>ms latency</span></div><div><b>${f0(s.gpu_hotspot_max)}°</b><span>hotspot</span></div></div>
-  </a>`;
-}
-
-function matchTable(ms, id = "mt") {
-  const cols = [
-    ["start", "Start", (m) => `${day(m.start)} ${clock(m.start)}`, "l"], ["game", "Game", (m) => gameChip(m.game), "l"],
-    ["region", "Region", (m) => `<span title="${esc(m.region_provider ? `${m.region_provider} · ${m.region_code}` : m.region_source || "No provider mapping")}">${esc(m.region || "Unknown region")}</span>`, "l"], ["minutes", "Length", (m) => dur(m.minutes)],
-    ["fps_avg", "Avg FPS", (m) => f0(m.fps_avg)], ["fps_1pct_low", "1% low", (m) => f0(m.fps_1pct_low)],
-    ["pm_display_latency_avg", "Latency", (m) => `${f1(m.pm_display_latency_avg ?? m.pm_until_displayed_ms_avg)} ms`],
-    ["dropped_pct", "Dropped", (m) => `${f1(m.dropped_pct)}%`], ["gpu_hotspot_max", "Hotspot", (m) => `${f0(m.gpu_hotspot_max)}°`],
-    ["stalls", "Stalls", (m) => f0(m.stalls)], ["lost_packets", "Lost", (m) => (m.lost_packets ? `<span class="down">${m.lost_packets}</span>` : "0")],
-    ["profile", "Profile", (m) => profChip(m.profile) || `<span class="muted">–</span>`, "l"],
-    ["gpu_driver", "Driver", (m) => chip(m.gpu_driver, "drv"), "l"],
-  ];
-  const html = (rows, key, asc) => `<table><thead><tr>${cols.map(([k, t, , cls]) => `<th scope="col" aria-sort="${k === key ? (asc ? "ascending" : "descending") : "none"}" class="${cls || ""}"><button class="sort" data-k="${k}">${t}${k === key ? (asc ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr></thead>
-    <tbody>${rows.map((m) => `<tr class="click" data-id="${m.id}">${cols.map(([, , fn, cls], i) => `<td class="${cls || ""}">${i === 0 ? `<a href="#/match/${m.id}">${fn(m)}</a>` : fn(m)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-  setTimeout(() => {
-    const wrap = document.getElementById(id); if (!wrap) return;
-    let key = "start", asc = false;
-    const draw = () => {
-      const rows = [...ms].sort((a, b) => { const value = m => key === "pm_display_latency_avg" ? (m.pm_display_latency_avg ?? m.pm_until_displayed_ms_avg) : m[key]; const x = value(a), y = value(b); if (x == null) return y == null ? 0 : 1; if (y == null) return -1; const r = isNum(x) && isNum(y) ? x - y : String(x ?? "").localeCompare(String(y ?? "")); return asc ? r : -r; });
-      wrap.innerHTML = `<div class="mobile-matches"><label>Sort matches <select class="mobile-sort">${cols.map(([k,t]) => `<option value="${k}" ${k === key ? "selected" : ""}>${t}</option>`).join("")}</select></label><button class="order" aria-label="${asc ? "Sort descending" : "Sort ascending"}">${asc ? "Ascending ↑" : "Descending ↓"}</button>
-        ${rows.map(m => `<a class="card match-card" href="#/match/${m.id}"><div><b>${esc(m.game)}</b><span>${day(m.start)} ${clock(m.start)} · ${dur(m.minutes)}</span></div><div class="match-numbers"><span><b>${f0(m.fps_avg)}</b>Avg FPS</span><span><b>${f0(m.fps_1pct_low)}</b>1% low</span><span><b>${f0(m.lost_packets)}</b>Lost packets</span></div><div class="muted">${esc(m.region || "Unknown region")} · ${esc(m.profile || "Unlabelled")} · Driver ${esc(m.gpu_driver || "unknown")}</div></a>`).join("")}</div><div class="desktop-matches">${html(rows, key, asc)}</div>`;
-      wrap.querySelector(".mobile-sort").onchange = e => { key = e.target.value; draw(); wrap.querySelector(".mobile-sort").focus(); };
-      wrap.querySelector(".order").onclick = () => { asc = !asc; draw(); wrap.querySelector(".order").focus(); };
-      wrap.querySelectorAll("button.sort").forEach((th) => th.onclick = () => { if (key === th.dataset.k) asc = !asc; else { key = th.dataset.k; asc = false; } draw(); wrap.querySelector(`button[data-k="${key}"]`)?.focus(); });
-      wrap.querySelectorAll("tr.click").forEach((tr) => tr.onclick = e => { if (!e.target.closest("a")) location.hash = `#/match/${tr.dataset.id}`; });
-    };
-    draw();
-  });
-  return `<div class="card tablewrap" id="${id}"></div>`;
-}
-
-async function viewSession(id) {
-  const s = await api(`/api/session/${id}`);
-  $app.innerHTML = `
-    <a class="crumb" href="#/">← Overview</a>
-    <div class="head"><div><h1>${day(s.start)}</h1><div class="sub">${clock(s.start)} – ${clock(s.end)} · ${dur(s.minutes)} · ${s.count} matches ${s.games.map(gameChip).join("")} ${s.drivers.map((v) => chip(`Driver ${v}`, "drv")).join("")}</div></div></div>
-    <div class="stats">
-      ${stat("Average FPS", f0(s.fps_avg), "", `Displayed ${f0(s.fps_displayed_avg)}`, true)}
-      ${stat("1% low", f0(s.fps_1pct_low), "", `0.1% low ${f0(s.fps_01pct_low)}`)}
-      ${stat("Display latency", f1(s.display_latency_ms), "ms", c2p(s.click_to_photon_ms))}
-      ${stat("Peak hotspot", f0(s.gpu_hotspot_max), "°C", `CPU peak ${f0(s.cpu_temp_max)}°C`)}
-      ${stat("GPU power", f0(s.gpu_power_avg), "W", "average")}
-      ${stat("Network", f1(s.stalls_per_hour), "stalls/h", `${f1(s.lost_per_hour)} lost pkts/h`)}
-    </div>
-    ${metricHelp(s)}${observations(s.matches)}
-    <div class="card pad"><h2>Matches in this session <span class="muted">avg FPS and 1% low</span></h2><div class="chart" id="sc"></div></div>
-    <div class="section-title"><h2>Matches</h2></div>${matchTable(s.matches)}`;
-  const ms = s.matches;
-  chart("sc", {
-    xAxis: { type: "category", data: ms.map((m) => `${clock(m.start)}\n${m.game}`), axisLabel: { color: C.faint, fontSize: 11 }, axisLine: { lineStyle: { color: C.line } } },
-    yAxis: yAxis(),
-    series: [{ name: "Avg FPS", type: "bar", barMaxWidth: 34, data: ms.map((m) => ({ value: m.fps_avg, itemStyle: { color: gameColor(m.game), borderRadius: [5, 5, 0, 0] } })) },
-      { name: "1% low", type: "bar", barMaxWidth: 34, data: ms.map((m) => ({ value: m.fps_1pct_low, itemStyle: { color: gameColor(m.game) + "66", borderRadius: [5, 5, 0, 0] } })) }],
-  }).on("click", (p) => (location.hash = `#/match/${ms[p.dataIndex].id}`));
-}
-
-function diagnosticsPanel(m) {
-  const fields = [["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null],
-    ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null], ["Windows", m.windows], ["Power plan", m.power_plan],
-    ["Installed tuning tools", m.tools_installed], ["Tools running at match start", m.tools_running], ["Sensor status", m.sensors_status],
-    ["GPU tuning label source", m.tuning_source], ["AMD tuning status", m.tuning_status], ["Tuning GPU", m.tuning_gpu],
-    ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
-    ["Automatic GPU undervolt", m.tuning_auto_uv], ["Automatic GPU overclock", m.tuning_auto_oc], ["Automatic VRAM overclock", m.tuning_auto_vram_oc],
-    ["Configured voltage / offset (mV)", m.tuning_voltage_mv], ["Default voltage / offset (mV)", m.tuning_default_voltage_mv],
-    ["Configured maximum GPU frequency / offset (MHz)", m.tuning_max_frequency_mhz], ["Default maximum GPU frequency / offset (MHz)", m.tuning_default_max_frequency_mhz],
-    ["Configured maximum VRAM frequency (MHz)", m.tuning_vram_max_mhz], ["Default maximum VRAM frequency (MHz)", m.tuning_default_vram_max_mhz],
-    ["Collector version", m.collector_version], ["Sensor poll avg / max", isNum(m.sensor_poll_ms_avg) ? `${f2(m.sensor_poll_ms_avg)} / ${f2(m.sensor_poll_ms_max)} ms` : null]];
-  const present = fields.filter(([,v]) => v != null && v !== "");
-  const fans = Array.from({length:8}, (_,i) => i + 1).filter(i => m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]));
-  return `<details class="card pad diagnostics" ${present.length ? "open" : ""}><summary>PC diagnostics <span class="muted">${present.length ? "Recorded with this match" : "Available with the updated Windows collector"}</span></summary>
-    ${present.length ? `<dl>${present.map(([k,v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : `<p class="muted">This match predates diagnostic inventory. Install the updated PlayScope collector and play a new match to record CPU, memory, Windows build, tuning tools and fan readings.</p>`}
-    ${fans.length ? `<h3>Fan readings · average / peak</h3><dl>${fans.map(i => `<div><dt>${esc(m[`fan_${i}_name`] || `Fan ${i}`)}</dt><dd>${f0(m[`fan_${i}_rpm_avg`])} / ${f0(m[`fan_${i}_rpm_max`])} rpm</dd></div>`).join("")}</dl>` : ""}
-    <p class="legend-note">Auto labels describe AMD GPU tuning reported at match start. Manual labels are supplied in the Windows app. Unknown means detection could not confirm the settings; custom tuning means non-factory settings could not be classified. These labels do not establish CPU tuning or stability. Configured voltage and frequency may be offsets on newer GPUs. Live voltages and clocks show observed operation. CPU/GPU/memory sensors poll every 2 seconds, motherboard fans every 10 seconds. Poll timing measures sensor-read elapsed time, not total collector overhead. Fan readings depend on hardware support.</p></details>`;
-}
-
-async function viewMatch(id) {
-  const { match: m, series: s } = await api(`/api/match/${id}`);
-  const t = (s.t || []).map((x) => x * 1000);
-  const col = (k) => (s[k] || []).map((v, i) => [t[i], isNum(v) ? v : null]);
-  const has = (k) => (s[k] || []).some(isNum);
-  const lat = m.pm_display_latency_avg ?? m.pm_until_displayed_ms_avg;
-  const latKey = has("pm_display_latency") ? "pm_display_latency" : "pm_until_displayed_ms";
-  const ft = 1000 / (m.fps_avg || NaN);
-  const gpuShare = isNum(m.pm_gpu_busy_ms_avg) && isNum(ft) ? Math.min(1, m.pm_gpu_busy_ms_avg / ft) : null;
-  const cpuShare = isNum(m.pm_cpu_busy_ms_avg) && isNum(ft) ? Math.min(1, m.pm_cpu_busy_ms_avg / ft) : null;
-  const bound = gpuShare == null ? "–" : gpuShare >= 0.85 && cpuShare >= 0.85 ? chip("Balanced: CPU and GPU both near their limit", "good") : gpuShare >= 0.85 ? chip("GPU-bound", "good") : cpuShare >= 0.85 ? chip("CPU-bound", "warn") : chip("Mixed / capped");
-  const kv = (k, v, raw) => (raw === undefined || isNum(raw) ? `<div class="kv"><span>${k}</span><b>${v}</b></div>` : "");
-
-  $app.innerHTML = `
-    <a class="crumb" href="#/matches">← Matches</a>
-    <div class="head"><div><h1>${esc(m.game)}${m.region ? ` <span class="muted" style="font-weight:500">· ${esc(m.region)}</span>` : ""}</h1>
-      <div class="sub">${day(m.start)} · ${clock(m.start)} – ${clock(m.end)} · ${dur(m.minutes)} ${chip(`Driver ${m.gpu_driver}`, "drv")} ${profChip(m.profile)} ${m.pm_present_mode_mode ? chip(m.pm_present_mode_mode) : ""} <span class="mono">${esc(m.server || "")}</span></div></div></div>
-    <div class="stats">
-      ${stat("Average FPS", f0(m.fps_avg), "", `Displayed ${f0(m.fps_displayed_avg)}`, true)}
-      ${stat("1% low", f0(m.fps_1pct_low), "", `0.1% low ${f0(m.fps_01pct_low)}`)}
-      ${stat("Display latency", f1(lat), "ms", c2p(m.pm_click_to_photon_latency_ms_avg))}
-      ${stat("Dropped frames", f2(m.dropped_pct), "%", `${f0(m.pm_dropped)} of ${f0(m.pm_frames)}`)}
-      ${stat("Peak hotspot", f0(m.gpu_hotspot_max), "°C", `GPU core ${f0(m.gpu_temp_max)}°C`)}
-      ${stat("Stalls", f0(m.stalls), "", `${f0(m.lost_packets)} lost · worst ${f0(m.worst_stall_ms)} ms`)}
-    </div>
-    ${metricHelp()}
-    ${diagnosticsPanel(m)}
-    <div class="metric-groups">
-      <div class="card mg"><h3>Bottleneck</h3>${bound}
-        <div class="kv"><span>GPU busy share</span><b>${f0((gpuShare ?? 0) * 100)}%</b></div><div class="bottleneck" title="GPU busy as a share of frame time"><i style="width:${(gpuShare ?? 0) * 100}%;background:${C.accent}"></i></div><div class="kv"><span>CPU busy share</span><b>${f0((cpuShare ?? 0) * 100)}%</b></div><div class="bottleneck" title="CPU busy as a share of frame time"><i style="width:${(cpuShare ?? 0) * 100}%;background:${C.blue}"></i></div>
-        ${kv("Frame time", `${f2(ft)} ms`)}${kv("GPU busy", `${f2(m.pm_gpu_busy_ms_avg)} ms`)}${kv("CPU busy", `${f2(m.pm_cpu_busy_ms_avg)} ms`)}</div>
-      <div class="card mg"><h3>Thermals & power</h3>${kv("CPU peak / avg", `${f0(m.cpu_temp_max)}° / ${f0(m.cpu_temp_avg)}°`)}${kv("GPU hotspot peak / avg", `${f0(m.gpu_hotspot_max)}° / ${f0(m.gpu_hotspot_avg)}°`)}${kv("GPU power avg", `${f0(m.gpu_power_avg)} W`)}${kv("GPU clock avg / max", `${f0(m.gpu_clock_avg)} / ${f0(m.gpu_clock_max)} MHz`, m.gpu_clock_avg ?? null)}${kv("GPU voltage avg / max", `${f2(m.gpu_voltage_avg)} / ${f2(m.gpu_voltage_max)} V`, m.gpu_voltage_avg ?? null)}${kv("GPU memory clock", `${f0(m.gpu_mem_clock_avg)} MHz`, m.gpu_mem_clock_avg ?? null)}${kv("GPU fan avg / max", `${f0(m.gpu_fan_rpm_avg)} / ${f0(m.gpu_fan_rpm_max)} rpm`, m.gpu_fan_rpm_avg ?? null)}${kv("CPU power avg", `${f0(m.cpu_power_avg)} W`)}${kv("CPU effective clock", `${f0(m.cpu_clock_eff_avg)} MHz`, m.cpu_clock_eff_avg ?? null)}${kv("CPU VID avg / max", `${f2(m.cpu_vid_max_avg)} / ${f2(m.cpu_vid_max_max)} V`, m.cpu_vid_max_avg ?? null)}</div>
-      <div class="card mg"><h3>Latency</h3>${kv("Display latency", `${f1(lat)} ms`, lat ?? null)}${kv("Render → present", `${f2(m.pm_render_present_latency_ms_avg)} ms`, m.pm_render_present_latency_ms_avg ?? null)}${kv("GPU latency", `${f2(m.pm_gpu_latency_ms_avg)} ms`, m.pm_gpu_latency_ms_avg ?? null)}${kv("Mouse click → display", `${f1(m.pm_click_to_photon_latency_ms_avg)} ms`, m.pm_click_to_photon_latency_ms_avg ?? null)}${kv("Keyboard/mouse → display", `${f1(m.pm_all_input_to_photon_latency_ms_avg)} ms`, m.pm_all_input_to_photon_latency_ms_avg ?? null)}${kv("PC latency", `${f1(m.pm_pc_latency_ms_avg)} ms`, m.pm_pc_latency_ms_avg ?? null)}</div>
-      <div class="card mg"><h3>Network</h3>${kv("Stalls", f0(m.stalls))}${kv("Loss events / packets", `${f0(m.loss_events)} / ${f0(m.lost_packets)}`)}${kv("Worst gap", `${f0(m.worst_stall_ms)} ms`)}${kv("GPU", esc(m.gpu || "–"))}</div>
-    </div>
-    <div class="grid">
-      <div class="card pad"><h2>Frame rate <span class="muted">drag on a chart to zoom, double-click to reset</span></h2><div class="chart tall" id="c-fps"></div></div>
-      <div class="two">
-        <div class="card pad"><h2>Frame time breakdown</h2><div class="chart" id="c-ft"></div><div class="legend-note">GPU busy close to frame time = GPU-bound. CPU busy close to frame time = CPU-bound.</div></div>
-        <div class="card pad"><h2>Latency</h2><div class="chart" id="c-lat"></div></div>
-        <div class="card pad"><h2>Temperatures</h2><div class="chart" id="c-temp"></div></div>
-        <div class="card pad"><h2>Power, clock and load</h2><div class="chart" id="c-pow"></div></div>
-      </div>
-      <div class="card pad"><h2>Network <span class="muted">packets per second from the server, stalls and lost packets</span></h2><div class="chart" id="c-net"></div></div>
-      ${Array.from({length:8}, (_,i) => `fan_${i+1}_rpm`).some(has) || has("gpu_fan_rpm") ? `<div class="card pad"><h2>Fan speeds <span class="muted">Read-only · rpm</span></h2><div class="chart" id="c-fans"></div></div>` : ""}
-      <details class="card pad advanced"><summary>Advanced · every PresentMon metric</summary><p class="muted">Mean and minimum use per-second means. Maximum uses recorded per-second maxima where available, otherwise per-second means.</p><div class="tablewrap" id="pmtable"></div></details>
-    </div>`;
-
-  const zoom = [{ type: "inside", throttle: 30 }];
-  const group = "match";
-  const mk = (id, series, y = {}, o = {}) => { const c = chart(id, Object.assign({ xAxis: tAxis(), yAxis: Array.isArray(y) ? y : yAxis(y), dataZoom: zoom, series }, o)); c.group = group; return c; };
-  mk("c-fps", [area("FPS", col("fps"), C.accent), line("Displayed FPS", col("fps_displayed"), C.blue, { lineStyle: { width: 1.2, color: C.blue, type: "dashed" } }),
-    line("Longest frame (ms)", col("max_frametime_ms"), C.amber, { yAxisIndex: 1, lineStyle: { width: 1, color: C.amber, opacity: 0.8 } })],
-    [yAxis({ scale: true, name: "fps", nameTextStyle: { color: C.faint } }), yAxis({ name: "ms", position: "right", splitLine: { show: false }, nameTextStyle: { color: C.faint } })]);
-  mk("c-ft", [line("Frame time", col("pm_between_presents_ms"), C.text, { lineStyle: { width: 1.4, color: "#cfd3dc" } }), area("GPU busy", col("pm_gpu_busy_ms"), C.accent), area("CPU busy", col("pm_cpu_busy_ms"), C.blue)], { name: "ms" });
-  mk("c-lat", [area("Display latency", col(latKey), C.violet), ...[["Render → present", "pm_render_present_latency_ms", C.blue], ["GPU latency", "pm_gpu_latency_ms", C.accent], ["Mouse click → display", "pm_click_to_photon_latency_ms", C.amber], ["PC latency", "pm_pc_latency_ms", C.cyan]].filter(([, k]) => has(k)).map(([n, k, c]) => line(n, col(k), c))], { name: "ms", scale: true });
-  mk("c-temp", [line("GPU hotspot", col("gpu_hotspot"), C.red), line("GPU core", col("gpu_temp"), C.amber), line("CPU", col("cpu_temp"), C.blue)], { scale: true, axisLabel: { formatter: "{value}°", color: C.faint, fontSize: 11 } });
-  mk("c-pow", [line("GPU W", col("gpu_power"), C.accent), line("CPU W", col("cpu_power"), C.blue), line("GPU load %", col("gpu_load"), C.violet, { yAxisIndex: 1, lineStyle: { width: 1, type: "dashed", color: C.violet } }),
-    line("GPU clock MHz", col("gpu_clock"), C.faint, { yAxisIndex: 2, lineStyle: { width: 1, color: C.faint } }),
-    ...(has("gpu_voltage") ? [line("GPU voltage V", col("gpu_voltage"), C.amber, { yAxisIndex: 3, lineStyle: { width: 1.2, color: C.amber } })] : [])],
-    [yAxis({ name: "W" }), yAxis({ position: "right", max: 100, splitLine: { show: false }, axisLabel: { show: false } }), yAxis({ position: "right", show: false, scale: true }), yAxis({ position: "right", show: false, scale: true })]);
-  mk("c-net", [line("Packets/s in", col("rx_pps"), C.cyan),
-    { name: "Stall", type: "bar", yAxisIndex: 1, barMaxWidth: 3, itemStyle: { color: C.amber }, data: col("stall").map(([x, v]) => [x, v ? 1 : null]) },
-    { name: "Lost packets", type: "bar", yAxisIndex: 1, barMaxWidth: 3, itemStyle: { color: C.red }, data: col("lost_packets").map(([x, v]) => [x, v || null]) }],
-    [yAxis({ name: "pkt/s" }), yAxis({ position: "right", splitLine: { show: false }, minInterval: 1 })]);
-  const fanKeys = Array.from({length:8}, (_,i) => i + 1).filter(i => has(`fan_${i}_rpm`));
-  if (document.getElementById("c-fans")) {
-    const series = fanKeys.length ? fanKeys.map((i,n) => line(m[`fan_${i}_name`] || `Fan ${i}`, col(`fan_${i}_rpm`), GAME_COLORS[n % GAME_COLORS.length])) : [line("GPU fan", col("gpu_fan_rpm"), C.accent)];
-    mk("c-fans", series, { name: "rpm" });
-  }
-  echarts.connect(group);
-
-  // All PresentMon columns, straight from the data (whatever this PresentMon version reports).
-  const keys = Object.keys(s).filter((k) => k.startsWith("pm_") && !k.endsWith("_max") && has(k)).sort();
-  const stats = keys.map((k) => { const v = s[k].filter(isNum); const mx = (s[k + "_max"] || []).filter(isNum);
-    return { k, mean: v.reduce((a, b) => a + b, 0) / v.length, min: Math.min(...v), max: mx.length ? Math.max(...mx) : Math.max(...v) }; });
-  const text = Object.keys(s).filter((k) => k.startsWith("pm_") && (s[k] || []).some((v) => typeof v === "string"));
-  const nice = (k) => k.replace(/^pm_/, "").replace(/_ms$/, "").replace(/_/g, " ").replace(/\b(gpu|cpu|pc)\b/g, (x) => x.toUpperCase());
-  document.getElementById("pmtable").innerHTML = keys.length ? `<table><thead><tr><th class="l">Metric</th><th>Mean</th><th>Minimum second</th><th>Maximum</th><th class="l">Unit</th></tr></thead><tbody>
-    ${stats.map((x) => `<tr><td class="l">${esc(nice(x.k))}</td><td>${f2(x.mean)}</td><td>${f2(x.min)}</td><td>${f2(x.max)}</td><td class="l muted">${/_ms$|latency/.test(x.k) ? "ms" : ""}</td></tr>`).join("")}
-    ${text.map((k) => { const c = {}; s[k].forEach((v) => v && (c[v] = (c[v] || 0) + 1)); const top = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-      return `<tr><td class="l">${esc(nice(k))}</td><td colspan="3" class="l">${esc(top?.[0] ?? "–")}</td><td class="l muted">most common</td></tr>`; }).join("")}
-    </tbody></table>` : `<div class="empty">No PresentMon data for this match (PresentMon.exe not installed yet, or the game showed no frames).</div>`;
+async function viewSession([id]) {
+  const s = await api(`/api/session/${encodeURIComponent(id)}`), p = s.previous, ms = s.matches;
+  return {
+    title: `Session, ${day(s.start)}`, page: "overview",
+    html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${plural(s.count, "match", "matches")}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
+      ${summaryStats(s, p)}
+      ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${href("session", p.id)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
+      <section class="panel section"><h3>FPS by match</h3><div class="chart" id="c-session"></div></section>
+      <section class="section"><div class="section-head"><h2>Matches</h2></div><div id="matches"></div></section>`,
+    mount() {
+      chart("c-session", [bar("Average", ms.map((m) => m.fps_avg), 0), bar("1% low", ms.map((m) => m.fps_1pct_low), 1)],
+        { x: categories(ms.map((m) => (s.games.length > 1 ? `${clock(m.start)}\n${m.game}` : clock(m.start)))), fromZero: true })
+        .on("click", (e) => (location.hash = matchLink(ms[e.dataIndex])));
+      dataTable(document.getElementById("matches"), { rows: ms, key: "start", asc: true, link: matchLink, cols: matchColumns() });
+    },
+  };
 }
 
 async function viewMatches() {
-  const d = await api(`/api/matches?${qs()}`);
-  const games = [...new Set(d.matches.map((m) => m.game))];
-  $app.innerHTML = `<div class="head"><div><h1>Matches</h1><div class="sub">${d.matches.length} matches · click a column to sort, a row to open it</div></div>${filters({ games: state.game ? [state.game, ...games] : games })}</div>${d.matches.length ? matchTable(d.matches) : `<div class="card empty">No matches in this range.</div>`}`;
-  bindFilters();
+  const d = await api(`/api/matches?${query({ game: state.game })}`);
+  return {
+    title: "Matches",
+    html: `${pageHead("Matches", d.matches.length ? plural(d.matches.length, "match", "matches") : "", filters(d.games))}${d.matches.length ? `<div id="matches"></div>` : nothing("No matches in this range.")}`,
+    mount() {
+      bindFilters();
+      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(), limit: innerWidth <= 700 ? 15 : 100 });
+    },
+  };
+}
+
+/** Which part of the PC held the frame rate back, from how much of each frame it was busy for. */
+function bottleneck(m) {
+  const frame = 1000 / m.fps_avg, share = (v) => (isNum(v) && isFinite(frame) ? Math.min(1, v / frame) : null);
+  const gpu = share(m.pm_gpu_busy_ms_avg), cpu = share(m.pm_cpu_busy_ms_avg);
+  if (gpu == null || cpu == null) return null;
+  const who = gpu >= 0.85 && cpu >= 0.85 ? "CPU and GPU about equally" : gpu >= 0.85 ? "GPU" : cpu >= 0.85 ? "CPU" : "Neither (a frame cap, or a mix)";
+  return `${who}. Busy for ${f0(cpu * 100)}% (CPU) and ${f0(gpu * 100)}% (GPU) of each frame`;
+}
+const pair = (a, b, f, u) => (isNum(a) || isNum(b) ? `${f(a)} / ${f(b)}${u}` : null);
+const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]));
+function matchFacts(m) {
+  return facts([
+    ["Held back by", bottleneck(m)],
+    ["Frame time", unit(f2(1000 / m.fps_avg), " ms")], ["GPU busy", unit(f2(m.pm_gpu_busy_ms_avg), " ms")], ["CPU busy", unit(f2(m.pm_cpu_busy_ms_avg), " ms")],
+    ["Dropped frames", isNum(m.pm_dropped) ? `${f0(m.pm_dropped)} of ${f0(m.pm_frames)}` : null], ["Displayed FPS", f0(m.fps_displayed_avg)], ["Present mode", m.pm_present_mode_mode],
+    ["Display latency", unit(f1(m.pm_display_latency_avg), " ms")], ["Until displayed", unit(f1(m.pm_until_displayed_ms_avg), " ms")],
+    ["Render to present", unit(f2(m.pm_render_present_latency_ms_avg), " ms")], ["GPU latency", unit(f2(m.pm_gpu_latency_ms_avg), " ms")],
+    ["Mouse click to display, average", unit(f1(m.pm_click_to_photon_latency_ms_avg), " ms")], ["Keyboard or mouse to display, average", unit(f1(m.pm_all_input_to_photon_latency_ms_avg), " ms")],
+    ["GPU hotspot, average / peak", pair(m.gpu_hotspot_avg, m.gpu_hotspot_max, f0, "°C")], ["CPU, average / peak", pair(m.cpu_temp_avg, m.cpu_temp_max, f0, "°C")],
+    ["GPU power, average", unit(f0(m.gpu_power_avg), " W")], ["CPU power, average", unit(f0(m.cpu_power_avg), " W")],
+    ["GPU clock, average / max", pair(m.gpu_clock_avg, m.gpu_clock_max, f0, " MHz")], ["GPU memory clock", unit(f0(m.gpu_mem_clock_avg), " MHz")], ["CPU effective clock", unit(f0(m.cpu_clock_eff_avg), " MHz")],
+    ["GPU voltage, average / max", pair(m.gpu_voltage_avg, m.gpu_voltage_max, f2, " V")], ["CPU VID, average / max", pair(m.cpu_vid_max_avg, m.cpu_vid_max_max, f2, " V")],
+    ["GPU fan, average / max", pair(m.gpu_fan_rpm_avg, m.gpu_fan_rpm_max, f0, " rpm")],
+    ["Server", m.server], ["Hosting", [m.region_provider, m.region_code].filter(Boolean).join(", ")], ["Times packets were lost", f0(m.loss_events)],
+    ["Packet loss", isNum(m.rx_packets) && m.rx_packets > 0 ? `${f2((100 * (m.lost_packets || 0)) / (m.rx_packets + (m.lost_packets || 0)))}%` : null],
+    ["Ping, average", m.ping_samples > 0 ? `${f0(m.ping_sum_ms / m.ping_samples)} ms` : null],
+  ]);
+}
+function pcFacts(m) {
+  return facts([["GPU", m.gpu], ["GPU driver", m.gpu_driver], ["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null], ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null],
+    ["Windows", m.windows], ["Power plan", m.power_plan], ["Tuning tools installed", m.tools_installed], ["Tuning tools running", m.tools_running], ["Sensors", m.sensors_status],
+    ["Tuning profile", m.profile === "unlabelled" ? null : m.profile], ["Profile set by", m.tuning_source], ["AMD tuning status", m.tuning_status], ["Tuned GPU", m.tuning_gpu], ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
+    ["Automatic GPU undervolt", m.tuning_auto_uv], ["Automatic GPU overclock", m.tuning_auto_oc], ["Automatic VRAM overclock", m.tuning_auto_vram_oc],
+    ["Set voltage or offset (mV)", m.tuning_voltage_mv], ["Default voltage or offset (mV)", m.tuning_default_voltage_mv],
+    ["Set max GPU frequency or offset (MHz)", m.tuning_max_frequency_mhz], ["Default max GPU frequency or offset (MHz)", m.tuning_default_max_frequency_mhz],
+    ["Set max VRAM frequency (MHz)", m.tuning_vram_max_mhz], ["Default max VRAM frequency (MHz)", m.tuning_default_vram_max_mhz],
+    ...fans(m).map((i) => [`${m[`fan_${i}_name`] || `Fan ${i}`}, average / peak`, pair(m[`fan_${i}_rpm_avg`], m[`fan_${i}_rpm_max`], f0, " rpm")]),
+    ["PlayScope app version", m.collector_version], ["Sensor read time, average / max", pair(m.sensor_poll_ms_avg, m.sensor_poll_ms_max, f1, " ms")]]);
+}
+
+async function viewMatch([id]) {
+  const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
+  const t = (s.t || []).map((x) => x * 1000);
+  const has = (k) => (s[k] || []).some(isNum);
+  const col = (k) => (s[k] || []).map((v, i) => [t[i], isNum(v) ? v : null]);
+  const lines = (list) => list.filter(([, k]) => has(k)).map(([name, k, slot]) => line(name, col(k), slot));
+  const display = has("pm_display_latency") ? ["Display latency", "pm_display_latency", 1] : ["Until displayed", "pm_until_displayed_ms", 1];
+  // The height of a spike is how long the server went quiet for. Seconds without one stay empty.
+  const spikes = t.map((x, i) => [x, s.stall?.[i] ? s.max_rx_gap_ms?.[i] ?? null : null]);
+  // [title, what it shows, series, options]
+  const panels = [
+    ["Frame rate (fps)", "", lines([["FPS", "fps", 0]]), { wide: true }],
+    ["Lag spikes (ms)", "Each bar is a moment the game server went quiet. Taller means longer.", m.stalls ? [bar("Server quiet for", spikes, 3, { barWidth: 3 })] : [], { wide: true, fromZero: true }],
+    ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
+    ["Longest frame each second (ms)", "Tall peaks are visible stutters.", lines([["Longest frame", "max_frametime_ms", 0]]), { digits: 1, fromZero: true }],
+    ["Latency (ms)", "", lines([["PC latency", "pm_pc_latency_ms", 0], display, ["Render to present", "pm_render_present_latency_ms", 2], ["GPU latency", "pm_gpu_latency_ms", 3]]), { digits: 1 }],
+    ["Temperature (°C)", "", lines([["GPU core", "gpu_temp", 0], ["CPU", "cpu_temp", 1], ["GPU hotspot", "gpu_hotspot", 3]]), {}],
+    ["Power (W)", "", lines([["GPU", "gpu_power", 0], ["CPU", "cpu_power", 1]]), { fromZero: true }],
+    ["Load (%)", "", lines([["GPU", "gpu_load", 0], ["CPU", "cpu_load", 1]]), { fromZero: true }],
+    ["Clock speed (MHz)", "", lines([["GPU", "gpu_clock", 0], ["CPU, effective", "cpu_clock_eff", 1]]), {}],
+    ["GPU voltage (V)", "", lines([["GPU voltage", "gpu_voltage", 0]]), { digits: 3 }],
+    ["Packets from the server (per second)", "", lines([["Packets", "rx_pps", 0]]), { fromZero: true }],
+    ["Lost packets (per second)", "", m.lost_packets ? [bar("Lost packets", col("lost_packets").map(([x, v]) => [x, v || null]), 3, { barWidth: 3 })] : [], { fromZero: true }],
+    // One panel per fan group of four, so a colour is never reused within a chart.
+    ...[0, 4].map((from) => ["Fans (rpm)", "", lines(fans(m).slice(from, from + 4).map((i, n) => [m[`fan_${i}_name`] || `Fan ${i}`, `fan_${i}_rpm`, n])), {}]),
+    ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0]]), {}],
+  ].filter(([, , series]) => series.length);
+  const spikeRate = perHour(m.stalls, m.minutes);
+  return {
+    title: `${m.game}, ${day(m.start)}`, page: "matches",
+    html: `${pageHead(`${esc(m.game)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Matches</a>`)}
+      ${stats([["Average FPS", f0(m.fps_avg)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
+        latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
+        ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
+        ["Connection", rating(m.connection), "", `${f0(m.lost_packets)} lost packets`],
+        ["Lag spikes", every(spikeRate), "", m.stalls ? `${f0(m.stalls)} in all, longest ${f0(m.worst_stall_ms)} ms` : ""]])}
+      ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
+      <div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
+      <section class="panel section"><h3 style="margin-bottom:8px">Match details</h3>${matchFacts(m)}</section>
+      <section class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">PC at match start</h3>${pcFacts(m)}</section>
+      <details class="panel"><summary>Every PresentMon metric</summary><div id="raw"></div></details>`,
+    mount() {
+      const x = { min: t[0], max: t[t.length - 1] }; // same extent everywhere, so linked zooms line up
+      const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
+      if (list.length) linkZoom(list, document.getElementById("zoom-reset"));
+      dataTable(document.getElementById("raw"), { rows: rawMetrics(s), key: "name", asc: true, empty: "No PresentMon data for this match. PresentMon.exe was not installed, or the game showed no frames.", cols: [
+        { k: "name", label: "Metric", l: true }, { k: "mean", label: "Mean", html: (r) => r.text ? esc(r.text) : f2(r.mean) }, { k: "min", label: "Lowest second", html: (r) => f2(r.min) }, { k: "max", label: "Highest", html: (r) => f2(r.max) }, { k: "unit", label: "Unit", l: true }] });
+    },
+  };
+}
+/** All PresentMon columns, straight from the data (whatever this PresentMon version reports). */
+function rawMetrics(s) {
+  const nice = (k) => k.replace(/^pm_/, "").replace(/_ms$/, "").replace(/_/g, " ").replace(/\b(gpu|cpu|pc)\b/g, (x) => x.toUpperCase());
+  return Object.keys(s).filter((k) => k.startsWith("pm_") && !k.endsWith("_max")).flatMap((k) => {
+    const v = s[k].filter(isNum), name = nice(k);
+    if (v.length) {
+      const peaks = (s[`${k}_max`] || []).filter(isNum);
+      const most = (list, pick) => list.reduce((a, b) => pick(a, b));
+      return [{ name, mean: v.reduce((a, b) => a + b, 0) / v.length, min: most(v, Math.min), max: most(peaks.length ? peaks : v, Math.max), unit: /_ms$|latency/.test(k) ? "ms" : "" }];
+    }
+    const count = {};
+    s[k].forEach((x) => { if (typeof x === "string") count[x] = (count[x] || 0) + 1; });
+    const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+    return top ? [{ name, text: top[0], unit: "most common" }] : [];
+  });
 }
 
 async function viewGames() {
-  const d = await api(`/api/games?days=${state.days}`);
-  $app.innerHTML = `<div class="head"><div><h1>Games</h1><div class="sub">Each game over the selected range</div></div>${filters({ game: false })}</div><div class="game-chart-controls"><label>Chart spacing <select id="game-axis"><option value="matches" ${state.gameAxis !== "time" ? "selected" : ""}>By match · omit inactive time</option><option value="time" ${state.gameAxis === "time" ? "selected" : ""}>Elapsed time · show gaps</option></select></label><span class="muted">${state.gameAxis === "time" ? "Gaps between sessions are left blank." : "Matches are equally spaced. Hover a point for its date and time."}</span></div>
-    <div class="grid">${d.games.length ? d.games.map((g, i) => `
-      <div class="card pad">
-        <h2><span style="display:flex;gap:10px;align-items:center">${gameChip(g.game)} <span class="muted">${g.count} matches · ${dur(g.minutes)} · last played ${day(g.last)}</span></span>
-          <a class="chip" href="#/drivers" onclick="state.tab=${esc(JSON.stringify(g.game))}">Compare drivers →</a></h2>
-        <div class="stats" style="margin-bottom:6px">
-          ${stat("Average FPS", f0(g.fps_avg), "", `Displayed ${f0(g.fps_displayed_avg)}`, true)}${stat("1% low", f0(g.fps_1pct_low), "", `0.1% ${f0(g.fps_01pct_low)}`)}
-          ${stat("Latency", f1(g.display_latency_ms), "ms", c2p(g.click_to_photon_ms))}${stat("GPU busy", f2(g.gpu_busy_ms), "ms", `CPU ${f2(g.cpu_busy_ms)} ms`)}
-          ${stat("Peak hotspot", f0(g.gpu_hotspot_max), "°C")}${stat("Network", f1(g.stalls_per_hour), "stalls/h", `${f1(g.lost_per_hour)} lost/h`)}
-        </div>
-        <div class="chart game-trend" id="gt${i}"></div>
-      </div>`).join("") : `<div class="card empty">No matches in this range.</div>`}</div>`;
-  bindFilters();
-  document.getElementById("game-axis").onchange = e => { state.gameAxis = e.target.value; localSet("gameAxis", state.gameAxis); route(); };
-  d.games.forEach((g, i) => chart(`gt${i}`, gameTrendOption(g, d.session_gap_min || 45)));
-
+  const d = await api(`/api/games?${query()}`);
+  return {
+    title: "Games",
+    html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Match by match"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
+      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${esc(g.game)}</h2><span class="muted small">${plural(g.count, "match", "matches")}, ${dur(g.minutes)}, last played ${day(g.last)} · <a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
+        ${summaryStats(g)}<div class="panel" style="margin-top:12px"><h3>FPS by match</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No matches in this range.")}`,
+    mount() {
+      bindFilters();
+      document.querySelectorAll("#axis button").forEach((b) => b.onclick = () => { state.gameAxis = b.dataset.v; store("gameAxis", state.gameAxis); refresh(); });
+      d.games.forEach((g, i) => { const { series, ...o } = gameTrend(g, d.session_gap_min); chart(`g-${i}`, series, o); });
+    },
+  };
 }
-
-function gameTrendOption(g, gapMinutes = 45, mode = state.gameAxis) {
-  const rows = [...g.trend].sort((a,b) => a[0] - b[0]);
-  const equal = mode !== "time";
-  return { grid: { left: 42, right: 12, top: 30, bottom: rows.length > 20 ? 64 : 40 },
-    xAxis: equal ? { type: "category", data: rows.map(r => `${day(r[0])} ${clock(r[0])}`),
-      axisLabel: {color:C.faint,fontSize:10,hideOverlap:true}, axisLine: {lineStyle:{color:C.line}} } : tAxis(),
-    yAxis: yAxis({scale:true}),
-    dataZoom: rows.length > 20 ? [{type:"slider",height:16,bottom:0,borderColor:C.line,textStyle:{color:C.muted},showDetail:false}] : [],
-    series: [line("Avg FPS", equal ? rows.map(r => r[1]) : trendPoints(rows,1,gapMinutes*60), gameColor(g.game), {smooth:false,showSymbol:true,symbolSize:5}),
-      line("1% low", equal ? rows.map(r => r[2]) : trendPoints(rows,2,gapMinutes*60), C.blue, {smooth:false,showSymbol:true,symbolSize:4,lineStyle:{width:1,type:"dashed",color:C.blue}})] };
+function gameTrend(g, gapMinutes, mode = state.gameAxis) {
+  const rows = [...g.trend].sort((a, b) => a[0] - b[0]), byDate = mode === "time";
+  const dots = { showSymbol: true, symbolSize: 6, sampling: undefined };
+  const data = (i) => (byDate ? trendPoints(rows, i, gapMinutes * 60) : rows.map((r) => r[i]));
+  return { series: [line("Average", data(1), 0, dots), line("1% low", data(2), 1, dots)], x: byDate ? {} : categories(rows.map((r) => when(r[0]))) };
 }
-
-
-function sortedServers(servers, order) {
-  return [...servers].sort((a,b) => {
-    if (order === "matches") return b.count-a.count || b.last-a.last;
-    if (order === "recent") return b.last-a.last;
-    const direction = order === "best" ? 1 : -1;
-    const concern = direction * (a.assessment.priority-b.assessment.priority);
-    if (concern) return concern;
-    const x=a.network_metrics.loss_pct, y=b.network_metrics.loss_pct;
-    if (x != null && y != null && x !== y) return direction * (x-y);
-    const px=a.network_metrics.ping_ms, py=b.network_metrics.ping_ms;
-    if (px != null && py != null && px !== py) return direction * (px-py);
-    return b.count-a.count || b.last-a.last;
+/** Breaks the line wherever there was a longer pause than a session gap. */
+function trendPoints(rows, index, gap) {
+  return rows.flatMap((r, i) => {
+    const end = i ? rows[i - 1][3] ?? rows[i - 1][0] : r[0];
+    return [...(r[0] - end > gap ? [[end * 1000 + 1, null]] : []), [r[0] * 1000, r[index]]];
   });
 }
-function serverAssessment(assessment) {
-  const tone = {avoid:"poor",watch:"mixed",clear:"good",insufficient:""}[assessment.status] || "";
-  return `<div class="server-score server-assessment ${tone}"><span>Server recommendation</span><b>${esc(assessment.label)}</b><span>${assessment.matches} measured ${assessment.matches === 1 ? "match" : "matches"} · ${assessment.sessions} ${assessment.sessions === 1 ? "session" : "sessions"}</span></div>`;
-}
 
+const findingText = (r) => `<p><b>${esc(r.game)}</b> loses far more packets in <b>${esc(r.region)}</b>: ${f0(r.lost_per_hour)} an hour, against ${f0(r.finding.lost_per_hour)} in ${esc(r.finding.region)} (${r.count} and ${r.finding.count} matches).${r.finding.worst_match_share >= 33 ? ` One match accounts for ${r.finding.worst_match_share}% of that, but it still stands out without it.` : ""}</p>`;
 async function viewNetwork() {
-  const query = `${qs()}&minimum=${state.networkMinimum}&stalls=${state.networkStalls}&loss=${state.networkLoss}`;
-  const d = await api(`/api/network?${query}`);
-  d.servers = sortedServers(d.servers, state.networkSort);
-  const avoid = d.servers.filter(s => s.assessment.status === "avoid");
-  const watch = d.servers.filter(s => s.assessment.status === "watch");
-  const data = d.region_data;
-  $app.innerHTML = `<div class="head"><div><h1>Network</h1><div class="sub">Identify servers worth avoiding using repeated loss and comparisons within the same sessions.</div></div>${filters({games:d.games})}</div>
-    <details class="card pad network-rules"><summary>Diagnostic flag rules</summary><form id="network-rules" class="compare-controls">
-      <label>Minimum matches<input name="minimum" type="number" min="3" max="100" value="${esc(state.networkMinimum)}" required></label>
-      <label>Stalls per hour<input name="stalls" type="number" min="1" max="1000000" value="${esc(state.networkStalls)}" required></label>
-      <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.networkLoss)}" required></label><button>Apply rules</button></form>
-      <p class="muted">These rules affect diagnostic flags only, not avoidance recommendations. A flag requires at least the chosen match count, 15 minutes of capture and two play sessions, with at least two-thirds of matches exceeding the relevant rate. Flags describe observations from this PC and connection; they do not identify the cause.</p></details>
-    <details class="card pad score-explanation"><summary>How recommendations work</summary><p>Insufficient history means fewer than 3 measured matches, 15 minutes or 2 sessions, or not enough percentage-based loss data. No repeated issues means adequate history with no match reaching 1% estimated loss. Watch means loss has been observed but evidence for avoiding this particular server is incomplete.</p><p>Consider blocking requires at least 5 matches with packet-loss percentages and 30 measured minutes; at least two-thirds of those matches must reach 1% estimated loss across at least 3 sessions. Percentage measurements must cover at least 80% of recorded time. Cleaner alternatives must be observed in at least 2 sessions and two-thirds of sessions with comparisons.</p><p>Comparisons use other IPs for the same game and session, within 90 minutes, with matching tuning tags and graphics drivers. Alternatives must have at most 0.2% estimated loss; this server must have at least 3× their loss and a 0.5 percentage-point gap. Sessions with conflicting comparisons do not count as cleaner alternatives. If other servers also show loss, the explanation calls that out.</p><p>Packet loss is inferred from packet arrivals, not confirmed by the game. Older loss counts can support Watch but cannot justify blocking. Ping is supporting information when available; blocked ICMP, stalls and FPS never cause a blocking recommendation. An IP may host multiple game instances and its quality can change. Recommendations use the selected date range, do not prove the server caused an issue, and do not block anything automatically.</p></details>
-    <div class="stats">${stat("Server IPs",d.servers.length)}${stat("Consider blocking",avoid.length)}${stat("Watch",watch.length)}${stat("Region coverage",d.servers.filter(s=>s.region).length,"",`of ${d.servers.length} server IPs`)}</div>
-    <p class="legend-note">Hosting locations come from ${data.networks.toLocaleString()} published Google Cloud/Vultr network ranges, refreshed automatically every ${data.refresh_interval_hours} hours. ${data.updated ? `Snapshot loaded ${day(data.updated)} ${clock(data.updated)}.` : "Bundled fallback in use."} ${data.refresh_error || ""} Hosting location may differ from a game's matchmaking-region name.</p>
-    <div class="server-search"><label>Sort servers<select id="network-sort">${[["worst","Needs attention first"],["best","Fewest concerns first"],["matches","Most matches"],["recent","Recently seen"]].map(([v,t])=>`<option value="${v}" ${state.networkSort===v ? "selected" : ""}>${t}</option>`).join("")}</select></label><label>Find a server<input id="server-search" type="search" placeholder="Server IP, game or region"></label><label><input id="flagged-only" type="checkbox"> Watch / consider blocking only</label></div>
-    <div class="server-list">${d.servers.length ? d.servers.map(s => `<article class="card pad server-card" data-search="${esc(`${s.server_ip} ${s.game} ${s.region}`.toLowerCase())}" data-flagged="${["watch","avoid"].includes(s.assessment.status)}"><header><div><h2>${esc(s.server_ip)} ${gameChip(s.game)}</h2><p class="muted">${esc(s.region || "Unknown region")}${s.region_provider ? ` · ${esc(s.region_provider)}` : ""} · ${s.count} ${s.count === 1 ? "match" : "matches"} · ${s.sessions} ${s.sessions === 1 ? "session" : "sessions"} · ${dur(s.minutes)}</p></div><div class="server-flags">${s.flag_reasons.length ? s.flag_reasons.map(r=>chip(r,"warn")).join("") : ""}</div></header>
-      <div class="server-performance">${serverAssessment(s.assessment)}<div class="server-metrics"><div><b>${s.network_metrics.loss_pct == null ? "—" : s.network_metrics.loss_pct + "%"}</b><span>estimated packet loss</span></div><div><b>${s.network_metrics.ping_ms == null ? "—" : f1(s.network_metrics.ping_ms) + " ms"}</b><span>average ping (ICMP)${s.network_metrics.ping_coverage_pct == null ? "" : ` · ${f1(s.network_metrics.ping_coverage_pct)}% coverage`}</span></div><div><b>${f1(s.stalls_per_hour)}</b><span>stalls / hour</span></div><div><b>${f1(s.lost_per_hour)}</b><span>lost packets / hour</span></div><div><b>${f0(s.worst_gap_ms)} ms</b><span>worst receive gap</span></div><div><b>${f0(s.fps_avg)}</b><span>average FPS</span></div><div><b>${s.problem_matches} / ${s.count}</b><span>matches above a diagnostic threshold</span></div></div></div>
-      <div class="assessment-reasons">${s.assessment.reasons.map(r=>`<p>${esc(r)}</p>`).join("")}</div>
-      ${s.assessment.peer_matches.length ? `<details class="peer-evidence"><summary>Compared matches on other servers</summary><div class="server-history">${s.assessment.peer_matches.map(m=>`<a href="#/match/${m.id}"><span>${day(m.start)} ${clock(m.start)} · ${esc(m.server_ip)}</span><span>${m.loss_pct}% estimated loss →</span></a>`).join("")}</div></details>` : ""}
-      <details><summary>Recent matches · last seen ${day(s.last)} ${clock(s.last)}</summary><div class="server-history">${s.recent_matches.map(m=>`<a href="#/match/${m.id}"><span>${day(m.start)} ${clock(m.start)}</span><span>${dur(m.minutes)} · ${f0(m.stalls)} stalls · ${f0(m.lost_packets)} lost · ${f0(m.fps_avg)} FPS →</span></a>`).join("")}</div></details></article>`).join("") : '<div class="card empty">No server captures in this range.</div>'}</div>`;
-  bindFilters();
-  document.getElementById("network-sort").onchange=e=>{ state.networkSort=e.target.value; localSet("networkSort",state.networkSort); route(); };
-  const filterServers = () => {
-    const q=document.getElementById("server-search").value.toLowerCase();
-    const flagged=document.getElementById("flagged-only").checked;
-    document.querySelectorAll(".server-card").forEach(card => card.hidden = !card.dataset.search.includes(q) || (flagged && card.dataset.flagged !== "true"));
+  const d = await api(`/api/network?${query({ game: state.game, ...state.rules })}`), found = d.regions.filter((r) => r.finding);
+  return {
+    title: "Network",
+    html: `${pageHead("Network", "", filters(d.games))}
+      ${d.regions.length ? `${found.length ? `<div class="note">${found.map(findingText).join("")}</div>` : ""}
+      <section><div class="section-head"><h2>Regions</h2><span class="muted small">A lag spike is a moment the game server goes quiet. <a href="#/help">More</a></span></div><div id="regions"></div></section>
+      <section class="section"><div class="section-head"><h2>Servers</h2><div class="controls"><label class="check"><input type="checkbox" id="flagged"> Only ones to watch</label><input type="search" id="search" aria-label="Find a server" placeholder="IP, game or region"></div></div><div id="servers"></div></section>
+      <details class="panel"><summary>Repeat-problem thresholds</summary><form id="rules" class="controls">
+        <label>Matches, at least<input name="minimum" type="number" min="3" max="100" value="${esc(state.rules.minimum)}" required></label>
+        <label>Lag spikes per hour<input name="stalls" type="number" min="1" max="1000000" value="${esc(state.rules.stalls)}" required></label>
+        <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.rules.loss)}" required></label><button class="btn">Apply</button></form>
+        <p class="muted small" style="margin-top:10px">A server is marked as a repeat problem when two-thirds of its matches pass one of these. This doesn’t change the advice column. <a href="#/help">How the advice works</a></p></details>` : nothing("No servers recorded in this range.")}`,
+    mount() {
+      bindFilters();
+      if (!d.regions.length) return;
+      dataTable(document.getElementById("regions"), { rows: d.regions, key: "lost_per_hour", cols: [
+        { k: "region", label: "Region", l: true, html: (r) => esc(r.region || "Unknown") }, { k: "game", label: "Game", l: true }, { k: "count", label: "Matches" },
+        { k: "rough", label: "Rough matches", v: (r) => (r.rated ? r.rough / r.rated : null), html: (r) => (r.rated ? `${r.rough} of ${r.rated}` : "–") },
+        COL.spikes, COL.lost, COL.loss, COL.ping, COL.worst, COL.fps, { k: "servers", label: "Servers", sm: false }, COL.last] });
+      const search = document.getElementById("search"), flagged = document.getElementById("flagged");
+      const draw = () => {
+        const needle = search.value.trim().toLowerCase();
+        const rows = d.servers.filter((s) => (!flagged.checked || ["watch", "avoid"].includes(s.assessment.status) || s.flag_reasons.length) && `${s.server_ip} ${s.game} ${s.region}`.toLowerCase().includes(needle));
+        dataTable(document.getElementById("servers"), { rows, key: "advice", limit: 10, empty: "No servers match.", link: (s) => href("server", s.game, s.server_ip), cols: [
+          { k: "server_ip", label: "Server", l: true }, { k: "game", label: "Game", l: true }, { k: "region", label: "Region", l: true, html: (s) => esc(s.region || "Unknown") },
+          { k: "advice", label: "Advice", l: true, v: serverConcern, html: (s) => `${verdict(s.assessment)}${s.flag_reasons.length ? `<span class="sub">${s.flag_reasons.map(esc).join(", ")}</span>` : ""}` },
+          { k: "count", label: "Matches" }, COL.spikes, COL.lost, COL.loss, COL.ping, COL.worst, COL.last] });
+      };
+      search.oninput = draw; flagged.onchange = draw; draw();
+      document.getElementById("rules").onsubmit = (e) => {
+        e.preventDefault();
+        for (const [k, name] of [["minimum", "networkMinimum"], ["stalls", "networkStalls"], ["loss", "networkLoss"]]) { state.rules[k] = e.target.elements[k].value; store(name, state.rules[k]); }
+        refresh();
+      };
+    },
   };
-  document.getElementById("server-search").oninput=filterServers;
-  document.getElementById("flagged-only").onchange=filterServers;
-  document.getElementById("network-rules").onsubmit = e => {
-    e.preventDefault(); const f=e.target;
-    state.networkMinimum = f.elements.minimum.value; state.networkStalls = f.elements.stalls.value; state.networkLoss = f.elements.loss.value;
-    for (const k of ["networkMinimum","networkStalls","networkLoss"]) localSet(k,state[k]);
-    route();
+}
+/** Worst first: the advice decides, then repeat problems, then how many matches back it up. Missing ping never counts against a server. */
+const serverConcern = (s) => s.assessment.priority * 1e6 + (s.flag_reasons?.length || 0) * 1e5 + Math.min(s.count, 9999);
+
+async function viewServer([game, ip]) {
+  const d = await api(`/api/network?${query({ game, ...state.rules })}`);
+  const s = d.servers.find((x) => x.server_ip === ip), a = s?.assessment, back = `<a class="back" href="#/network">← Network</a>`;
+  if (!s) return { title: ip, page: "network", html: `${pageHead(esc(ip), esc(game), filters(), back)}<p class="empty">No matches on this server in this range.</p>`, mount: bindFilters };
+  return {
+    title: ip, page: "network",
+    html: `${pageHead(esc(ip), [game, s.region || "Unknown region", s.region_provider].filter(Boolean).map(esc).join(" · "), filters(), back)}
+      <div class="note"><p><b>${verdict(a)}</b></p>${a.reasons.map((r) => `<p>${esc(r)}</p>`).join("")}${s.flag_reasons.map((r) => `<p>${esc(r)}</p>`).join("")}</div>
+      ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.stalls_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
+        ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", f0(s.network_metrics.ping_ms), "ms", s.network_metrics.ping_ms == null ? "Not recorded" : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
+      <section class="section"><div class="section-head"><h2>${s.count > 10 ? "Latest 10 matches" : "Matches"}</h2></div><div id="matches"></div></section>
+      ${a.peer_matches.length ? `<section class="section"><div class="section-head"><h2>Compared with other servers</h2></div><div id="peers"></div></section>` : ""}`,
+    mount() {
+      bindFilters();
+      const started = { k: "start", label: "Started", l: true, html: (m) => when(m.start) };
+      dataTable(document.getElementById("matches"), { rows: s.recent_matches, key: "start", link: matchLink, cols: [started, COL.pc(), { k: "minutes", label: "Length", html: (m) => dur(m.minutes) },
+        { k: "connection", label: "Connection", l: true, html: (m) => rating(m.connection) }, { k: "stalls", label: "Lag spikes", html: (m) => every(perHour(m.stalls, m.minutes)) }, { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) }, COL.fps] });
+      if (a.peer_matches.length) dataTable(document.getElementById("peers"), { rows: a.peer_matches, key: "start", link: matchLink, cols: [started, { k: "server_ip", label: "Server", l: true }, { k: "loss_pct", label: "Packet loss", html: (m) => `${f2(m.loss_pct)}%` }] });
+    },
   };
 }
 
-function comparisonQuery(kind) {
-  const fields = kind === "drivers" ? ["region", "profile"] : ["region", "gpu_driver"];
-  return fields.map(k => state.compare[k] ? `&${k}=${encodeURIComponent(state.compare[k])}` : "").join("");
+const BY = { driver: ["Driver", "driver"], profile: ["Tuning profile", "tuning profile"], pc: ["PC", "PC"] };
+/** Keeps the chosen baseline while it is available, otherwise stock, then anything labelled, then the oldest. */
+function pickBaseline(by, rows) {
+  if (!rows.some((r) => r.name === state.baseline[by])) state.baseline[by] = (rows.find((r) => /^stock$/i.test(r.name)) || rows.find((r) => r.name !== "unlabelled") || rows[0])?.name || "";
+  return rows.find((r) => r.name === state.baseline[by]);
 }
-function comparisonControls(kind, options, rows, key) {
-  const selected = state.baseline[kind];
-  const defaultRow = kind === "profiles" ? (rows.find(r => /^stock$/i.test(r[key])) || rows.find(r => r[key] !== "unlabelled") || rows[0]) : rows[0];
-  if (!rows.some(r => r[key] === selected)) state.baseline[kind] = defaultRow?.[key] || "";
-  return `<div class="compare-controls">${Object.entries(options || {}).map(([field, values]) => `<label>${field === "gpu_driver" ? "Driver" : field === "region" ? "Region" : "Tuning profile"}<select data-compare="${field}"><option value="">All</option>${values.filter(Boolean).map(v => `<option value="${esc(v)}" ${state.compare[field] === v ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`).join("")}
-    ${rows.length > 1 ? `<label>Baseline<select id="baseline">${rows.map(r => `<option value="${esc(r[key])}" ${state.baseline[kind] === r[key] ? "selected" : ""}>${esc(r[key])}</option>`).join("")}</select></label>` : ""}</div>
-    <details class="comparison-note"><summary>About this comparison</summary><p>Duration-weighted match averages. Map, mode, resolution and game settings are not recorded, so these changes are observational. Missing regions are included only when Region is All.</p></details>`;
-}
-function bindComparison(kind) {
-  document.querySelectorAll("[data-compare]").forEach(el => el.onchange = () => { state.compare[el.dataset.compare] = el.value; route(); });
-  const baseline = document.getElementById("baseline");
-  if (baseline) baseline.onchange = () => { state.baseline[kind] = baseline.value; route(); };
+/** Open on the game with the most to compare, then the most matches. */
+const gameToCompare = (d) => {
+  const score = (g) => { const rows = d.rows.filter((r) => r.game === g); return rows.length * 1e6 + rows.reduce((n, r) => n + r.count, 0); };
+  return [...d.games].sort((a, b) => score(b) - score(a))[0] || "";
+};
+async function viewCompare([by = "driver", game]) {
+  if (!BY[by]) by = "driver";
+  if (game) state.compare.game = game;
+  const { game: _, ...held } = state.compare;
+  const d = await api(`/api/compare?${query({ by, ...held })}`);
+  if (!d.games.includes(state.compare.game)) state.compare.game = gameToCompare(d);
+  const rows = d.rows.filter((r) => r.game === state.compare.game).sort((a, b) => a.first - b.first), base = pickBaseline(by, rows), [title, noun] = BY[by];
+  const mixed = by !== "pc" && rows.some((r) => r.pcs.length > 1);
+  const labels = { region: "Region", profile: "Tuning profile", gpu_driver: "Driver" };
+  const cell = (k, label, f, u = "", better) => ({ k, label, opt: true, html: (r) => `${unit(f(r[k]), u)}${better == null || r === base ? "" : delta(r[k], base[k], better)}` });
+  return {
+    title: "Compare",
+    html: `${pageHead("Compare", "", filters())}
+      <div class="controls" style="margin-bottom:16px"><div class="seg" role="group" aria-label="Compare by">${Object.entries(BY).map(([k, [l]]) => `<a href="${href("compare", k)}" ${k === by ? `aria-current="true"` : ""}>${l}</a>`).join("")}</div></div>
+      ${d.games.length ? `<div class="controls" style="margin-bottom:16px"><label>Game<select id="c-game">${options(d.games.map((g) => [g, g]), state.compare.game)}</select></label>
+        ${Object.entries(d.options).map(([k, list]) => `<label>${labels[k]}<select data-held="${k}">${options([["", "All"], ...list.filter(Boolean).map((v) => [v, v])], held[k])}</select></label>`).join("")}
+        ${rows.length > 1 ? `<label>Baseline<select id="c-base">${options(rows.map((r) => [r.name, r.name]), base.name)}</select></label>` : ""}</div>
+      ${mixed ? `<div class="note"><p>These rows mix matches from more than one PC. Choose a PC at the top of the page for a fair comparison.</p></div>` : ""}
+      ${rows.length === 1 ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
+      ${rows.length > 1 ? `<section class="panel" style="margin-bottom:16px"><h3>FPS by ${noun}</h3><div class="chart tall" id="c-compare"></div></section>` : ""}
+      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No matches in this range.")}`,
+    mount() {
+      bindFilters();
+      const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onchange = () => { fn(el.value); refresh(); }; };
+      on("c-game", (v) => { state.compare.game = v; if (game) history.replaceState(null, "", href("compare", by)); });
+      on("c-base", (v) => { state.baseline[by] = v; });
+      document.querySelectorAll("[data-held]").forEach((el) => el.onchange = () => { state.compare[el.dataset.held] = el.value; refresh(); });
+      if (rows.length > 1) chart("c-compare", [["Average", "fps_avg"], ["1% low", "fps_1pct_low"], ["0.1% low", "fps_01pct_low"]].map(([n, k], i) => bar(n, rows.map((r) => r[k]), i)), { x: categories(rows.map((r) => r.name)), fromZero: true });
+      if (rows.length) dataTable(document.getElementById("rows"), { rows, key: "first", asc: true, cols: [
+        { k: "name", label: title, l: true }, { k: "count", label: "Matches" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
+        cell("fps_avg", "Avg FPS", f0, "", true), cell("fps_1pct_low", "1% low", f0, "", true), cell("fps_01pct_low", "0.1% low", f0, "", true), cell("pc_latency_ms", "PC latency", f1, " ms", false),
+        cell("gpu_clock_avg", "GPU clock", f0, " MHz"), cell("gpu_voltage_avg", "GPU voltage", fixed(3), " V"), cell("gpu_power_avg", "GPU power", f0, " W", false), cell("gpu_hotspot_avg", "Hotspot avg", f0, "°", false),
+        cell("gpu_fan_rpm_avg", "GPU fan", f0, " rpm", false), cell("cpu_power_avg", "CPU power", f0, " W", false), { k: "first", label: "Used", l: true, html: (r) => (day(r.first) === day(r.last) ? day(r.first) : `${day(r.first)} – ${day(r.last)}`) }] });
+    },
+  };
 }
 
-async function viewDrivers() {
-  const d = await api(`/api/drivers?days=${state.days}${comparisonQuery("drivers")}`);
-  const games = d.games;
-  if (!state.tab || !games.includes(state.tab)) state.tab = games[0] || "";
-  const rows = d.drivers.filter((r) => r.game === state.tab).sort((a, b) => a.first - b.first);
-  const controls = comparisonControls("drivers", d.options, rows, "gpu_driver");
-  const base = rows.find(r => r.gpu_driver === state.baseline.drivers) || {};
-  $app.innerHTML = `<div class="head"><div><h1>Drivers</h1><div class="sub">Compare recorded driver performance. Changes are against your selected baseline.</div></div>${filters({ game: false })}</div>
-    <div class="tabs">${games.map((g) => `<button aria-pressed="${g === state.tab}" class="${g === state.tab ? "on" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-    ${controls}
-    ${rows.length ? `${rows.length < 2 ? `<div class="card insight"><h2>One driver recorded</h2><p>Record matches with another driver to compare results. Current readings are shown below.</p></div>` : `<div class="card pad" style="margin-bottom:14px"><h2>${esc(state.tab)} by driver</h2><div class="chart tall" id="dc"></div></div>`}
-    <div class="card tablewrap"><table><thead><tr><th class="l">Driver</th><th>Matches</th><th>Played</th><th>Avg FPS</th><th>1% low</th><th>0.1% low</th><th>Latency</th><th>GPU busy</th><th>Dropped</th><th>Peak hotspot</th><th>GPU W</th><th class="l">In use</th></tr></thead><tbody>
-      ${rows.map((r) => { const p = base; return `<tr><td class="l">${chip(r.gpu_driver, "drv")}</td><td>${r.count}</td><td>${dur(r.minutes)}</td>
-        <td>${f0(r.fps_avg)}${pctDelta(r.fps_avg, p.fps_avg)}</td><td>${f0(r.fps_1pct_low)}${pctDelta(r.fps_1pct_low, p.fps_1pct_low)}</td><td>${f0(r.fps_01pct_low)}${pctDelta(r.fps_01pct_low, p.fps_01pct_low)}</td>
-        <td>${f1(r.display_latency_ms)} ms${pctDelta(r.display_latency_ms, p.display_latency_ms, false)}</td><td>${f2(r.gpu_busy_ms)} ms</td><td>${f2(r.dropped_pct)}%</td>
-        <td>${f0(r.gpu_hotspot_max)}°</td><td>${f0(r.gpu_power_avg)}</td><td class="l muted">${day(r.first)} – ${day(r.last)}</td></tr>`; }).join("")}
-    </tbody></table></div>` : `<div class="card empty">No matches match these filters. Try another region or tuning profile.</div>`}`;
-  bindFilters();
-  document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { state.tab = b.dataset.g; route(); });
-  bindComparison("drivers");
-  if (rows.length < 2) return;
-  chart("dc", {
-    xAxis: { type: "category", data: rows.map((r) => r.gpu_driver), axisLabel: { color: C.muted }, axisLine: { lineStyle: { color: C.line } } },
-    yAxis: [yAxis({ name: "fps" }), yAxis({ name: "ms", position: "right", splitLine: { show: false } })],
-    series: [{ name: "Avg FPS", type: "bar", barMaxWidth: 46, itemStyle: { color: C.accent, borderRadius: [6, 6, 0, 0] }, data: rows.map((r) => r.fps_avg) },
-      { name: "1% low", type: "bar", barMaxWidth: 46, itemStyle: { color: C.blue, borderRadius: [6, 6, 0, 0] }, data: rows.map((r) => r.fps_1pct_low) },
-      { name: "0.1% low", type: "bar", barMaxWidth: 46, itemStyle: { color: C.violet, borderRadius: [6, 6, 0, 0] }, data: rows.map((r) => r.fps_01pct_low) },
-      line("Display latency (ms)", rows.map((r) => r.display_latency_ms), C.amber, { yAxisIndex: 1, showSymbol: true, symbolSize: 7, smooth: false })],
-  });
+async function viewPcs() {
+  await loadPcs();
+  drawHeader();
+  const playing = (p) => state.live.find((l) => l.name === p.name);
+  return {
+    title: "PCs",
+    html: `${pageHead("PCs", "")}${state.pcs.length ? `<div id="pcs"></div><section class="panel section prose"><h2 style="margin-top:0">Add another PC</h2>${addPcSteps()}</section>` : nothing("")}`,
+    mount() {
+      if (!state.pcs.length) return;
+      dataTable(document.getElementById("pcs"), { rows: state.pcs, key: "last", cols: [
+        { k: "name", label: "Name", l: true }, { k: "status", label: "Now", l: true, v: (p) => (playing(p) ? 1 : 0), html: (p) => (playing(p) ? `<span class="rating smooth">Playing ${esc(playing(p).now.game)}</span>` : `<span class="muted">Not in a match</span>`) },
+        { k: "last", label: "Last match", html: (p) => (p.matches ? when(p.last) : "–") }, { k: "matches", label: "Matches" }, { k: "gpu", label: "GPU", l: true, opt: true, html: (p) => esc(p.gpu || "–") }, { k: "cpu", label: "CPU", l: true, opt: true, html: (p) => esc(p.cpu || "–") }] });
+    },
+  };
 }
 
-async function viewProfiles() {
-  const d = await api(`/api/profiles?days=${state.days}${comparisonQuery("profiles")}`);
-  const games = d.games;
-  if (!state.tab || !games.includes(state.tab)) state.tab = games[0] || "";
-  const rows = d.profiles.filter((r) => r.game === state.tab).sort((a, b) => a.first - b.first);
-  const controls = comparisonControls("profiles", d.options, rows, "profile");
-  const base = rows.find(r => r.profile === state.baseline.profiles);
-  const dl = (a, b, hi = true) => (base && a !== b ? pctDelta(a, b, hi) : "");
-  $app.innerHTML = `<div class="head"><div><h1>Tuning profiles</h1><div class="sub">Labels are uploaded by the Windows app. Choose Auto or a manual label in its Server settings. Changes are against ${base ? chip(base.profile, "prof") : "the first profile"}.</div></div>${filters({ game: false })}</div>
-    <div class="tabs">${games.map((g) => `<button aria-pressed="${g === state.tab}" class="${g === state.tab ? "on" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-    ${controls}
-    ${rows.length ? `${rows.length < 2 ? `<div class="card insight"><h2>One profile recorded</h2><p>Record matches with another tuning profile to compare results. Current readings are shown below.</p></div>` : `<div class="card pad" style="margin-bottom:14px"><h2>${esc(state.tab)} by profile <span class="muted">for a fair test, play the same mode a few times on each</span></h2><div class="chart tall" id="pc"></div></div>`}
-    <div class="card tablewrap"><table><thead><tr><th class="l">Profile</th><th>Matches</th><th>Played</th><th>Avg FPS</th><th>1% low</th><th>0.1% low</th><th>GPU clock</th><th>GPU V</th><th>GPU W</th><th>Hotspot avg / max</th><th>GPU fan</th><th>CPU W</th><th>CPU clock</th><th>CPU max</th><th>Latency</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td class="l">${r.profile === "unlabelled" ? `<span class="muted">unlabelled</span>` : chip(r.profile, "prof")}</td><td>${r.count}</td><td>${dur(r.minutes)}</td>
-        <td>${f0(r.fps_avg)}${dl(r.fps_avg, base.fps_avg)}</td><td>${f0(r.fps_1pct_low)}${dl(r.fps_1pct_low, base.fps_1pct_low)}</td><td>${f0(r.fps_01pct_low)}${dl(r.fps_01pct_low, base.fps_01pct_low)}</td>
-        <td>${f0(r.gpu_clock_avg)}${dl(r.gpu_clock_avg, base.gpu_clock_avg)}</td><td>${isNum(r.gpu_voltage_avg) ? r.gpu_voltage_avg.toFixed(3) : "–"}${dl(r.gpu_voltage_avg, base.gpu_voltage_avg, false)}</td>
-        <td>${f0(r.gpu_power_avg)}${dl(r.gpu_power_avg, base.gpu_power_avg, false)}</td><td>${f0(r.gpu_hotspot_avg)}° / ${f0(r.gpu_hotspot_max)}°${dl(r.gpu_hotspot_avg, base.gpu_hotspot_avg, false)}</td>
-        <td>${f0(r.gpu_fan_rpm_avg)}${dl(r.gpu_fan_rpm_avg, base.gpu_fan_rpm_avg, false)}</td><td>${f0(r.cpu_power_avg)}${dl(r.cpu_power_avg, base.cpu_power_avg, false)}</td>
-        <td>${f0(r.cpu_clock_eff_avg)}</td><td>${f0(r.cpu_temp_max)}°</td><td>${f1(r.display_latency_ms)} ms${dl(r.display_latency_ms, base.display_latency_ms, false)}</td></tr>`).join("")}
-    </tbody></table></div>` : `<div class="card empty">No matches in this range.</div>`}`;
-  bindFilters();
-  document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { state.tab = b.dataset.g; route(); });
-  bindComparison("profiles");
-  if (rows.length < 2) return;
-  chart("pc", {
-    xAxis: { type: "category", data: rows.map((r) => r.profile), axisLabel: { color: C.muted }, axisLine: { lineStyle: { color: C.line } } },
-    grid: { left: 46, right: 100, top: 55, bottom: 30 },
-    legend: { type: "scroll", top: 0, left: 0, right: 0, textStyle: { color: C.muted, fontSize: 12 } },
-    yAxis: [yAxis({ name: "fps" }), yAxis({ name: "W", position: "right", splitLine: { show: false } }), yAxis({ name: "°C", position: "right", offset: 50, splitLine: { show: false } })],
-    series: [{ name: "Avg FPS", type: "bar", barMaxWidth: 46, itemStyle: { color: C.accent, borderRadius: [6, 6, 0, 0] }, data: rows.map((r) => r.fps_avg) },
-      { name: "1% low", type: "bar", barMaxWidth: 46, itemStyle: { color: C.blue, borderRadius: [6, 6, 0, 0] }, data: rows.map((r) => r.fps_1pct_low) },
-      line("GPU power (W)", rows.map((r) => r.gpu_power_avg), C.amber, { yAxisIndex: 1, showSymbol: true, symbolSize: 7, smooth: false }),
-      line("Hotspot avg (°C)", rows.map((r) => r.gpu_hotspot_avg), C.red, { yAxisIndex: 2, showSymbol: true, symbolSize: 7, smooth: false })],
-  });
+async function viewHelp() {
+  return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
+    <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for 50 milliseconds or more. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
+    <p>“Every 1m 12s” is how often they happened on average. At most one is counted per second. “Longest” is the longest the server was quiet for.</p>
+    <h2>Connection</h2><p><b>Smooth</b> means fewer than one lag spike a minute. <b>Some lag</b> means one to two a minute. <b>Rough</b> means two or more a minute, or at least 60 lost packets an hour. Matches under three minutes aren’t rated.</p>
+    <p>PlayScope sees what arrives at your PC. It can’t tell whether the game server, your internet provider or your home network caused a problem. Spikes on every server point towards your side; spikes in one region point towards that region.</p>
+    <h2>Lost packets and packet loss</h2><p>Updates that never arrived, estimated from gaps in the stream. Packet loss is the share of all updates that went missing. It needs a recent version of the Windows app, so older matches only have a count.</p>
+    <h2>FPS, 1% low and 0.1% low</h2><p>The 1% low is the frame rate during the slowest 1% of a match. It shows stutter better than the average does. Over several matches, these are averages of each match’s figure, with longer matches counting for more.</p>
+    <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
+    <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
+    <h2>Held back by</h2><p>If the GPU is busy for nearly all of each frame, it sets the frame rate, and lower graphics settings will help. If the CPU is, they mostly won’t.</p>
+    <h2>Regions</h2><p>Regions come from the address ranges Google Cloud and Vultr publish, refreshed daily. That’s where the server is hosted, which may not match the region name your game shows.</p>
+    <p>A region is called out on the Network page only if it has at least 3 matches, 30 minutes and 2 sessions, loses at least 60 packets an hour, and loses at least 3 times as many as the best region for that game. It must still do so with its worst match left out.</p>
+    <h2>Server advice</h2><p>Advice is about single server addresses. Many games hand you a new one each match, so “Insufficient history” is normal. Judging one takes at least 3 measured matches, 15 minutes and 2 sessions.</p>
+    <p><b>No repeated issues:</b> no match reached 1% packet loss. <b>Watch:</b> loss was seen, but not enough to blame this server.</p>
+    <p><b>Consider blocking</b> needs at least 5 matches and 30 minutes with a packet loss percentage, covering 80% of the time played there. Two-thirds of those matches must reach 1% loss, across 3 sessions. Other servers must also have done clearly better in the same sessions: at most 0.2% loss, at least 3 times less and 0.5 points lower, for the same game, tuning and driver within 90 minutes. That must hold in at least 2 sessions and two-thirds of those compared.</p>
+    <p>Ping, lag spikes and FPS never lead to blocking advice, and PlayScope never blocks anything itself.</p>
+    <h2>Tuning profiles</h2><p>The Windows app labels each match. On Auto it reads AMD’s driver settings when the match starts; otherwise it uses the label you chose. “Unknown” means it couldn’t confirm the settings. The label says nothing about CPU tuning or stability.</p></article>`, mount() {} };
 }
 
 // ---------- router ----------
-async function route() {
-  disposeCharts();
-  const [, page, id] = (location.hash || "#/").split("/");
-  const r = page || "overview";
-  document.querySelectorAll("#nav a").forEach(a => {
-    const active = a.dataset.r === r || (r === "session" && a.dataset.r === "overview") || (r === "match" && a.dataset.r === "matches");
-    a.classList.toggle("on", active);
-    if (active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-  });
-  $app.innerHTML = `<div class="loading">Loading…</div>`;
-  try {
-    if (r === "overview") await viewOverview();
-    else if (r === "session") await viewSession(id);
-    else if (r === "match") await viewMatch(id);
-    else if (r === "matches") await viewMatches();
-    else if (r === "games") await viewGames();
-    else if (r === "network") await viewNetwork();
-    else if (r === "drivers") await viewDrivers();
-    else if (r === "profiles") await viewProfiles();
-    else location.hash = "#/";
-  } catch (e) {
-    $app.innerHTML = `<div class="error">Couldn't load this page: ${esc(e.message)}</div>`;
-  }
-  window.scrollTo(0, 0);
+const VIEWS = { overview: viewOverview, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, help: viewHelp };
+const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
+function parseHash(hash) {
+  const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+  return { page: page || "overview", args };
 }
-document.querySelector(".skip").addEventListener("click", e => { e.preventDefault(); $app.focus(); $app.scrollIntoView(); });
-document.querySelectorAll("#nav a").forEach(a => a.insertAdjacentHTML("afterbegin", icon(a.dataset.r)));
-window.addEventListener("hashchange", route);
-route();
-pollLive();
-liveTimer = setInterval(pollLive, 2000);
+const currentPage = () => parseHash(location.hash).page;
+let visit = 0;
+async function route({ keepScroll = false } = {}) {
+  const mine = ++visit, { page, args } = parseHash(location.hash), app = document.getElementById("app");
+  if (!Object.hasOwn(VIEWS, page)) { location.replace(Object.hasOwn(MOVED, page) ? MOVED[page] : "#/"); return; }
+  app.setAttribute("aria-busy", "true");
+  let view;
+  try { view = await VIEWS[page](args); } catch (e) {
+    view = { title: "Error", html: `<div class="note" role="alert"><p><b>This page couldn’t load.</b></p><p>${esc(e.message)}</p><p><button type="button" class="btn" id="retry">Try again</button></p></div>`, mount() { document.getElementById("retry").onclick = () => refresh(); } };
+  }
+  if (mine !== visit) return; // a newer navigation owns the page
+  charts.forEach((c) => c.dispose());
+  charts = [];
+  const focused = keepScroll && document.activeElement?.id;
+  document.title = `${view.title} · PlayScope`;
+  document.querySelectorAll("#nav a").forEach((a) => { if (a.dataset.page === (view.page || page)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  app.innerHTML = view.html;
+  app.removeAttribute("aria-busy");
+  view.mount();
+  if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  if (!keepScroll) window.scrollTo(0, 0);
+}
+/** Reload the current page's data after a filter change, without losing your place. */
+const refresh = () => route({ keepScroll: true });
+
+async function start() {
+  readInk();
+  document.querySelector(".skip").onclick = (e) => { e.preventDefault(); document.getElementById("app").focus(); };
+  window.addEventListener("hashchange", () => route());
+  window.addEventListener("resize", () => charts.forEach((c) => c.resize()));
+  document.addEventListener("visibilitychange", pollLive);
+  try { await loadPcs(); drawHeader(); } catch { drawHeader(true); }
+  await route();
+  pollLive();
+  setInterval(pollLive, 2000);
+}
+if (typeof echarts !== "undefined") start(); // the tests load this file without a page

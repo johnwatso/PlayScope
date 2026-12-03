@@ -19,32 +19,30 @@ class ComparisonTests(unittest.TestCase):
                         {**match(4000), "gpu_driver": "B", "region": ""}]
 
     def test_filters_apply_before_aggregation_and_preserve_options(self):
-        data = server.comparison_data(self.matches, "gpu_driver", {"profile": ["stock"], "region": ["Melbourne"]})
-        self.assertEqual(len(data["drivers"]), 1)
-        self.assertEqual(data["drivers"][0]["count"], 2)
+        data = server.comparison_data(self.matches, "driver", {"profile": ["stock"], "region": ["Melbourne"]})
+        self.assertEqual(len(data["rows"]), 1)
+        self.assertEqual(data["rows"][0]["count"], 2)
         self.assertEqual(data["options"]["profile"], ["stock", "undervolt"])
         self.assertIn("", data["options"]["region"])
         self.assertEqual(data["games"], ["The Finals"])
 
     def test_profile_filter_can_hold_driver_constant(self):
         data = server.comparison_data(self.matches, "profile", {"gpu_driver": ["A"]})
-        self.assertEqual([p["profile"] for p in data["profiles"]], ["stock"])
-        self.assertEqual(data["profiles"][0]["count"], 2)
+        self.assertEqual([p["profile"] for p in data["rows"]], ["stock"])
+        self.assertEqual(data["rows"][0]["count"], 2)
 
     def test_empty_comparison_still_has_recoverable_filter_options(self):
-        data = server.comparison_data(self.matches, "gpu_driver", {"region": ["Singapore"]})
-        self.assertEqual(data["drivers"], [])
+        data = server.comparison_data(self.matches, "driver", {"region": ["Singapore"]})
+        self.assertEqual(data["rows"], [])
         self.assertIn("Melbourne", data["options"]["region"])
 
-    def test_summary_reports_missing_latency_coverage(self):
-        self.matches[0]["pm_display_latency_avg"] = 4
-        self.matches[1]["pm_until_displayed_ms_avg"] = 6
-        self.matches[1]["pm_click_to_photon_latency_ms_avg"] = 0
-        summary = server.summary(self.matches)
-        self.assertEqual(summary["display_latency_count"], 2)
-        self.assertEqual(summary["click_to_photon_count"], 1)
-        self.assertEqual(summary["display_latency_ms"], 5)
-        self.assertEqual(summary["click_to_photon_ms"], 0)
+    def test_different_latency_measurements_are_never_substituted(self):
+        self.matches[0]["pm_until_displayed_ms_avg"] = 4
+        self.matches[1]["pm_pc_latency_ms_avg"] = 14
+        s = server.summary(self.matches)
+        self.assertEqual((s["until_displayed_ms"], s["pc_latency_ms"], s["display_latency_ms"]), (4, 14, None))
+        self.assertNotIn("pm_display_latency_avg", self.matches[0])
+
 
     def test_trend_includes_end_times_to_distinguish_long_matches_from_breaks(self):
         trend = server.grouped(self.matches, "game")[0]["trend"]
@@ -63,7 +61,7 @@ class CollectorLabelTests(unittest.TestCase):
         from unittest.mock import patch
         row = dict(_time="2026-12-01T00:00:00Z", game="Test", profile="stock", tuning_voltage_mv="-80")
         with patch.object(server, "flux", side_effect=[[row], []]):
-            result = server.match_detail(1000)
+            result = server.match_detail("1000")
         self.assertEqual(result["match"]["profile"], "stock")
         self.assertEqual(result["match"]["tuning_voltage_mv"], "-80")
 
@@ -236,6 +234,71 @@ class AssessmentTests(unittest.TestCase):
         m={**match(1000),'rx_packets':9990,'lost_packets':10,'ping_attempts':10,'ping_samples':5,'ping_sum_ms':0}
         metrics=server.network_metrics([m])
         self.assertEqual(metrics,{'loss_pct':0.1,'ping_ms':0,'ping_coverage_pct':50})
+
+
+class PcTests(unittest.TestCase):
+    def row(self, **tags):
+        return dict(_time="2026-12-01T00:00:00Z", game="Test", minutes=10, stalls=0, **tags)
+
+    def load(self, *rows):
+        from unittest.mock import patch
+        with patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]), patch.object(server, "DEFAULT_PC", "Lumi"):
+            return server.matches(None), server.pcs()
+
+    def test_two_pcs_starting_in_the_same_second_stay_separate(self):
+        ms, pcs = self.load(self.row(), self.row(pc="Living room"))
+        self.assertEqual([m["id"] for m in ms], [1796083200, "1796083200~Living room"])
+        self.assertEqual(server.parse_match_id("1796083200~Living room"), (1796083200, "Living room"))
+        self.assertEqual({p["name"] for p in pcs}, {"Lumi", "Living room"})
+        self.assertEqual(len(server.sessions_of(ms)), 2)
+
+    def test_untagged_history_joins_the_default_pc_whatever_its_case(self):
+        _, pcs = self.load(self.row(), {**self.row(pc="LUMI"), "_time": "2026-12-02T00:00:00Z"})
+        self.assertEqual([(p["name"], p["matches"]) for p in pcs], [("Lumi", 2)])
+
+    def test_names_that_look_like_numbers_stay_text(self):
+        import io
+        from unittest.mock import patch
+        csv = b",result,table,pc,gpu_driver,fps_avg\r\n,_result,0,007,566.30,200\r\n\r\n"
+        with patch.object(server.urllib.request, "urlopen", return_value=io.BytesIO(csv)):
+            self.assertEqual(server.flux("x"), [{"pc": "007", "gpu_driver": "566.30", "fps_avg": 200}])
+
+    def test_previous_session_must_match_pc_games_driver_and_profile(self):
+        ms = [{**match(1000), "pc": "A"}, {**match(50000), "pc": "B"}, {**match(90000), "pc": "A"}]
+        self.assertEqual(server.session_detail(ms, "90000")["previous"]["id"], 1000)
+        ms[0]["gpu_driver"] = "older"
+        self.assertIsNone(server.session_detail(ms, "90000")["previous"])
+        self.assertIsNone(server.session_detail(ms, "1"))
+
+    def test_comparison_by_pc_and_the_pcs_behind_each_row(self):
+        ms = [{**match(1000), "pc": "A"}, {**match(2000), "pc": "B"}]
+        self.assertEqual({r["name"] for r in server.comparison_data(ms, "pc", {})["rows"]}, {"A", "B"})
+        self.assertEqual(server.comparison_data(ms, "driver", {})["rows"][0]["pcs"], ["A", "B"])
+
+
+class ConnectionTests(unittest.TestCase):
+    def test_rating_uses_lag_spikes_and_lost_packets(self):
+        rate = lambda stalls, lost=0, minutes=10: server.connection({"minutes": minutes, "stalls": stalls, "lost_packets": lost})
+        self.assertEqual([rate(9), rate(10), rate(20), rate(0, lost=10)], ["smooth", "some", "rough", "rough"])
+        self.assertIsNone(rate(5, minutes=2))
+        self.assertIsNone(server.connection({"minutes": 10}))
+
+    def regions(self, singapore):
+        ms = []
+        for i in range(4):
+            start = 1000 + i * 20000
+            ms.append({**match(start), "server": "1.1.1.1:1", "region": "Melbourne", "lost_packets": 1, "stalls": 2})
+            ms.append({**match(start + 700), "server": "8.8.8.8:1", "region": "Singapore", "lost_packets": singapore[i], "stalls": 30})
+        return {r["region"]: r for r in server.region_networks(ms)}
+
+    def test_a_region_that_repeatedly_loses_packets_is_called_out(self):
+        r = self.regions([40, 40, 40, 40])
+        self.assertEqual(r["Singapore"]["finding"], {"region": "Melbourne", "lost_per_hour": 6, "count": 4, "worst_match_share": 25})
+        self.assertIsNone(r["Melbourne"]["finding"])
+        self.assertEqual((r["Singapore"]["rough"], r["Singapore"]["rated"]), (4, 4))
+
+    def test_one_bad_match_is_not_a_regional_problem(self):
+        self.assertIsNone(self.regions([500, 0, 0, 0])["Singapore"]["finding"])
 
 
 if __name__ == "__main__":

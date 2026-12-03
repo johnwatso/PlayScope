@@ -19,6 +19,13 @@
 - Diagnostic metadata and available fan timelines in match details. Sensor-read timing is recorded to evaluate overhead on the PC. New diagnostic fields require an updated Windows collector; historical matches are unchanged.
 - Added dashboard aggregation/helper checks and PowerShell inventory checks to release validation.
 
+- Several gaming PCs can share one dashboard. Each PC has a name in Server settings (the Windows computer name by default), uploaded as a `pc` tag. Adds a PC picker, a PCs page, comparison by PC, per-PC sessions and simultaneous live matches. Set `DEFAULT_PC_NAME` to name matches uploaded by earlier versions. Needs the updated Windows app on each PC.
+- Rebuilt the web interface: plainer layout, one text and colour system with nothing below 12px, no external fonts, and charts with a single axis each. Drivers and Profiles are now one Compare page; old links redirect.
+- "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s") with a Smooth / Some lag / Rough rating per match and a timeline whose bar height is how long the server went quiet. Stored field names are unchanged.
+- Network leads with regions and points out one that repeatedly loses far more packets than another.
+- Fixed: a PC status light that was always green, latency labelled as display latency when that was not measured, averages skewed by a few odd mouse-click readings, chart zoom that didn't work as described, and slow pages replacing the one you had moved on to.
+- Database errors in the dashboard now say which setting to check.
+
 ## 0.5.1
 
 The first packaged PlayScope release brings the former Hopwatch Windows collector and Gamestats dashboard together under one name.

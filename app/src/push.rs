@@ -4,6 +4,7 @@
 //     org=home
 //     bucket=hopwatch
 //     token=<write-only token>
+//     pc=<name shown in the dashboard; the Windows computer name if empty>
 // Re-read before every send, so edits apply without restarting. If the server can't be reached, rows wait
 // in push-queue.lp and go out later (Influx overwrites identical points, so a resend never duplicates).
 // The CSV files stay the record of truth; this never blocks the sampler.
@@ -19,7 +20,7 @@ const QUEUE_CAP: u64 = 50 << 20; // 50 MB of queued rows (days of play) before n
 const BATCH: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub host: String, pub port: u16, pub org: String, pub bucket: String, pub token: String }
+pub struct Config { pub host: String, pub port: u16, pub org: String, pub bucket: String, pub token: String, pub pc: String }
 
 pub fn parse_config(text: &str) -> Option<Config> {
     let get = |k: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string());
@@ -28,13 +29,24 @@ pub fn parse_config(text: &str) -> Option<Config> {
     let hp = url.strip_prefix("http://")?.trim_end_matches('/');
     let (host, port) = match hp.rsplit_once(':') { Some((h, p)) => (h.to_string(), p.parse().ok()?), None => (hp.to_string(), 80) };
     let token = get("token").filter(|t| !t.is_empty())?;
-    Some(Config { host, port, org: get("org")?, bucket: get("bucket")?, token })
+    Some(Config { host, port, org: get("org")?, bucket: get("bucket")?, token,
+        pc: get("pc").filter(|p| !p.is_empty()).unwrap_or_else(computer_name) })
 }
+
+/// What this PC is called in the dashboard unless the user picks a name.
+pub fn computer_name() -> String { std::env::var("COMPUTERNAME").unwrap_or_default().trim().to_string() }
 
 // ---------- line protocol ----------
 
 fn esc_tag(s: &str) -> String { s.replace('\\', "\\\\").replace(',', "\\,").replace('=', "\\=").replace(' ', "\\ ") }
 fn esc_str(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
+
+/// Adds the pc tag to a finished line, so several PCs can share a bucket without overwriting each other.
+/// Done here, once, because every upload passes through and measurement names never contain a comma or space.
+fn with_pc(line: &str, pc: &str) -> String {
+    let at = line.find([',', ' ']).unwrap_or(line.len());
+    if pc.is_empty() { line.to_string() } else { format!("{},pc={}{}", &line[..at], esc_tag(pc), &line[at..]) }
+}
 
 pub enum F<'a> { I(i64), N(f64), S(&'a str) }
 
@@ -130,6 +142,8 @@ fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
             *state.lock().unwrap() = State::default();
             continue;
         };
+        // Tag before sending or parking on disk. Rows already in the queue were tagged when they were parked.
+        for l in &mut pending { *l = with_pc(l, &cfg.pc) }
         let mut err = String::new();
         // Older queued rows first, while the server answers; back off 30 s after a failure.
         if Instant::now() >= next_try {
@@ -184,6 +198,16 @@ mod tests {
         assert!(parse_config("url=http://x:1\norg=a\nbucket=b\ntoken=t\nenabled=false").is_none());
         assert!(parse_config("url=https://x:1\norg=a\nbucket=b\ntoken=t").is_none()); // https not supported
         assert!(parse_config("org=a").is_none());
+    }
+
+    #[test]
+    fn pc_name_comes_from_settings_and_is_tagged_once_per_line() {
+        let base = "url=http://x:1\norg=a\nbucket=b\ntoken=t\n";
+        assert_eq!(parse_config(&format!("{base}pc=Living room\n")).unwrap().pc, "Living room");
+        assert_eq!(parse_config(&format!("{base}pc=\n")).unwrap().pc, computer_name());
+        assert_eq!(with_pc("hopwatch_match,game=The\\ Finals fps=1 5", "Living room"), "hopwatch_match,pc=Living\\ room,game=The\\ Finals fps=1 5");
+        assert_eq!(with_pc("hopwatch_match fps=1 5", "A,b=c"), "hopwatch_match,pc=A\\,b\\=c fps=1 5");
+        assert_eq!(with_pc("hopwatch_match fps=1 5", ""), "hopwatch_match fps=1 5");
     }
 
     #[test]

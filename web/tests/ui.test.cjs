@@ -3,57 +3,51 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
-const context = vm.createContext({ document: {getElementById: () => ({})}, window: {addEventListener() {}}, localStorage: {getItem() {return null;}} });
-vm.runInContext(source.slice(0, source.indexOf('document.querySelector(".skip").addEventListener')), context);
-const run = expression => vm.runInContext(expression, context);
+const context = vm.createContext({ localStorage: { getItem: () => null }, URLSearchParams, Intl });
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), context);
+const run = (expression) => vm.runInContext(expression, context);
+const json = (expression) => JSON.parse(JSON.stringify(run(expression)));
 
+test('rates read as how often something happened', () => {
+  assert.deepEqual(json('[null, 0, 400, 50, 60, 2].map(every)'), ['–', 'none', 'every 9s', 'every 1m 12s', 'every 1m', 'every 30m']);
+  assert.equal(run('perHour(5, 0)'), null);
+});
+test('a short or unrated match is not called smooth', () => {
+  assert.ok(!run('rating(null)').includes('Smooth'));
+  assert.ok(run('rating("rough")').includes('Rough'));
+});
 test('trend breaks after a session gap, using match end rather than start', () => {
-  const result = JSON.parse(JSON.stringify(run('trendPoints([[1000,200,150,5000],[6000,210,160,6500],[10000,190,140,10500]],1)')));
-  assert.deepEqual(result, [[1000000,200],[6000000,210],[6500001,null],[10000000,190]]);
+  assert.deepEqual(json('trendPoints([[1000,200,150,5000],[6000,210,160,6500],[10000,190,140,10500]],1,2700)'),
+    [[1000000, 200], [6000000, 210], [6500001, null], [10000000, 190]]);
 });
-test('missing input latency does not infer absence of input', () => {
-  assert.equal(run('c2p(null)'), 'Mouse click latency unavailable');
-  assert.equal(run('c2p(0)'), 'Mouse click→display 0.0 ms');
+test('game charts space matches evenly by default and can show elapsed time', () => {
+  const g = '{trend:[[1000,200,150,1100],[200000,210,160,200100]]}';
+  assert.equal(run(`gameTrend(${g},45,"matches").x.data.length`), 2);
+  assert.equal(run(`gameTrend(${g},45,"time").series[0].data[1][1]`), null);
 });
-test('comparison baseline defaults to stock and recovers when filtered out', () => {
-  run('comparisonControls("profiles", {}, [{profile:"undervolt"},{profile:"stock"}], "profile")');
-  assert.equal(run('state.baseline.profiles'), 'stock');
-  run('comparisonControls("profiles", {}, [{profile:"undervolt"}], "profile")');
-  assert.equal(run('state.baseline.profiles'), 'undervolt');
+test('missing values sort last in both directions', () => {
+  assert.deepEqual(json('[true,false].map((asc) => sortRows([null,2,1].map((v) => ({v})), (r) => r.v, asc).map((r) => r.v))'), [[1, 2, null], [2, 1, null]]);
 });
-test('callouts escape game names and diagnostic inventory escapes metadata', () => {
-  const output = run('observations([{id:1,start:1000,game:"<img src=x>",minutes:5,lost_packets:20,stalls:2}])');
-  assert.ok(output.includes('&lt;img src=x&gt;'));
-  assert.ok(!output.includes('<img src=x>'));
-  assert.ok(run('diagnosticsPanel({cpu:"<script>"})').includes('&lt;script&gt;'));
+test('baseline defaults to stock and recovers when filtered out', () => {
+  assert.equal(run('pickBaseline("profile", [{name:"undervolt"},{name:"stock"}]).name'), 'stock');
+  assert.equal(run('pickBaseline("profile", [{name:"undervolt"}]).name'), 'undervolt');
 });
-test('old matches have a clear diagnostic inventory state', () => {
-  assert.ok(run('diagnosticsPanel({})').includes('This match predates diagnostic inventory'));
+test('compare opens on the game with something to compare', () => {
+  assert.equal(run('gameToCompare({games:["A","B"],rows:[{game:"A",count:50},{game:"B",count:2},{game:"B",count:2}]})'), 'B');
 });
-
-test('game charts omit inactive days by default and preserve an elapsed-time option', () => {
-  const option = run('gameTrendOption({game:"Test",trend:[[1000,200,150,1100],[200000,210,160,200100]]},45,"matches")');
-  assert.equal(option.xAxis.type, 'category');
-  assert.equal(option.xAxis.data.length, 2);
-  assert.equal(option.series[0].data.length, 2);
-  const timed = run('gameTrendOption({game:"Test",trend:[[1000,200,150,1100],[200000,210,160,200100]]},45,"time")');
-  assert.equal(timed.xAxis.type, 'time');
-  assert.equal(timed.series[0].data[1][1], null);
+test('names from the database are escaped in text and links', () => {
+  assert.ok(run('pcFacts({cpu:"<script>"})').includes('&lt;script&gt;'));
+  assert.ok(run('findingText({game:"<img src=x>",region:"R",count:3,finding:{region:"S",count:3}})').includes('&lt;img src=x&gt;'));
+  assert.ok(run('verdict({status:"insufficient",label:"<script>"})').includes('&lt;script&gt;'));
+  assert.deepEqual(json('parseHash(href("match", "5~Living room/2"))'), { page: 'match', args: ['5~Living room/2'] });
 });
-
-test('server ordering prioritises avoidance evidence without penalising missing ping', () => {
-  const result=run('sortedServers([{count:1,last:1,assessment:{priority:1},network_metrics:{loss_pct:null,ping_ms:null}},{count:5,last:2,assessment:{priority:3},network_metrics:{loss_pct:2,ping_ms:null}},{count:5,last:3,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:0}}],"worst")');
-  assert.equal(result[0].assessment.priority,3);
-  assert.equal(result[2].assessment.priority,0);
-  const best=run('sortedServers([{count:5,last:1,assessment:{priority:2},network_metrics:{loss_pct:2,ping_ms:10}},{count:5,last:1,assessment:{priority:0},network_metrics:{loss_pct:0,ping_ms:null}}],"best")');
-  assert.equal(best[0].assessment.priority,0);
+test('a PC that is playing its first match is listed before the match is saved', () => {
+  assert.deepEqual(json('mergePcs([{name:"A"}], [{name:"A",now:{t:1}},{name:"B",now:{t:2}}]).map((p) => p.name)'), ['A', 'B']);
 });
-test('recommendations explain their status without invented health percentages', () => {
-  const output=run('serverAssessment({status:"avoid",label:"Consider blocking",matches:6,sessions:3})');
-  assert.ok(output.includes('Consider blocking'));
-  assert.ok(output.includes('6 measured matches'));
-  assert.ok(!output.includes('/100'));
-  assert.ok(!output.includes('score-track'));
-  assert.ok(run('serverAssessment({status:"insufficient",label:"<script>",matches:1,sessions:1})').includes('&lt;script&gt;'));
+test('charts have one y axis, and a legend only when there is more than one series', () => {
+  assert.equal(run('Array.isArray(chartOption([line("a",[],0)]).yAxis)'), false);
+  assert.deepEqual(json('[chartOption([line("a",[],0)]).legend.show, chartOption([line("a",[],0),line("b",[],1)]).legend.show]'), [false, true]);
+});
+test('servers worth attention come first and missing ping is not a penalty', () => {
+  assert.ok(run('serverConcern({count:5,assessment:{priority:3},flag_reasons:[]}) > serverConcern({count:900,assessment:{priority:1},flag_reasons:["x"]})'));
 });

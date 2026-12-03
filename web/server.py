@@ -1,8 +1,9 @@
 """PlayScope web: read-only InfluxDB queries and a static UI. Tuning labels come from the collector. Python stdlib only.
 
-Data comes from PlayScope (formerly Hopwatch) on Lumi (hopwatch_match = one row per match, hopwatch_second = one row per second).
-Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN.
-Run locally: INFLUX_URL=http://192.168.1.10:8086 INFLUX_TOKEN=... python3 server.py
+Data comes from the PlayScope Windows app on each gaming PC (hopwatch_match = one row per match, hopwatch_second = one row per second).
+Each PC tags its rows with pc=<name>. Rows from collectors that predate the tag are shown as DEFAULT_PC_NAME.
+Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME.
+Run locally: INFLUX_URL=http://localhost:8086 INFLUX_TOKEN=... python3 server.py
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 sys.path.insert(0, str(Path(__file__).parent))
 import regions
 
@@ -29,6 +30,7 @@ TOKEN = os.environ.get("INFLUX_TOKEN", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
+DEFAULT_PC = os.environ.get("DEFAULT_PC_NAME", "").strip() or "Gaming PC"  # name for rows uploaded before PCs were tagged
 STATIC = Path(__file__).parent / "static"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
@@ -53,9 +55,13 @@ def flux(query: str) -> list[dict]:
             for k, v in row.items():
                 if k in ("", "result", "table", "_start", "_stop", "_measurement") or v == "" or k is None:
                     continue
-                out[k] = num(v)
+                out[k] = v if k in TEXT else num(v)
             rows.append(out)
     return rows
+
+
+# Names that can look like numbers: a PC called 007, or NVIDIA driver 566.30.
+TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version"}
 
 
 def num(v: str):
@@ -76,31 +82,93 @@ def to_unix(t) -> int:
     return int(datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp())
 
 
+# ---------- PCs ----------
+
+def pc_name(tag) -> str:
+    """Display name for a pc tag. The default name also claims a tag that differs only by case, so a PC that
+    starts tagging its uploads as its Windows name (LUMI) stays joined to its older, untagged history (Lumi)."""
+    tag = str(tag or "").strip()
+    return DEFAULT_PC if not tag or tag.casefold() == DEFAULT_PC.casefold() else tag
+
+
+def match_id(start: int, tag) -> str | int:
+    # Two PCs can start a match in the same second, so the tag is part of the identity. Untagged ids keep their old links.
+    return f"{start}~{tag}" if tag not in (None, "") else start
+
+
+def parse_match_id(mid: str) -> tuple[int, str]:
+    start, _, tag = mid.partition("~")
+    return int(start), tag
+
+
+def pc_filter(tag) -> str:
+    return f'r.pc == {q(tag)}' if tag not in (None, "") else 'not exists r.pc'
+
+
+def pcs() -> list[dict]:
+    """Every PC that has recorded a match, most recently played first."""
+    out: dict[str, dict] = {}
+    for m in matches(None):  # oldest first, so the latest hardware wins
+        p = out.setdefault(m["pc"], {"name": m["pc"], "matches": 0, "last": 0, "gpu": None, "cpu": None})
+        p["matches"] += 1
+        p["last"] = max(p["last"], m["end"])
+        for k in ("gpu", "cpu"):
+            p[k] = m.get(k) or p[k]
+    return sorted(out.values(), key=lambda p: -p["last"])
+
+
 # ---------- matches, sessions, groups ----------
 
-def matches(days: float | None = None, game: str | None = None) -> list[dict]:
+def normalise(m: dict) -> dict:
+    tag = m.get("pc")
+    m["start"] = to_unix(m.pop("_time"))
+    m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
+    m["id"] = match_id(m["start"], tag)
+    m["pc"] = pc_name(tag)
+    m.setdefault("region", "")
+    m["gpu_driver"] = str(m.get("gpu_driver") or "unknown")
+    m["profile"] = str(m.get("profile") or "unlabelled")
+    regions.enrich(m)
+    m["connection"] = connection(m)
+    return m
+
+
+def matches(days: float | None = None) -> list[dict]:
     rng = f"-{int(days * 86400)}s" if days else "0"
-    filt = f' and r.game == {q(game)}' if game else ""
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
-      |> filter(fn: (r) => r._measurement == "hopwatch_match"{filt})
+      |> filter(fn: (r) => r._measurement == "hopwatch_match")
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
-    for m in rows:
-        m["start"] = to_unix(m.pop("_time"))
-        m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
-        m["id"] = m["start"]
-        m.setdefault("region", "")
-        m.setdefault("gpu_driver", "unknown")
-        m["profile"] = m.get("profile") or "unlabelled"
-        regions.enrich(m)
-    return rows
+    return [normalise(m) for m in rows]
+
+
+def rate(count, minutes):
+    """Events per hour, or None without a usable duration."""
+    return count * 60 / minutes if minutes else None
+
+
+# A lag spike is a second in which the game server went quiet for 50 ms or more (the collector's "stall").
+# Same limits as the default diagnostic rules: 2 spikes a minute, or 60 lost packets an hour.
+ROUGH_SPIKES, SOME_SPIKES, ROUGH_LOSS = 120.0, 60.0, 60.0
+
+
+def connection(m: dict) -> str | None:
+    """smooth / some / rough, in terms of what a player would notice. None when there is too little to judge."""
+    minutes = m.get("minutes")
+    if not isinstance(minutes, (int, float)) or minutes < 3 or not isinstance(m.get("stalls"), (int, float)):
+        return None
+    spikes, lost = rate(m["stalls"], minutes), rate(m.get("lost_packets") or 0, minutes)
+    return "rough" if spikes >= ROUGH_SPIKES or lost >= ROUGH_LOSS else "some" if spikes >= SOME_SPIKES else "smooth"
 
 
 def sessions_of(ms: list[dict]) -> list[dict]:
-    out, cur = [], None
+    """Play sessions, kept separate per PC: two people playing at once are two sessions."""
+    out, current = [], {}
     for m in sorted(ms, key=lambda m: m["start"]):
+        pc = m.get("pc", DEFAULT_PC)
+        cur = current.get(pc)
         if cur is None or m["start"] - cur["end"] > SESSION_GAP:
-            cur = {"id": m["start"], "start": m["start"], "end": m["end"], "matches": []}
+            cur = current[pc] = {"id": m["id"], "pc": pc, "start": m["start"], "end": m["end"], "matches": []}
             out.append(cur)
         cur["matches"].append(m)
         cur["end"] = max(cur["end"], m["end"])
@@ -110,6 +178,17 @@ def sessions_of(ms: list[dict]) -> list[dict]:
         s["drivers"] = sorted({str(m["gpu_driver"]) for m in s["matches"]})
         s["profiles"] = sorted({str(m["profile"]) for m in s["matches"]})
     return sorted(out, key=lambda s: -s["start"])
+
+
+def session_detail(ms: list[dict], sid: str) -> dict | None:
+    """A session, plus the last earlier one on the same PC with the same games, drivers and profiles."""
+    every = sessions_of(ms)
+    s = next((s for s in every if str(s["id"]) == sid), None)
+    if s is None:
+        return None
+    like = lambda x: (x["pc"], x["games"], x["drivers"], x["profiles"])
+    prev = next((p for p in every if p["start"] < s["start"] and like(p) == like(s)), None)
+    return {**s, "previous": {k: v for k, v in prev.items() if k != "matches"} if prev else None}
 
 
 def wavg(ms, key):
@@ -123,9 +202,6 @@ def wavg(ms, key):
 
 def summary(ms: list[dict]) -> dict:
     minutes = sum(float(m.get("minutes") or 0) for m in ms)
-    lat = [m for m in ms if m.get("pm_display_latency_avg") is not None or m.get("pm_until_displayed_ms_avg") is not None]
-    for m in lat:
-        m.setdefault("pm_display_latency_avg", m.get("pm_until_displayed_ms_avg"))
     return {
         "count": len(ms),
         "minutes": round(minutes, 1),
@@ -136,10 +212,10 @@ def summary(ms: list[dict]) -> dict:
         "dropped_pct": wavg(ms, "dropped_pct"),
         "gpu_busy_ms": wavg(ms, "pm_gpu_busy_ms_avg"),
         "cpu_busy_ms": wavg(ms, "pm_cpu_busy_ms_avg"),
-        "display_latency_ms": wavg(lat, "pm_display_latency_avg"),
-        "click_to_photon_ms": wavg(ms, "pm_click_to_photon_latency_ms_avg"),
-        "display_latency_count": len(lat),
-        "click_to_photon_count": sum(isinstance(m.get("pm_click_to_photon_latency_ms_avg"), (int, float)) for m in ms),
+        # Three different PresentMon measurements. Never substitute one for another.
+        "pc_latency_ms": wavg(ms, "pm_pc_latency_ms_avg"),
+        "display_latency_ms": wavg(ms, "pm_display_latency_avg"),
+        "until_displayed_ms": wavg(ms, "pm_until_displayed_ms_avg"),
         "cpu_temp_max": max((m["cpu_temp_max"] for m in ms if isinstance(m.get("cpu_temp_max"), (int, float))), default=None),
         "gpu_hotspot_max": max((m["gpu_hotspot_max"] for m in ms if isinstance(m.get("gpu_hotspot_max"), (int, float))), default=None),
         "gpu_power_avg": wavg(ms, "gpu_power_avg"),
@@ -153,8 +229,9 @@ def summary(ms: list[dict]) -> dict:
         "cpu_temp_avg": wavg(ms, "cpu_temp_avg"),
         "cpu_clock_eff_avg": wavg(ms, "cpu_clock_eff_avg"),
         "cpu_vid_max_avg": wavg(ms, "cpu_vid_max_avg"),
-        "stalls_per_hour": (sum(m.get("stalls", 0) for m in ms) * 60 / minutes) if minutes else None,
-        "lost_per_hour": (sum(m.get("lost_packets", 0) for m in ms) * 60 / minutes) if minutes else None,
+        "stalls_per_hour": rate(sum(m.get("stalls") or 0 for m in ms), minutes),
+        "lost_per_hour": rate(sum(m.get("lost_packets") or 0 for m in ms), minutes),
+        "worst_gap_ms": max((m.get("worst_stall_ms") or 0 for m in ms), default=0),
     }
 
 
@@ -173,30 +250,34 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
     return sorted(out, key=lambda r: -r["last"])
 
 
-def comparison_data(ms: list[dict], key: str, params: dict) -> dict:
+COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc"}
+
+
+def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
+    """Matches grouped by driver, tuning profile or PC. The other dimensions can be held constant."""
+    key = COMPARE[by]
+    fields = [f for f in ("region", "profile", "gpu_driver") if f != key]
     # Keep option lists independent of selected filters so a filter is always reversible.
-    fields = ("region", "profile") if key == "gpu_driver" else ("region", "gpu_driver")
     options = {field: sorted({str(m.get(field) or "") for m in ms}) for field in fields}
     selected = {field: params.get(field, [""])[0] for field in fields}
     filtered = [m for m in ms if all(not v or str(m.get(k) or "") == v for k, v in selected.items())]
-    return {"drivers" if key == "gpu_driver" else "profiles": grouped(filtered, "game", key),
-            "games": sorted({m["game"] for m in ms}), "options": options}
+    rows = grouped(filtered, "game", key)
+    for r in rows:
+        r["name"] = r[key]
+        r["pcs"] = sorted({m.get("pc", DEFAULT_PC) for m in filtered if m["game"] == r["game"] and str(m.get(key, "")) == r[key]})
+    return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options}
 
 
-def match_detail(mid: int) -> dict | None:
-    ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {mid}, stop: {mid + 1})
-      |> filter(fn: (r) => r._measurement == "hopwatch_match")
+def match_detail(mid: str) -> dict | None:
+    start, tag = parse_match_id(mid)
+    ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start}, stop: {start + 1})
+      |> filter(fn: (r) => r._measurement == "hopwatch_match" and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
     if not ms:
         return None
-    m = ms[0]
-    m["start"] = to_unix(m.pop("_time"))
-    m["end"] = int(m.get("end_unix") or m["start"] + round(float(m.get("minutes", 0)) * 60))
-    m["id"] = m["start"]
-    m["profile"] = m.get("profile") or "unlabelled"
-    regions.enrich(m)
+    m = normalise(ms[0])
     secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
-      |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))})
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
     cols: list[str] = []
@@ -206,26 +287,71 @@ def match_detail(mid: int) -> dict | None:
             if k not in cols:
                 cols.append(k)
     # Column-oriented: smaller and what the charts want.
-    series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile")}
+    series = {c: [s.get(c) for s in secs] for c in cols if c not in ("game", "server", "region", "profile", "pc")}
     return {"match": m, "series": series}
 
 
 def live() -> dict:
-    # Lumi's clock can drift from the server's, so "live" allows a generous window.
+    """PCs that are in a match right now. Each gaming PC's clock can drift from the server's, so the window is generous."""
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -{LIVE_WINDOW + 30}s)
       |> filter(fn: (r) => r._measurement == "hopwatch_second")
-      |> last() |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()
-      |> sort(columns: ["_time"], desc: true) |> limit(n: 1)''')
-    if not rows:
-        return {"live": False}
-    r = rows[0]
-    r["t"] = to_unix(r.pop("_time"))
-    regions.enrich(r)
-    hist = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -3m)
-      |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "fps" or r._field == "gpu_hotspot" or r._field == "rx_pps"))
-      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group() |> sort(columns: ["_time"])''')
-    return {"live": time.time() - r["t"] < LIVE_WINDOW, "now": r, "lag_s": round(time.time() - r["t"]),
-            "history": [[to_unix(h["_time"]), h.get("fps"), h.get("gpu_hotspot"), h.get("rx_pps")] for h in hist]}
+      |> last() |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
+    newest: dict[str, dict] = {}
+    for r in rows:
+        r["t"] = to_unix(r.pop("_time"))
+        r["pc"] = pc_name(r.get("pc"))
+        if time.time() - r["t"] < LIVE_WINDOW and r["t"] >= newest.get(r["pc"], r)["t"]:
+            newest[r["pc"]] = r
+    if not newest:
+        return {"pcs": []}
+    history: dict[str, list] = {}
+    for h in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -3m)
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and r._field == "fps")
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group() |> sort(columns: ["_time"])'''):
+        history.setdefault(pc_name(h.get("pc")), []).append([to_unix(h["_time"]), h.get("fps")])
+    for r in newest.values():
+        regions.enrich(r)
+    return {"pcs": [{"name": name, "now": r, "history": history.get(name, [])} for name, r in sorted(newest.items())]}
+
+
+def region_networks(ms: list[dict]) -> list[dict]:
+    """Connection quality by game and server region. Games rarely reuse a server IP, so this is where patterns show."""
+    groups: dict[tuple, list] = {}
+    for m in ms:
+        if regions.server_ip(m.get("server")) is not None:
+            groups.setdefault((m["game"], m.get("region") or ""), []).append(m)
+    session_ids = {m["id"]: s["id"] for s in sessions_of(ms) for m in s["matches"]}
+    out = []
+    for (game, region), rows in groups.items():
+        rated = [m for m in rows if connection(m)]
+        out.append({**summary(rows), "game": game, "region": region, "network_metrics": network_metrics(rows),
+                    "servers": len({regions.server_ip(m["server"]) for m in rows}),
+                    "sessions": len({session_ids[m["id"]] for m in rows}), "last": max(m["start"] for m in rows),
+                    "rated": len(rated), "rough": sum(connection(m) == "rough" for m in rated),
+                    "finding": None, "_rows": rows})
+    for r in out:
+        r["finding"] = region_finding(r, [p for p in out if p["game"] == r["game"] and p is not r])
+    for r in out:
+        del r["_rows"]
+    return sorted(out, key=lambda r: (r["game"], -(r["lost_per_hour"] or 0), -(r["stalls_per_hour"] or 0)))
+
+
+def region_finding(region: dict, others: list[dict]) -> dict | None:
+    """Says a region loses more packets than another, only if that survives dropping its single worst match."""
+    enough = lambda r: r["count"] >= 3 and r["minutes"] >= 30 and r["sessions"] >= 2
+    others = [o for o in others if enough(o) and o["region"]]
+    if not region["region"] or not enough(region) or not others:
+        return None
+    best = min(others, key=lambda o: o["lost_per_hour"])
+    rows = region["_rows"]
+    worst = max(rows, key=lambda m: m.get("lost_packets") or 0)
+    rest = [m for m in rows if m is not worst]
+    without = rate(sum(m.get("lost_packets") or 0 for m in rest), sum(m.get("minutes") or 0 for m in rest))
+    if without is None or without < ROUGH_LOSS or without < 3 * best["lost_per_hour"]:
+        return None
+    total = sum(m.get("lost_packets") or 0 for m in rows)
+    return {"region": best["region"], "lost_per_hour": best["lost_per_hour"], "count": best["count"],
+            "worst_match_share": round(100 * (worst.get("lost_packets") or 0) / total)}
 
 
 def network_metrics(rows: list[dict]) -> dict:
@@ -350,14 +476,13 @@ def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.
         session_count = len({session_ids[m["id"]] for m in rows})
         if len(rows) >= minimum and s["minutes"] >= 15 and session_count >= 2:
             if bad_loss >= required: reasons.append("Repeated packet loss")
-            if bad_stalls >= required: reasons.append("Repeated stalls")
+            if bad_stalls >= required: reasons.append("Repeated lag spikes")
         out.append({**s, "network_metrics":network_metrics(rows), "assessment":server_assessment(rows,ms,session_ids), "game":game, "server_ip":ip, "region":rows[-1].get("region") or "",
                     "region_provider":rows[-1].get("region_provider") or "", "flag_reasons":reasons,
                     "problem_matches":sum(((m.get("lost_packets") or 0)*60/m["minutes"] >= loss_limit or (m.get("stalls") or 0)*60/m["minutes"] >= stall_limit) for m in rows if (m.get("minutes") or 0)>0),
                     "sessions":session_count, "first":min(m["start"] for m in rows), "last":max(m["start"] for m in rows),
-                    "worst_gap_ms":max((m.get("worst_stall_ms") or 0 for m in rows), default=0),
                     "match_ids":[m["id"] for m in sorted(rows,key=lambda m:-m["start"])],
-                    "recent_matches":[{k:m.get(k) for k in ("id","start","minutes","fps_avg","stalls","lost_packets")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
+                    "recent_matches":[{k:m.get(k) for k in ("id","pc","start","minutes","fps_avg","stalls","lost_packets","connection")} for m in sorted(rows,key=lambda m:-m["start"])[:10]]})
     return sorted(out, key=lambda r:(-r["assessment"]["priority"], -r["count"], -r["last"]))
 
 
@@ -366,6 +491,26 @@ def server_networks(ms: list[dict], minimum=3, stall_limit=120.0, loss_limit=60.
 def days_param(p) -> float | None:
     d = p.get("days", ["30"])[0]
     return None if d in ("all", "0") else float(d)
+
+
+def selection(p) -> tuple[list[dict], dict]:
+    """Matches for the selected range, PC and game, with the choices that stay available whatever is selected."""
+    ms = matches(days_param(p))
+    pc, game = p.get("pc", [""])[0], p.get("game", [""])[0]
+    if pc:
+        ms = [m for m in ms if m.get("pc", DEFAULT_PC) == pc]
+    games = sorted({m["game"] for m in ms})
+    return [m for m in ms if not game or m["game"] == game], {"games": games, "session_gap_min": SESSION_GAP // 60}
+
+
+def influx_error(e: urllib.error.URLError) -> str:
+    """What to fix, for someone who has just deployed this."""
+    code = getattr(e, "code", None)
+    if code in (401, 403):
+        return "InfluxDB rejected the dashboard's token. Check INFLUX_READ_TOKEN in .env, then recreate the web container."
+    if code == 404:
+        return f"InfluxDB has no bucket \"{BUCKET}\" in organization \"{ORG}\", or the token can't read it. Check INFLUX_ORG, INFLUX_BUCKET and INFLUX_READ_TOKEN."
+    return f"Can't query InfluxDB at {INFLUX} ({e}). Check that the database container is running."
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -394,32 +539,32 @@ class Handler(BaseHTTPRequestHandler):
                 minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
                 stalls = max(1.0, min(1000000.0, float(p.get("stalls", ["120"])[0])))
                 loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))
-                ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json({"servers":server_networks(ms, minimum, stalls, loss), "region_data":regions.status(),
-                           "games":sorted({m["game"] for m in ms}), "rules":{"minimum":minimum,"stalls":stalls,"loss":loss}})
+                ms, choices = selection(p)
+                self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, stalls, loss),
+                           "region_data": regions.status(), "rules": {"minimum": minimum, "stalls": stalls, "loss": loss}})
+            elif u.path == "/api/pcs":
+                self.json({"pcs": pcs()})
             elif u.path == "/api/overview":
-                ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json({"summary": summary(ms), "sessions": sessions_of(ms)[:30],
-                           "games": sorted({m["game"] for m in ms}), "session_gap_min": SESSION_GAP // 60})
+                ms, choices = selection(p)
+                self.json({**choices, "summary": summary(ms), "sessions": sessions_of(ms)[:30]})
             elif u.path == "/api/matches":
-                ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json({"matches": sorted(ms, key=lambda m: -m["start"])})
+                ms, choices = selection(p)
+                self.json({**choices, "matches": sorted(ms, key=lambda m: -m["start"])})
             elif u.path.startswith("/api/session/"):
-                sid = int(u.path.rsplit("/", 1)[1])
-                ms = matches(None)
-                s = next((s for s in sessions_of(ms) if s["id"] == sid), None)
-                self.json(s if s else {"error": "not found"}, 200 if s else 404)
+                s = session_detail(matches(None), unquote(u.path.rsplit("/", 1)[1]))
+                self.json(s if s else {"error": "Session not found"}, 200 if s else 404)
             elif u.path.startswith("/api/match/"):
-                d = match_detail(int(u.path.rsplit("/", 1)[1]))
-                self.json(d if d else {"error": "not found"}, 200 if d else 404)
+                d = match_detail(unquote(u.path.rsplit("/", 1)[1]))
+                self.json(d if d else {"error": "Match not found"}, 200 if d else 404)
             elif u.path == "/api/games":
-                self.json({"games": grouped(matches(days_param(p)), "game"), "session_gap_min": SESSION_GAP // 60})
-            elif u.path == "/api/drivers":
-                ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json(comparison_data(ms, "gpu_driver", p))
-            elif u.path == "/api/profiles":
-                ms = matches(days_param(p), p.get("game", [None])[0])
-                self.json(comparison_data(ms, "profile", p))
+                ms, choices = selection(p)
+                self.json({**choices, "games": grouped(ms, "game")})
+            elif u.path == "/api/compare":
+                by = p.get("by", ["driver"])[0]
+                if by not in COMPARE:
+                    return self.json({"error": "Compare by driver, profile or pc"}, 400)
+                ms, _ = selection({**p, "pc": [""]} if by == "pc" else p)
+                self.json(comparison_data(ms, by, p))
             elif u.path == "/api/live":
                 self.json(live())
             elif u.path.startswith("/api/"):
@@ -432,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), cache)
         except urllib.error.URLError as e:
             print("influx error:", e, flush=True)
-            self.json({"error": f"InfluxDB: {e}"}, 502)
+            self.json({"error": influx_error(e)}, 502)
         except Exception as e:  # keep serving; show the cause in the UI
             print("error:", repr(e), flush=True)
             self.json({"error": repr(e)}, 500)
