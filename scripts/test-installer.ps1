@@ -10,7 +10,10 @@ function Install($options) {
   Check "installer finished ($options)" ($p.ExitCode -in 0, 3010)
 }
 
+# As on a PC that still has the app from before the rename.
+$null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
 Install '/S /DRIVER'
+Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
 foreach ($f in 'playscope.exe', 'PresentMon.exe', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
   Check "$f installed" (Test-Path (Join-Path $dir $f))
 }
@@ -42,12 +45,10 @@ Set-Content $file $script -Encoding utf8
 $out = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $file
 Check 'sensor library loads in Windows PowerShell' (($out -join "`n") -match 'sensors_status=available')
 
-# Updating replaces the sensor library instead of mixing versions, and turns off the old Hopwatch task.
+# Updating replaces the sensor library instead of mixing versions.
 Set-Content "$dir\lhm\old.dll" 'old'
-$null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
 Install '/S'
 Check 'old sensor files removed' (-not (Test-Path "$dir\lhm\old.dll"))
-Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
 
 $history = Join-Path $env:ProgramData 'Hopwatch'
 $null = New-Item -ItemType Directory -Force $history

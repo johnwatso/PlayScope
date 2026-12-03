@@ -44,7 +44,9 @@ try {
       $file = Join-Path $PSScriptRoot 'PawnIO_setup.exe'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -UseBasicParsing 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $file
-      if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
+      # Not Get-FileHash: Windows PowerShell can't find it when the installer is started from PowerShell 7.
+      $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))) -replace '-'
+      if ($hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
       $p = Start-Process $file -ArgumentList '-install', '-silent' -Wait -PassThru
       Log "PawnIO's installer finished with code $($p.ExitCode)."
       exit $p.ExitCode
