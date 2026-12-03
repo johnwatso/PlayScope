@@ -220,6 +220,15 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(a['status'],'watch')
         self.assertEqual(a['better_peer_sessions'],0)
 
+    def test_assessment_copes_with_matches_from_before_and_after_pc_names(self):
+        def match(mid, start, ip, lost):
+            return {"id": mid, "start": start, "game": "G", "server": f"{ip}:1", "minutes": 10, "lost_packets": lost, "rx_packets": 10000 - lost}
+        target = [match(1000, 1000, "1.1.1.1", 300), match("3000~LUMI", 3000, "1.1.1.1", 300)]
+        peers = [match("4000~LUMI", 4000, "2.2.2.2", 0), match(2000, 2000, "2.2.2.2", 0)]
+        a = server.server_assessment(target, target + peers, {m["id"]: 1 for m in target + peers})
+        self.assertEqual(a["evidence_match_ids"], [1000, "3000~LUMI"])
+        self.assertEqual(a["peer_match_ids"], [2000, "4000~LUMI"])
+
     def test_comparison_time_limit_applies_even_with_shared_session_id(self):
         rows=self.rows()
         target=[m for m in rows if m['server'].startswith('1.')]

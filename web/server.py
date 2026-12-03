@@ -101,6 +101,11 @@ def parse_match_id(mid: str) -> tuple[int, str]:
     return int(start), tag
 
 
+def match_order(mid) -> tuple[int, str]:
+    """Sort key for ids: untagged ones are numbers and tagged ones are text, which Python won't compare."""
+    return parse_match_id(str(mid))
+
+
 def pc_filter(tag) -> str:
     return f'r.pc == {q(tag)}' if tag not in (None, "") else 'not exists r.pc'
 
@@ -421,9 +426,9 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
               "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
               "loss_matches":len(percent), "high_loss_matches":len(bad), "high_loss_sessions":bad_sessions,
               "compared_sessions":len(compared_sessions), "better_peer_sessions":len(better_sessions),
-              "broad_issue_sessions":len(broad_sessions), "peer_match_ids":sorted(peer_ids),
+              "broad_issue_sessions":len(broad_sessions), "peer_match_ids":sorted(peer_ids, key=match_order),
               "peer_matches":[{"id":p["id"], "start":p["start"], "server_ip":regions.server_ip(p.get("server")), "loss_pct":round(loss_measurement(p),3)} for p in peers if p["id"] in peer_ids][:10],
-              "evidence_match_ids":sorted(evidence_ids), "reasons":[]}
+              "evidence_match_ids":sorted(evidence_ids, key=match_order), "reasons":[]}
     if len(valid) < 3 or minutes < 15 or sessions < 2:
         result["reasons"].append(f"Measured history: {len(valid)} matches, {sessions} sessions, {minutes:.0f} min; need at least 3 matches, 15 minutes and 2 sessions.")
         return result
