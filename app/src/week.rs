@@ -123,7 +123,7 @@ pub fn summary(matches_csv: &str, cutoff: &str) -> String {
     if games.is_empty() { return "No matches in the last 7 days".into() }
     games.iter().map(|(g, n, mins, stalls, _worst, losses)| {
         let hr = |x: u64| if *mins > 0.0 { x as f64 * 60.0 / mins } else { 0.0 };
-        format!("{g}: {n} matches · {:.0} stalls/h · {:.0} losses/h", hr(*stalls), hr(*losses))
+        format!("{g}: {n} matches · {:.0} lag spikes/h · {:.0} losses/h", hr(*stalls), hr(*losses))
     }).collect::<Vec<_>>().join("\n")
 }
 
@@ -221,7 +221,7 @@ mod tests {
             2026-11-21 10:00:00,Modern Warfare 4,b,30.0,2,85\n\
             2026-11-21 11:00:00,The Finals,c,20.0,0,0,10,60\n", Match::HEADER);
         assert_eq!(summary(&csv, "2026-11-14 16:00:00"),
-            "Modern Warfare 4: 2 matches · 6 stalls/h · 0 losses/h\nThe Finals: 1 matches · 0 stalls/h · 30 losses/h");
+            "Modern Warfare 4: 2 matches · 6 lag spikes/h · 0 losses/h\nThe Finals: 1 matches · 0 lag spikes/h · 30 losses/h");
         assert_eq!(summary(&csv, "2026-11-22 00:00:00"), "No matches in the last 7 days");
     }
 }

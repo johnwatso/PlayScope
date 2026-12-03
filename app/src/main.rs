@@ -167,7 +167,7 @@ struct Status {
     last_traffic: Option<Instant>,
     week: String, // 7-day summary from matches.csv
     m: Option<(u64, u64, u64)>, // this match: seconds, stalls, lost packets
-    last_event: String,         // e.g. "143 ms stall at 20:54:27"
+    last_event: String,         // e.g. "143 ms lag spike at 20:54:27"
     perf: String,               // e.g. "240 fps · 1% low 180 · GPU hotspot 78°" (when PresentMon / sensors are installed)
     push: String,               // live push state, empty when push.ini isn't set up
 }
@@ -455,7 +455,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     }
                     let t = chrono::Local::now().format("%H:%M:%S");
                     if m.lost > lost { s.last_event = format!("{} packets lost at {t}", m.lost - lost) }
-                    else if m.stalls > stalls { s.last_event = format!("{gap} ms stall at {t}") }
+                    else if m.stalls > stalls { s.last_event = format!("{gap} ms lag spike at {t}") }
                     s.m = Some((m.secs, m.stalls, m.lost));
                 }
                 // Back in the lobby: the game still talks to its backend, so "no traffic" never comes.
@@ -514,7 +514,7 @@ const WINDOW_XML: &str = r##"
           </VBox>
           <VBox Spacing="0" Slot.Fill="1">
             <Label Name="mstalls" Text="-" TextSize="22"/>
-            <Label Text="stalls (late)" TextSize="11" Color="#8A909C"/>
+            <Label Text="lag spikes" TextSize="11" Color="#8A909C"/>
           </VBox>
           <VBox Spacing="0" Slot.Fill="1">
             <Label Name="mlost" Text="-" TextSize="22"/>
@@ -535,11 +535,13 @@ const WINDOW_XML: &str = r##"
 </Window>"##;
 
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope · Server settings" Width="540" Height="760" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope · Server settings" Width="540" Height="824" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="10" Slot.Padding="24">
     <Label Text="Connect your dashboard" TextSize="22"/>
     <Label Text="Use your InfluxDB server address and a write-only API token." Wrap="true" TextSize="12" Color="#A6ADB9"/>
     <Checkbox Name="enabled" Text="Upload gaming and network performance"/>
+    <Label Text="PC name (how this PC appears in the dashboard)" TextSize="12"/>
+    <TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Height="34"/>
     <Label Text="InfluxDB server URL" TextSize="12"/>
     <TextInput Name="url" Placeholder="http://192.168.1.10:8086" MaxLength="256" Height="34"/>
     <Label Text="HTTP on your LAN or VPN. Use port 8086, not the dashboard port." Wrap="true" TextSize="11" Color="#A6ADB9"/>
@@ -581,7 +583,7 @@ fn settings_form() -> settings::Form {
     };
     settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
-        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), profile: text("profile"),
+        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), profile: text("profile"), pc: text("pc"),
     }
 }
 
@@ -654,7 +656,7 @@ fn show_settings() {
             }
         };
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
-        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile)] {
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile), ("pc", &form.pc)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {

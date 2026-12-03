@@ -139,7 +139,7 @@ The server listens on all interfaces; use your firewall to control access. Keep 
 
 ### Access and privacy
 
-The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads fonts from Google Fonts; charts are served locally.
+The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads nothing from other sites.
 
 The repository and release are currently private. Other people need GitHub repository access to download them, and package access to pull a private registry image. Publishing this release does not make the project public.
 
@@ -148,9 +148,10 @@ The repository and release are currently private. Other people need GitHub repos
 Open **Server settings** from the tray menu or the main window (it opens automatically on first launch):
 
 1. Enter your **InfluxDB server URL**, **Organization**, **Bucket**, and **Write-only API token**. The token is masked in the form.
-2. Leave the tuning profile on `auto` for AMD GPU detection, or select a manual label such as `stock` or `undervolt`.
-3. Click **Test connection**. This confirms write access by adding one `playscope_connection_check` diagnostic point to the bucket; it does not appear as a match.
-4. Enable **Upload gaming and network performance** and click **Save settings**. The settings take effect within seconds, and profile changes apply from the next match.
+2. Set the **PC name**, which is how this PC appears in the dashboard. It starts as the Windows computer name. Every PC needs a different name.
+3. Leave the tuning profile on `auto` for AMD GPU detection, or select a manual label such as `stock` or `undervolt`.
+4. Click **Test connection**. This confirms write access by adding one `playscope_connection_check` diagnostic point to the bucket; it does not appear as a match.
+5. Enable **Upload gaming and network performance** and click **Save settings**. The settings take effect within seconds, and profile changes apply from the next match.
 
 The Windows app configures uploads to an existing InfluxDB server. Database creation and dashboard hosting are covered in step 2. A server is optional; keep uploads off for standalone use.
 
@@ -163,11 +164,20 @@ org=home
 bucket=hopwatch
 token=YOUR_WRITE_ONLY_TOKEN
 profile=auto
+pc=Living room
 ```
 
 Use your actual organization and bucket if you changed them. The URL must be the InfluxDB server address reachable from the gaming PC, **not** the dashboard port or a Docker service name. Settings reload within seconds. Join a match: per-second metrics appear in the live view, with the match summary after the match ends. Existing local CSV history is not automatically uploaded.
 
 Choose **Auto** in the Windows app’s Server settings to detect AMD GPU tuning, or choose a manual tuning label before a match. The `.exe` uploads the label with the match; the dashboard displays collector labels without overrides. The dashboard compares sessions, matches, games, drivers, and profiles. A gap of 45 minutes starts a new session by default (`SESSION_GAP_MIN` on the server).
+
+### Several gaming PCs
+
+One server can hold any number of gaming PCs. Install the Windows app on each, point them all at the same InfluxDB address and bucket, and give each a different **PC name**. They can share one write-only token, or you can make a token for each so that one can be revoked by itself.
+
+The dashboard then shows a PC picker at the top of every page, keeps each PC's sessions separate, shows every match in progress, and compares PCs under **Compare → PC**. The **PCs** page lists them all.
+
+Versions of the app before PC names upload without one. Those matches appear as `Gaming PC`; set `DEFAULT_PC_NAME` in `.env` to the name that PC uses now, and its old and new matches are shown together. Upper and lower case don't matter. Only one PC can be unnamed, so update the app on every PC before adding a second one. Change a PC's name between matches, not during one. Renaming a PC doesn't rename the matches it has already uploaded.
 
 ## Region detection and server history
 
@@ -175,7 +185,13 @@ Region detection uses provider-declared CIDRs from [Google Cloud](https://www.gs
 
 The dashboard resolves existing captures without rewriting InfluxDB, retains the originally recorded region, and shows the provider source. Region data is cached in the dashboard's persistent data directory; the Windows collector uses `C:\ProgramData\Hopwatch\regions.tsv`. Refresh the checked-in fallback for a release with `python3 scripts/update-regions.py`.
 
-**Network** groups passive capture history by game and server IP, combining changing ports. It shows exposure, sessions, loss/stall rates, receive gaps, FPS and recent match links. Adjustable rules flag repeated observations after at least three matches, fifteen minutes and two sessions, with at least two-thirds of matches crossing the selected rate. Defaults are 120 stalls/hour or 60 lost packets/hour. Flag rules affect only the display and are remembered in the browser. These observations may originate from the PC, route, connection or server; FPS alone never causes a server flag. The background collector probe described below supplies ICMP ping; the web server sends no probes.
+**Network** starts with regions, because many games hand out a new server address almost every match. For each game and region it shows how often lag spikes happen, lost packets per hour, and how many matches were rough. A region is called out only if it has at least 3 matches, 30 minutes and 2 sessions, loses at least 60 packets an hour and 3 times as many as the best region for that game, and still does with its worst match left out.
+
+A **lag spike** is a second in which the game server sent nothing for at least 100 ms and at least three times its usual interval. The first and last 15 seconds of a match are left out, as are moments when the server changes how often it sends, and gaps where a frame hung on the PC in the same second, which are shown separately as the PC freezing (this needs PresentMon). The dashboard works this out from the per-second rows, so it applies to existing history; matches without those rows show no spikes and no rating. Matches are rated **Rough** (one spike a minute or more, or 1% packet loss), **Some lag** (one every four minutes, or 0.1% loss) or **Smooth**. The 100 ms limit is a judgement, not a measurement of what a player feels.
+
+The Windows app's own window, CSV files and the `stall`/`stalls` fields in InfluxDB still use a looser rule, any gap of 50 ms or more (90 ms when the server is sending slowly), so their counts are higher.
+
+Below the regions, servers are listed by game and IP address, combining changing ports. Adjustable thresholds mark repeat problems after at least three matches, fifteen minutes and two sessions, with at least two-thirds of matches crossing the selected rate. Defaults are 60 lag spikes or 60 lost packets an hour. They affect only the display and are remembered in the browser. These observations may originate from the PC, route, connection or server. The background collector probe described below supplies ICMP ping; the web server sends no probes.
 
 The Network view gives a **server avoidance recommendation**, not an arbitrary health score: **Insufficient history**, **No repeated issues**, **Watch**, or **Consider blocking**. Every recommendation includes its evidence and links to comparable other-server matches. The selected date range controls the evidence. Nothing is blocked automatically.
 
@@ -183,13 +199,15 @@ Recommendation policy v1 requires at least 3 loss-measured matches of 3 minutes 
 
 **Consider blocking** requires at least 5 percentage-measured matches and 30 measured minutes, with at least two-thirds reaching 1% estimated loss across 3 sessions. Percentage measurements must cover at least 80% of recorded capture time. At least 2 sessions, and two-thirds of sessions with peer comparisons, must show cleaner alternatives: other IPs for the same game/session within 90 minutes, with matching tuning tags and graphics drivers, showing at most 0.2% estimated loss and at least a 3× / 0.5 percentage-point improvement. Conflicting peer comparisons within a session prevent that session from counting as a cleaner alternative. Broad problems on other servers are explicitly reported and do not establish a server-specific issue.
 
-Ping is supporting information when available; unanswered ICMP, stalls and FPS never cause avoidance advice. The Windows collector sends one small IPv4/IPv6 ICMP echo about every five seconds during active matches on a separate worker, with a 750 ms timeout. ICMP ping is not game RTT. The web UI shows average ping, probe coverage and estimated loss percentage independently. New percentage and ping telemetry requires the updated executable; older captures retain diagnostics and limited recommendations. Data is pushed to InfluxDB and saved separately in `network-health.csv` (7-day retention), preserving `matches.csv`. IPs may host multiple game instances and their quality can change; the recommendation describes your observed connections and cannot establish the cause of a fault.
+Ping is supporting information when available; unanswered ICMP, lag spikes and FPS never cause avoidance advice. The Windows collector sends one small IPv4/IPv6 ICMP echo about every five seconds during active matches on a separate worker, with a 750 ms timeout. ICMP ping is not game RTT. The web UI shows average ping, probe coverage and estimated loss percentage independently. New percentage and ping telemetry requires the updated executable; older captures retain diagnostics and limited recommendations. Data is pushed to InfluxDB and saved separately in `network-health.csv` (7-day retention), preserving `matches.csv`. IPs may host multiple game instances and their quality can change; the recommendation describes your observed connections and cannot establish the cause of a fault.
 
 ## Diagnostics and dashboard
 
-The dashboard includes a session chart, mobile match cards, keyboard-accessible sorting, network callouts, and driver/profile comparisons with a selectable baseline. Filter comparisons by region and profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational.
+**Live** shows a match while it is being played, refreshed every two seconds: frame rate, lag spikes, frame time, latency, temperatures, power and packets over the last 2, 10 or 30 minutes. It starts by itself when a match begins, so you can leave it open on a phone or second screen. With several PCs playing, choose which to watch.
 
-On **Games**, charts default to **By match**, which spaces matches evenly and omits inactive days. **Elapsed time** restores proportional gaps.
+**Compare** sets drivers, tuning profiles or PCs side by side for one game, against a baseline you choose. Filter by region, profile or driver to keep conditions similar. Map, mode and graphics settings are not recorded, so differences are observational. On a match page, drag across any chart to zoom all of them, and double-click to go back. The dashboard's **What the numbers mean** page, linked at the bottom of every page, explains each measurement.
+
+On **Games**, charts space matches evenly by default. **By date** restores proportional gaps.
 
 The Windows app owns tuning labels. **Auto** (the default for new settings) reads AMD ADLX once at match start in a separate process with a ten-second deadline. It detects active automatic GPU/VRAM overclock and GPU undervolt modes. When the driver exposes current and factory-default manual values, lower configured voltage means undervolt and higher maximum GPU/VRAM frequency means overclock. Both can be recorded together. The factory-settings check can confirm `stock`; otherwise the app reports a named preset, `custom tuning`, or `unknown` rather than guessing. The label describes GPU tuning, not CPU tuning, stability, or a measured performance benefit. Existing explicit labels remain manual until you select Auto and save.
 
@@ -249,6 +267,8 @@ rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
 ```
 
 Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md). Pull requests that change the app, dashboard or Docker files must add to it, and each release publishes its own section.
 
 ## Compatibility and project history
 

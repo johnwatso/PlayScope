@@ -10,11 +10,12 @@ pub struct Form {
     pub bucket: String,
     pub token: String,
     pub profile: String,
+    pub pc: String,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), profile: "auto".into() }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), profile: "auto".into(), pc: push::computer_name() }
     }
 }
 
@@ -31,6 +32,7 @@ impl Form {
                 "bucket" => f.bucket = value.into(),
                 "token" => f.token = value.into(),
                 "profile" => f.profile = value.into(),
+                "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
             }
         }
@@ -38,7 +40,7 @@ impl Form {
     }
 
     fn validate_fields(&self) -> Result<(), String> {
-        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("Profile", &self.profile)] {
+        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("Profile", &self.profile), ("PC name", &self.pc)] {
             if value.chars().any(char::is_control) { return Err(format!("{name} must be a single line.")) }
         }
         Ok(())
@@ -58,8 +60,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope server settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\nprofile={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.profile.trim())
+        format!("# PlayScope server settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\nprofile={}\r\npc={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.profile.trim(), self.pc.trim())
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -82,6 +84,14 @@ mod tests {
         assert_eq!(f.token, "abc==");
         assert_eq!(f.profile, "undervolt");
         assert!(f.config().is_ok());
+    }
+    #[test]
+    fn pc_name_survives_a_save_and_must_be_a_single_line() {
+        let f = Form { pc: "Living room".into(), ..valid() };
+        assert_eq!(Form::parse(&f.serialize(true)).pc, "Living room");
+        assert_eq!(f.config().unwrap().pc, "Living room");
+        assert_eq!(Form::parse("url=http://server:8086\n").pc, push::computer_name());
+        assert!(Form { pc: "a\nb".into(), ..valid() }.config().is_err());
     }
     #[test]
     fn rejects_invalid_or_unsafe_input() {
