@@ -23,6 +23,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 - "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s"), with a Smooth, Some lag or Rough rating for each match. Stored field names are unchanged.
 - Drivers and Profiles are now one Compare page. Old links redirect.
 - Database errors say which setting to check.
+- The Network icon is an Ethernet port instead of a Wi-Fi symbol.
 
 #### Fixed
 
