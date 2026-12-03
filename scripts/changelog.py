@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Keep CHANGELOG.md in step with the code.
+
+  changelog.py check BASE      fail if PlayScope changed since BASE without a changelog entry
+  changelog.py release vX.Y.Z  print that version's notes; fail if a file still names another version
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHIPPED = ("app/", "web/", "Dockerfile", "compose.yaml", ".env.example")
+NOT_SHIPPED = ("app/tests/", "web/tests/")
+VERSIONED = {
+    "app/Cargo.toml": 'version = "{}"',
+    "compose.yaml": "ghcr.io/johnwatso/playscope:{}}}",
+    ".env.example": "ghcr.io/johnwatso/playscope:{}\n",
+    "README.md": "`ghcr.io/johnwatso/playscope:{}`",
+}
+
+
+def needs_entry(paths):
+    """The changed files people would notice, or [] when the changelog was updated too."""
+    if "CHANGELOG.md" in paths:
+        return []
+    return [p for p in paths if p.startswith(SHIPPED) and not p.startswith(NOT_SHIPPED)]
+
+
+def section(text, version):
+    """The notes under '## version', without the heading."""
+    found = re.search(rf"^## {re.escape(version)}(?: - [^\n]*)?\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return found.group(1).strip() if found else ""
+
+
+def main(args):
+    if len(args) != 2 or args[0] not in ("check", "release"):
+        sys.exit(__doc__)
+    if args[0] == "check":
+        diff = subprocess.run(["git", "diff", "--name-only", f"{args[1]}...HEAD"], cwd=ROOT, check=True, capture_output=True, text=True)
+        missing = needs_entry(diff.stdout.splitlines())
+        if missing:
+            sys.exit("Add a line under Unreleased in CHANGELOG.md. Changed without one:\n  " + "\n  ".join(missing))
+        return
+    version = args[1].removeprefix("v")
+    notes = section((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+    if not notes:
+        sys.exit(f"CHANGELOG.md has no notes under '## {version}'")
+    stale = [f for f, want in VERSIONED.items() if want.format(version) not in (ROOT / f).read_text(encoding="utf-8")]
+    if stale:
+        sys.exit(f"These files do not name version {version}: " + ", ".join(stale))
+    print(notes)
+    print(f"\n---\nTo install or update, follow the [guide](https://github.com/johnwatso/PlayScope/blob/v{version}/README.md). `SHA256SUMS` covers the downloads.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
