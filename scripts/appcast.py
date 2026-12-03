@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Signs the Windows installer and writes the update feed that WinSparkle reads.
+
+  appcast.py vX.Y.Z PlayScope-Setup.exe PRIVATE_KEY.pem > appcast.xml
+
+The key must match PUBLIC_KEY in app/src/updates.rs, or installed copies would refuse the update.
+Needs OpenSSL 3 (set OPENSSL if it isn't the one on PATH).
+"""
+import base64
+import html
+import os
+import re
+import subprocess
+import sys
+from email.utils import formatdate
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+sys.path.insert(0, str(Path(__file__).parent))
+import changelog
+
+OPENSSL = os.environ.get("OPENSSL", "openssl")
+DOWNLOADS = "https://github.com/johnwatso/PlayScope/releases/download"
+
+
+def openssl(*args) -> bytes:
+    return subprocess.run([OPENSSL, *map(str, args)], check=True, capture_output=True).stdout
+
+
+def public_key(key) -> str:
+    return base64.b64encode(openssl("pkey", "-in", key, "-pubout", "-outform", "DER")[-32:]).decode()
+
+
+def sign(key, file) -> str:
+    return base64.b64encode(openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", file)).decode()
+
+
+def windows_notes(notes: str) -> str:
+    """The Windows app part of a changelog section as HTML, since the dashboard updates separately."""
+    found = re.search(r"^### Windows app\n(.*?)(?=^### |\Z)", notes, re.M | re.S)
+    out, in_list = [], False
+    for line in (found.group(1) if found else "").splitlines():
+        text = re.sub(r"`([^`]+)`", r"<code>\1</code>", re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", html.escape(line.lstrip("#- "), quote=False)))
+        text = re.sub(r"\[([^\]]+)\]\((https://[^)\s\"]+)\)", r'<a href="\2">\1</a>', text)
+        if line.startswith("- ") != in_list and (line.startswith("- ") or line.strip()):
+            in_list = not in_list
+            out.append("<ul>" if in_list else "</ul>")
+        if line.startswith("- "):
+            out.append(f"<li>{text}</li>")
+        elif line.strip():
+            out.append(f"<h3>{text}</h3>" if line.startswith("#") else f"<p>{text}</p>")
+    return "\n".join(out + ["</ul>"] * in_list) or "<p>No changes to the Windows app.</p>"
+
+
+def feed(version: str, url: str, signature: str, length: int, notes: str) -> str:
+    # /S installs without questions, keeping the parts already chosen; /UPDATE starts PlayScope again afterwards.
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>PlayScope</title>
+    <item>
+      <title>PlayScope {escape(version)}</title>
+      <pubDate>{formatdate()}</pubDate>
+      <sparkle:version>{escape(version)}</sparkle:version>
+      <description>{escape(notes)}</description>
+      <enclosure url={quoteattr(url)} sparkle:edSignature={quoteattr(signature)} length="{length}" sparkle:os="windows-x64" sparkle:installerArguments="/S /UPDATE" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+"""
+
+
+def main(args):
+    if len(args) != 3:
+        sys.exit(__doc__)
+    version, installer, key = args[0].removeprefix("v"), Path(args[1]), args[2]
+    expected = re.search(r'PUBLIC_KEY: &str = "(.+?)"', (changelog.ROOT / "app/src/updates.rs").read_text(encoding="utf-8")).group(1)
+    if public_key(key) != expected:
+        sys.exit("This key does not match PUBLIC_KEY in app/src/updates.rs. Installed copies would refuse the update.")
+    notes = changelog.section((changelog.ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+    print(feed(version, f"{DOWNLOADS}/v{version}/{installer.name}", sign(key, installer), installer.stat().st_size, windows_notes(notes)), end="")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

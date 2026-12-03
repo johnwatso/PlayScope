@@ -9,6 +9,7 @@ Unicode true
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayScope"
 
 Name "PlayScope"
+Var Updating
 OutFile "${OUT}"
 InstallDir "$PROGRAMFILES64\PlayScope"
 RequestExecutionLevel admin
@@ -51,10 +52,14 @@ VIAddVersionKey LegalCopyright ""
 
 Section "PlayScope" SecMain
   SectionIn RO
+  ${If} $Updating == 1
+    Sleep 3000 ; PlayScope started this installer and is closing itself
+  ${EndIf}
   !insertmacro StopRunning
   SetOutPath "$INSTDIR"
   ClearErrors
   File "${PAYLOAD}/playscope.exe"
+  File "${PAYLOAD}/WinSparkle.dll"
   SetOutPath "$INSTDIR\licenses"
   File /r "${PAYLOAD}/licenses/*"
   SetOutPath "$INSTDIR"
@@ -98,6 +103,7 @@ Section /o "CPU sensor driver (PawnIO)" SecDriver
   ${EndIf}
 SectionEnd
 
+; Left as it was when updating, so it is unticked then.
 Section "Start when I sign in" SecStart
   !insertmacro Setup autostart
   ${If} $0 != 0
@@ -126,12 +132,36 @@ Function .onInit
   ${AndIf} $INSTDIR == "$PROGRAMFILES64\PlayScope"
     StrCpy $INSTDIR $1
   ${EndIf}
+  ; When updating, keep the parts chosen last time.
+  ${If} ${FileExists} "$INSTDIR\playscope.exe"
+    ${IfNot} ${FileExists} "$INSTDIR\PresentMon.exe"
+      !insertmacro UnselectSection ${SecFps}
+    ${EndIf}
+    ${IfNot} ${FileExists} "$INSTDIR\lhm\LibreHardwareMonitorLib.dll"
+      !insertmacro UnselectSection ${SecSensors}
+    ${EndIf}
+    ; The sign-in task already points here, or was turned down or switched off.
+    !insertmacro UnselectSection ${SecStart}
+  ${EndIf}
   ; For unattended installs: /DRIVER also installs PawnIO.
   ${GetParameters} $1
   ClearErrors
   ${GetOptions} $1 "/DRIVER" $2
   ${IfNot} ${Errors}
     !insertmacro SelectSection ${SecDriver}
+  ${EndIf}
+  ; Used by the app's own updater: start PlayScope again afterwards.
+  StrCpy $Updating 0
+  ClearErrors
+  ${GetOptions} $1 "/UPDATE" $2
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\playscope.exe"'
   ${EndIf}
 FunctionEnd
 
@@ -146,6 +176,7 @@ Section "Uninstall"
   !insertmacro Setup remove-autostart
   Delete "$SMPROGRAMS\PlayScope.lnk"
   Delete "$INSTDIR\playscope.exe"
+  Delete "$INSTDIR\WinSparkle.dll"
   Delete "$INSTDIR\PresentMon.exe"
   RMDir /r "$INSTDIR\lhm"
   RMDir /r "$INSTDIR\licenses"

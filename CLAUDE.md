@@ -10,6 +10,8 @@ GitHub is the record of every change. Nothing should exist only on one machine o
 
 ## Releasing
 
-1. Rename **Unreleased** to `X.Y.Z - YYYY-MM-DD`, add an empty **Unreleased** above it, and set the version in `app/Cargo.toml`, `app/Cargo.lock`, `compose.yaml`, `.env.example` and `README.md`.
+1. Rename **Unreleased** to `X.Y.Z - YYYY-MM-DD`, add an empty **Unreleased** above it, and set the version in `app/Cargo.toml` and `app/Cargo.lock`. If `compose.yaml` or `.env.example` changed, say so in the notes, because people have to download those themselves.
 2. Run `python3 scripts/changelog.py release vX.Y.Z` to check the versions agree and preview the notes.
-3. Push, and once Checks pass tag that commit `vX.Y.Z` and push the tag. This publishes the images and the release, so only do it when asked.
+3. Push, and once Checks pass tag that commit `vX.Y.Z` and push the tag. This publishes the images and the release, and installed Windows apps will offer it as an update, so only do it when asked.
+
+Windows updates are signed with the GitHub secret `UPDATE_SIGNING_KEY`, also in the login Keychain on John's Mac as "PlayScope update signing key". Its public half is in `app/src/updates.rs`. Never replace the key: installed copies would refuse every later update.

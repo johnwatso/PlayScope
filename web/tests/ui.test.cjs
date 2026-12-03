@@ -61,3 +61,8 @@ test('the Connect link carries the settings the Windows app needs', () => {
   assert.equal(run(`connectLink(${c}, "192.168.1.10")`), 'playscope://connect?url=http%3A%2F%2F192.168.1.10%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
   assert.ok(run(`connectLink({...${c}, url:"http://nas:9000"}, "x")`).includes('url=http%3A%2F%2Fnas%3A9000&'));
 });
+test('the footer only mentions an update when there is one', () => {
+  assert.equal(run('versionNote({version:"",update:null})'), '');
+  assert.equal(run('versionNote({version:"0.6.0",update:null})'), 'PlayScope 0.6.0');
+  assert.ok(run('versionNote({version:"0.6.0",update:{version:"0.7.0",url:"https://example.com"}})').includes('PlayScope 0.7.0 is available'));
+});

@@ -28,7 +28,9 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 3. PlayScope appears in the system tray and opens **Server settings** the first time. If you only want local monitoring, leave **Upload gaming and network performance** off and choose **Save settings**. To use a dashboard, see step 3 below.
 4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics.
 
-To update, run the newer installer. To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO.
+PlayScope checks for a new version once a day, when no game is running, and asks before installing it. You can also choose **Check for updates** from the tray icon, or turn the daily check off in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data. It works once the repository is public.
+
+To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -73,7 +75,7 @@ Edit `.env` before starting:
 - Set `INFLUX_ADMIN_TOKEN` to a long random value (for example, the output of `openssl rand -hex 32`).
 - For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
-**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope:0.5.1`. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
+**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope`, and the `latest` tag is the newest release. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
 
 ```sh
 docker login ghcr.io -u YOUR_GITHUB_USERNAME
@@ -83,7 +85,7 @@ You can also load the release's standalone **Linux AMD64** image without registr
 
 ```sh
 gunzip -c playscope-docker-linux-amd64.tar.gz | docker load
-# Set PLAYSCOPE_IMAGE=playscope:0.5.1 in .env afterwards.
+# Set PLAYSCOPE_IMAGE in .env to the image name this prints.
 ```
 
 For ARM64, use the multi-platform registry image or build from source: clone the repository and run `docker compose build web`, then `docker compose up -d --pull never` when starting the full stack. The build uses the image name configured in `.env`.
@@ -233,8 +235,13 @@ For a source installation, build the web image from this repository (`PLAYSCOPE_
 
 ## Updates, backups, and troubleshooting
 
-- **Windows update:** run the newer `PlayScope-Setup.exe`. Without the installer, exit the tray app, replace `playscope.exe`, then restart it as administrator. Data and settings remain in `C:\ProgramData\Hopwatch`.
-- **Docker update:** download the new Compose file, add any new settings from `env.example` to your `.env`, select the new image version in `.env`, then run `docker compose pull` and `docker compose up -d`. For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
+- **Windows update:** PlayScope offers new versions itself, or run the newer `PlayScope-Setup.exe`. It keeps the parts you chose. Without the installer, exit the tray app, replace `playscope.exe`, then restart it as administrator. Data and settings remain in `C:\ProgramData\Hopwatch`.
+- **Docker update:** the foot of the dashboard says when a new version is out. In the folder with `compose.yaml`, run `docker compose pull`, then `docker compose up -d`. Your matches, tokens and settings are kept. Containers never update themselves.
+  - **Choosing a version:** `PLAYSCOPE_IMAGE` in `.env` decides what `pull` fetches. `:latest` is the newest release, `:0.6` gets fixes to 0.6 only, and `:0.6.0` never changes. To go back, set the older number and run `docker compose up -d`.
+  - **When the release notes mention Compose or settings changes,** download the new `compose.yaml` first and add any new settings from `env.example` to your `.env`.
+  - **InfluxDB** stays on 2.7 and gets its fixes from the same `pull`. Don't change it to 3, which PlayScope can't use. Back up first if you change it at all.
+  - **Moving from 0.5.1 or earlier:** change the fixed version in `PLAYSCOPE_IMAGE` to `latest`, and download the new `compose.yaml`.
+  For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
 - **Back up InfluxDB:** `docker compose exec influxdb influx backup /tmp/playscope-backup`, then `docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup`. Store the backup, your `.env`, and Windows data folder securely.
 - **No game detected:** run as administrator and exit any older Hopwatch/PlayScope instance. Steam libraries refresh every 30 seconds; detection requires a readable Steam manifest and permission to query the executable path. Games outside Steam need an existing process-name rule. Only public UDP traffic is captured, and match recording requires at least 20 packets/second for three consecutive seconds. TCP-only, offline and low-traffic games may not produce matches. Steam launchers or tools inside a game installation can also be attributed to that title. Steam shortcuts for non-Steam games are not included. Game-specific stall/loss thresholds may need adjustment for other tick rates.
 - **No FPS/sensors:** check helper locations and `hopwatch-log.txt` / `sensors-found.txt`; join a new match after restarting.
@@ -266,7 +273,7 @@ rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
 /tmp/test-settings
 ```
 
-Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, and SHA-256 checksums.
+Build the dashboard image with `docker build -t playscope:local .`. Release tags (`v*`) trigger GitHub Actions to test the collector logic, cross-compile Windows, test Docker Compose against InfluxDB, publish AMD64/ARM64 images to GHCR, and create a release with binaries, installation files, image digest, SHA-256 checksums and the signed update feed (`appcast.xml`) that installed copies read.
 
 Changes are listed in [CHANGELOG.md](CHANGELOG.md). Changes to the app, dashboard or Docker files must add to it, and each release publishes its own section.
 

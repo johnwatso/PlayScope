@@ -3,7 +3,7 @@
 Data comes from the PlayScope Windows app on each gaming PC (hopwatch_match = one row per match, hopwatch_second = one row per second).
 Each PC tags its rows with pc=<name>. Rows from collectors that predate the tag are shown as DEFAULT_PC_NAME.
 Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), INFLUX_WRITE_TOKEN (write-only, for the Connect button),
-INFLUX_PUBLIC_URL, CONNECT_BUTTON, PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME. Either token can come from a file named by <NAME>_FILE.
+INFLUX_PUBLIC_URL, CONNECT_BUTTON, UPDATE_CHECK, PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME. Either token can come from a file named by <NAME>_FILE.
 Run locally: INFLUX_URL=http://localhost:8086 INFLUX_TOKEN=... python3 server.py
 """
 from __future__ import annotations
@@ -39,6 +39,8 @@ BUCKET = os.environ.get("INFLUX_BUCKET", "hopwatch")
 TOKEN = secret("INFLUX_TOKEN")
 WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN") if os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no") else ""
 PUBLIC_URL = os.environ.get("INFLUX_PUBLIC_URL", "").rstrip("/")  # where gaming PCs reach InfluxDB; empty = this host on port 8086
+VERSION = os.environ.get("PLAYSCOPE_VERSION", "")  # set in released images only
+UPDATE_CHECK = os.environ.get("UPDATE_CHECK", "true").lower() not in ("false", "0", "no")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
@@ -647,6 +649,34 @@ def influx_error(e: urllib.error.URLError) -> str:
     return f"Can't query InfluxDB at {INFLUX} ({e}). Check that the database container is running."
 
 
+RELEASES = "https://api.github.com/repos/johnwatso/PlayScope/releases/latest"
+latest_release: dict = {}
+
+
+def version_key(v: str) -> tuple[int, ...]:
+    """Sortable form of 1.2.3; empty for anything else, such as a local build."""
+    parts = v.removeprefix("v").split(".")
+    return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else ()
+
+
+def version_info() -> dict:
+    newer = version_key(VERSION) and version_key(latest_release.get("version", "")) > version_key(VERSION)
+    return {"version": VERSION, "update": latest_release if newer else None}
+
+
+def check_for_updates() -> None:
+    """Asks GitHub once a day. It is sent nothing but the request, and nothing is installed."""
+    while True:
+        try:
+            req = urllib.request.Request(RELEASES, headers={"Accept": "application/vnd.github+json", "User-Agent": "PlayScope"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                found = json.load(r)
+            latest_release.update(version=found["tag_name"].removeprefix("v"), url=found["html_url"])
+        except Exception as e:  # offline or rate limited: try again tomorrow
+            print("update check:", e, flush=True)
+        time.sleep(86400)
+
+
 def connect_info() -> dict:
     """What the Windows app needs to upload here. The token can only add data."""
     return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if WRITE_TOKEN else {}
@@ -683,6 +713,8 @@ class Handler(BaseHTTPRequestHandler):
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
+            elif u.path == "/api/version":
+                self.json(version_info())
             elif u.path == "/api/connect":
                 self.json(connect_info())
             elif u.path == "/api/overview":
@@ -730,5 +762,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     regions.start_updates()
     threading.Thread(target=warm_up, daemon=True).start()
+    if UPDATE_CHECK and version_key(VERSION):
+        threading.Thread(target=check_for_updates, daemon=True).start()
     print(f"PlayScope web on :{PORT} -> {INFLUX} ({ORG}/{BUCKET})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

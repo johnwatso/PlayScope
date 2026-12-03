@@ -14,9 +14,7 @@ SHIPPED = ("app/", "installer/", "web/", "Dockerfile", "compose.yaml", ".env.exa
 NOT_SHIPPED = ("app/tests/", "web/tests/")
 VERSIONED = {
     "app/Cargo.toml": 'version = "{}"',
-    "compose.yaml": "ghcr.io/johnwatso/playscope:{}}}",
-    ".env.example": "ghcr.io/johnwatso/playscope:{}\n",
-    "README.md": "`ghcr.io/johnwatso/playscope:{}`",
+    "app/Cargo.lock": 'name = "playscope"\nversion = "{}"',
 }
 
 

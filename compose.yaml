@@ -48,7 +48,7 @@ services:
           mv /tokens/$$kind.new /tokens/$$kind
         done
   web:
-    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:0.5.1}
+    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:latest}
     build: .
     restart: unless-stopped
     ports:
@@ -63,6 +63,7 @@ services:
       INFLUX_WRITE_TOKEN_FILE: /tokens/write
       INFLUX_PUBLIC_URL: ${INFLUX_PUBLIC_URL:-}
       CONNECT_BUTTON: ${CONNECT_BUTTON:-true}
+      UPDATE_CHECK: ${UPDATE_CHECK:-true}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
       LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
       DEFAULT_PC_NAME: ${DEFAULT_PC_NAME:-}

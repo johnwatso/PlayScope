@@ -24,6 +24,7 @@ mod tuning;
 mod regions;
 mod ping;
 mod steam;
+mod updates;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -535,7 +536,7 @@ const WINDOW_XML: &str = r##"
 </Window>"##;
 
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope · Server settings" Width="540" Height="824" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope · Server settings" Width="540" Height="856" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="10" Slot.Padding="24">
     <Label Text="Connect your dashboard" TextSize="22"/>
     <Label Text="Use your InfluxDB server address and a write-only API token." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -561,6 +562,7 @@ const SETTINGS_XML: &str = r##"
       <Button Text="OC + UV" OnClicked="tag.combined"/>
     </HBox>
     <Label Text="Auto reads AMD GPU settings at match start. Unsupported detection shows unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
+    <Checkbox Name="updates" Text="Check for updates once a day, when no game is running"/>
     <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
     <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
     <HBox Spacing="8">
@@ -583,6 +585,7 @@ fn settings_form() -> settings::Form {
     };
     settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
+        updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), profile: text("profile"), pc: text("pc"),
     }
 }
@@ -640,6 +643,7 @@ fn fill_settings(form: &settings::Form) {
     let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
     unsafe {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
+        Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
         for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile), ("pc", &form.pc)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
@@ -747,6 +751,8 @@ unsafe extern "C" fn on_open_folder(_: Rid, _: *mut c_void) {
     let _ = std::process::Command::new("explorer.exe").arg(data_dir()).spawn();
 }
 unsafe extern "C" fn on_push_settings(_: Rid, _: *mut c_void) { show_settings(); }
+static CHECK_FOR_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+unsafe extern "C" fn on_check_updates(_: Rid, _: *mut c_void) { CHECK_FOR_UPDATES.store(true, Ordering::Relaxed) }
 unsafe extern "C" fn on_quit(_: Rid, _: *mut c_void) {
     perf::stop_pm_session(); // PresentMon exits when its trace stops
     Rquit(0)
@@ -793,6 +799,9 @@ fn main() {
         item("Open log", on_open_log);
         item("Open log folder", on_open_folder);
         item("Server settings", on_push_settings);
+        let updater = updates::Updater::start(&exe_dir());
+        if updater.is_some() { item("Check for updates", on_check_updates) }
+        let mut next_update_check = Instant::now() + Duration::from_secs(60);
         Rmenu_add_separator(menu);
         item("Quit", on_quit);
         Rtray_set_menu(tray, menu);
@@ -829,6 +838,16 @@ fn main() {
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
+            let playing = status.lock().unwrap().game.is_some();
+            updates::PLAYING.store(playing, Ordering::Relaxed);
+            if updates::QUIT.load(Ordering::Relaxed) { perf::stop_pm_session(); break }
+            if let Some(updater) = &updater {
+                if CHECK_FOR_UPDATES.swap(false, Ordering::Relaxed) { updater.check() }
+                if !playing && Instant::now() >= next_update_check {
+                    next_update_check = Instant::now() + Duration::from_secs(86400);
+                    if std::fs::read_to_string(data_dir().join("push.ini")).map_or(true, |t| settings::Form::parse(&t).updates) { updater.check_quietly() }
+                }
+            }
             let copied = copied_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
             if copied != copied_shown {
                 Rbutton_set_text(copy, cstr(if copied { "Copied" } else { "Copy IP" }).as_ptr());
@@ -870,6 +889,7 @@ fn main() {
             set_label(mlast, if s.last_event.is_empty() { if s.m.is_some() { "Clean so far" } else { " " } } else { &s.last_event });
             shown = Some(s);
         }
+        drop(updater);
         Rshutdown();
     }
     drop(trace); // stops the ETW session

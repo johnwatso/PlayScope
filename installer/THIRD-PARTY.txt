@@ -7,5 +7,8 @@ LibreHardwareMonitor 0.9.6 and the libraries it ships with. Mozilla Public Licen
 (LibreHardwareMonitor-LICENSE.txt and LibreHardwareMonitor-THIRD-PARTY-NOTICES.txt).
 Source code: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6
 
+WinSparkle 0.9.4, by Vaclav Slavik. MIT licence (WinSparkle-LICENSE.txt).
+https://github.com/vslavik/winsparkle/tree/v0.9.4
+
 PawnIO, by namazso, is not included. If you choose it, the installer downloads it from
 https://github.com/namazso/PawnIO.Setup. Source code: https://github.com/namazso/PawnIO

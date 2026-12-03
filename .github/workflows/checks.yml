@@ -79,7 +79,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: installer
-          path: dist/PlayScope-Setup.exe
+          path: |
+            dist/PlayScope-Setup.exe
+            installer/build/payload/WinSparkle.dll
           retention-days: 7
   installer:
     needs: build-installer
@@ -89,7 +91,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: installer
-          path: dist
+      - name: Accept a signed update and refuse a changed one
+        shell: pwsh
+        timeout-minutes: 5
+        run: python scripts/test-updates.py installer/build/payload/WinSparkle.dll
       - name: Install, update and uninstall on Windows
         shell: pwsh
         run: |

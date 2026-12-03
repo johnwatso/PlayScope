@@ -99,6 +99,7 @@ jobs:
           images: ghcr.io/johnwatso/playscope
           tags: |
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=sha
       - name: Publish AMD64 and ARM64 image
@@ -108,6 +109,12 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
+          pull: true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       - name: Package standalone Docker image
@@ -139,11 +146,19 @@ jobs:
         with:
           name: docker
           path: dist
+      - name: Sign the installer and write the update feed
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          python3 scripts/appcast.py "$GITHUB_REF_NAME" dist/PlayScope-Setup.exe "$key" > dist/appcast.xml
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp README.md dist/README.md
-          (cd dist && sha256sum PlayScope-Setup.exe playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
+          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag

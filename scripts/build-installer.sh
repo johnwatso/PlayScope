@@ -24,10 +24,14 @@ fetch PresentMon-THIRD-PARTY.txt e039937f1a2fc2eb8f24a25b4229551a5a8056026d2da87
 fetch LibreHardwareMonitor-LICENSE.txt 1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5 "$raw/LibreHardwareMonitor/LibreHardwareMonitor/v0.9.6/LICENSE"
 fetch LibreHardwareMonitor-THIRD-PARTY-NOTICES.txt a60d5ee62f4d700caff38566f42874d554b8b530437c72804fb28b958cfbda9b "$raw/LibreHardwareMonitor/LibreHardwareMonitor/v0.9.6/THIRD-PARTY-NOTICES.txt"
 
+fetch winsparkle.zip 6037df37fc263bd1650a1c4949681a9d40ffe991d01f35892a406cb5d103c976 "https://github.com/vslavik/winsparkle/releases/download/v0.9.4/WinSparkle-0.9.4.zip"
+
 cp app/target/x86_64-pc-windows-gnu/release/playscope.exe "$cache/PresentMon.exe" "$payload/"
 # The sensor library and what it loads, without LibreHardwareMonitor's own program and its charts.
 unzip -qo "$cache/lhm.zip" '*.dll' -x '*/*' Aga.Controls.dll 'OxyPlot*' Microsoft.Win32.TaskScheduler.dll System.CodeDom.dll -d "$payload/lhm"
 test -f "$payload/lhm/LibreHardwareMonitorLib.dll"
+unzip -qoj "$cache/winsparkle.zip" WinSparkle-0.9.4/x64/Release/WinSparkle.dll -d "$payload"
+unzip -qojp "$cache/winsparkle.zip" WinSparkle-0.9.4/COPYING WinSparkle-0.9.4/COPYING.expat > "$payload/licenses/WinSparkle-LICENSE.txt"
 cp "$cache"/*.txt installer/THIRD-PARTY.txt "$payload/licenses/"
 cp app/vendor/adlx/LICENSE.pdf "$payload/licenses/AMD-ADLX-LICENSE.pdf"
 cp raven-src/LICENSE "$payload/licenses/Raven-LICENSE"

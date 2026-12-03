@@ -360,6 +360,17 @@ class ConnectionTests(unittest.TestCase):
 
 
 
+class VersionTests(unittest.TestCase):
+    def update(self, current, latest):
+        with mock.patch.object(server, "VERSION", current), mock.patch.object(server, "latest_release", {"version": latest} if latest else {}):
+            return server.version_info()["update"]
+
+    def test_only_a_newer_release_is_an_update(self):
+        self.assertEqual(self.update("0.9.0", "0.10.0"), {"version": "0.10.0"})
+        for current, latest in (("0.10.0", "0.9.0"), ("0.6.0", "0.6.0"), ("", "0.6.0"), ("main", "0.6.0"), ("0.6.0", ""), ("0.6.0", "beta")):
+            self.assertFalse(self.update(current, latest), (current, latest))
+
+
 class ConnectTests(unittest.TestCase):
     def test_a_token_can_come_from_a_file_and_the_variable_wins(self):
         with tempfile.TemporaryDirectory() as d:

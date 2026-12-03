@@ -1,10 +1,13 @@
 FROM python:3.13-slim
 ARG VCS_REF=unknown
+# Released images say which version they are, so the dashboard can tell when a newer one is out.
+ARG VERSION=
 LABEL org.opencontainers.image.revision=$VCS_REF \
+      org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.title="PlayScope" \
       org.opencontainers.image.description="Gaming and network performance dashboard" \
       org.opencontainers.image.source="https://github.com/johnwatso/PlayScope"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080 PLAYSCOPE_VERSION=$VERSION
 WORKDIR /app
 COPY web/server.py web/regions.py web/region_data.py web/regions.tsv ./
 COPY web/static/ ./static/

@@ -11,11 +11,12 @@ pub struct Form {
     pub token: String,
     pub profile: String,
     pub pc: String,
+    pub updates: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), profile: "auto".into(), pc: push::computer_name() }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), profile: "auto".into(), pc: push::computer_name(), updates: true }
     }
 }
 
@@ -32,6 +33,7 @@ impl Form {
                 "bucket" => f.bucket = value.into(),
                 "token" => f.token = value.into(),
                 "profile" => f.profile = value.into(),
+                "updates" => f.updates = value != "false" && value != "0",
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
             }
@@ -81,8 +83,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope server settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\nprofile={}\r\npc={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.profile.trim(), self.pc.trim())
+        format!("# PlayScope server settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\nprofile={}\r\npc={}\r\nupdates={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.profile.trim(), self.pc.trim(), self.updates)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -126,6 +128,11 @@ mod tests {
         assert_eq!(f.config().unwrap().pc, "Living room");
         assert_eq!(Form::parse("url=http://server:8086\n").pc, push::computer_name());
         assert!(Form { pc: "a\nb".into(), ..valid() }.config().is_err());
+    }
+    #[test]
+    fn update_checks_are_on_until_turned_off() {
+        assert!(Form::parse("url=http://server:8086\n").updates);
+        assert!(!Form::parse(&Form { updates: false, ..valid() }.serialize(true)).updates);
     }
     #[test]
     fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {

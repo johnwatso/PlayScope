@@ -14,7 +14,7 @@ function Install($options) {
 $null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
 Install '/S /DRIVER'
 Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
-foreach ($f in 'playscope.exe', 'PresentMon.exe', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
+foreach ($f in 'playscope.exe', 'PresentMon.exe', 'WinSparkle.dll', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
   Check "$f installed" (Test-Path (Join-Path $dir $f))
 }
 Check 'listed in Installed apps' ((Get-ItemProperty $key).DisplayVersion -eq $Version)
@@ -48,6 +48,10 @@ Check 'sensor library loads in Windows PowerShell' (($out -join "`n") -match 'se
 # Updating replaces the sensor library instead of mixing versions.
 Set-Content "$dir\lhm\old.dll" 'old'
 Install '/S'
+Check 'sign-in task kept' ($null -ne (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
+Remove-Item "$dir\PresentMon.exe"
+Install '/S'
+Check 'a part that was left out stays out' (-not (Test-Path "$dir\PresentMon.exe"))
 Check 'old sensor files removed' (-not (Test-Path "$dir\lhm\old.dll"))
 
 $history = Join-Path $env:ProgramData 'Hopwatch'
