@@ -205,6 +205,7 @@ const SENSOR_SCRIPT: &str = include_str!("sensors.ps1");
 struct Shared {
     csv: Option<Arc<PmCsv>>,
     frames: Vec<(String, Vec<String>)>,
+    peeked: usize, // how many of them peek() has used
     sensors: HashMap<String, f64>,
     info: HashMap<String, String>,
 }
@@ -269,8 +270,11 @@ impl Drop for Capture {
 fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, shared: &Arc<Mutex<Shared>>, errors: &Arc<Mutex<String>>) -> std::io::Result<Child> {
     stop_pm_session(); // leftover from a crash
     let frames_dir = data.join("frames");
-    let _ = std::fs::create_dir_all(&frames_dir);
-    prune_frames(&frames_dir);
+    let keep = !label.is_empty();
+    if keep {
+        let _ = std::fs::create_dir_all(&frames_dir);
+        prune_frames(&frames_dir);
+    }
     // Steam titles can contain Windows filename characters (e.g. "Game: Part II").
     let label = label.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
     let raw_path = frames_dir.join(format!("{label}.csv"));
@@ -301,7 +305,7 @@ fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, shared: &
                 csv = Some(c);
             },
             Some(c) => if let Some(r) = c.row(line) {
-                if raw.is_none() {
+                if keep && raw.is_none() {
                     raw = std::fs::File::create(&raw_path).ok().map(std::io::BufWriter::new);
                     if let (Some(w), Some(h)) = (raw.as_mut(), raw_header.take()) { let _ = writeln!(w, "{h}"); }
                 }
@@ -353,6 +357,7 @@ fn prune_frames(dir: &Path) {
 impl Session {
     /// `dir` = folder of playscope.exe, `data` = C:\ProgramData\Hopwatch, `pid` = the game,
     /// `label` = file name for this match's raw frames, e.g. "2026-11-28 153231 Modern Warfare 4".
+    /// Empty outside a match, for the overlay only: nothing is kept.
     pub fn start(dir: &Path, data: &Path, pid: u32, label: &str) -> Session {
         let shared: Arc<Mutex<Shared>> = Default::default();
         let restart: Box<dyn Fn(u32) -> Capture + Send> = {
@@ -378,7 +383,7 @@ impl Session {
         };
         let sh = shared.clone();
         let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
-        let amd = amd_exe.exists().then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| {
+        let amd = (!label.is_empty() && amd_exe.exists()).then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| {
             if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
         })).flatten();
         Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
@@ -397,6 +402,15 @@ impl Session {
         self.pm = (self.restart)(self.restarts);
     }
 
+    /// FPS since the last call and the latest sensor readings, without counting them towards the match.
+    pub fn peek(&self) -> (Option<f64>, HashMap<String, f64>) {
+        let mut s = self.shared.lock().unwrap();
+        let from = s.peeked;
+        s.peeked = s.frames.len();
+        let ms = s.csv.as_ref().map(|c| summarise(c, &s.frames[from..]).frame_ms).unwrap_or_default();
+        (fps(&ms), s.sensors.clone())
+    }
+
     /// Call once a second: this second's FPS plus the latest sensor readings.
     pub fn second(&mut self) -> Second {
         if self.amd_started.elapsed() > std::time::Duration::from_secs(10) {
@@ -410,12 +424,12 @@ impl Session {
         }
         let (raw, sensors, csv) = {
             let mut s = self.shared.lock().unwrap();
+            s.peeked = 0;
             (std::mem::take(&mut s.frames), s.sensors.clone(), s.csv.clone())
         };
         let pm = csv.map(|c| summarise(&c, &raw)).unwrap_or_default();
         let ft = &pm.frame_ms;
         for &ms in ft { self.frames.add(ms) }
-        let total: f32 = ft.iter().sum();
         self.pm_frames += pm.frames as u64;
         self.pm.frames += pm.frames as u64;
         self.pm_dropped += pm.dropped as u64;
@@ -435,7 +449,7 @@ impl Session {
             a.1 += 1;
         }
         Second {
-            fps: (total > 0.0).then(|| ft.len() as f64 * 1000.0 / total as f64),
+            fps: fps(ft),
             max_ms: ft.iter().cloned().reduce(f32::max),
             sensors,
             pm,
@@ -470,6 +484,11 @@ impl Drop for Session {
         if let Some(mut c) = self.amd.take() { let _ = c.kill(); let _ = c.wait(); }
         if let Some(mut c) = self.lhm.take() { let _ = c.kill(); let _ = c.wait(); }
     }
+}
+
+fn fps(frame_ms: &[f32]) -> Option<f64> {
+    let total: f32 = frame_ms.iter().sum();
+    (total > 0.0).then(|| frame_ms.len() as f64 * 1000.0 / total as f64)
 }
 
 pub fn fmt1(v: Option<f64>) -> String { v.map(|v| format!("{v:.1}")).unwrap_or_default() }

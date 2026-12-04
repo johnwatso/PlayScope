@@ -1,6 +1,6 @@
 //! The optional in-game overlay: a small black pill with CPU, GPU and FPS at the top of the screen.
 //! It is an ordinary window of PlayScope's own that sits on top. Nothing is injected into the game or drawn by it,
-//! clicks go through it, and it never takes the keyboard. It can't show over exclusive full screen.
+//! clicks go through it, and it never takes the keyboard. Its shortcut is one Windows passes on, not a keyboard hook. It can't show over exclusive full screen.
 //! Pure logic tests run on any OS: rustc --edition 2021 --test app/src/overlay.rs -o /tmp/overlay && /tmp/overlay
 
 /// The latest second. None is a reading this PC doesn't have.
@@ -11,6 +11,16 @@ pub struct Readings {
     pub gpu_temp: Option<f64>,
     pub gpu_watts: Option<f64>,
     pub fps: Option<f64>,
+}
+
+impl Readings {
+    /// PresentMon and the sensors start again when a match starts or ends. Until they answer, what was there stays.
+    pub fn carry(self, before: Readings, seconds: u64) -> Readings {
+        if seconds >= 15 { return self }
+        Readings { cpu_temp: self.cpu_temp.or(before.cpu_temp), cpu_watts: self.cpu_watts.or(before.cpu_watts),
+            gpu_temp: self.gpu_temp.or(before.gpu_temp), gpu_watts: self.gpu_watts.or(before.gpu_watts),
+            fps: self.fps.or(before.fps.filter(|_| seconds < 4)) }
+    }
 }
 
 /// Shown while Settings is open, to see where it goes and how it looks.
@@ -70,32 +80,79 @@ fn blend(pixel: u32, inside: f32) -> u32 {
 }
 
 #[cfg(windows)]
-pub use window::Overlay;
+pub use window::{front_process, hotkey_is_free, Overlay, PRESSED};
 
 #[cfg(windows)]
 mod window {
     use super::*;
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
+    /// The shortcut was pressed.
+    pub static PRESSED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows sends the shortcut here. No keyboard hook, so no other key is ever seen.
+    unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if message == WM_HOTKEY {
+            PRESSED.store(true, Ordering::Relaxed);
+            raven::Rwake_up();
+            return 0
+        }
+        DefWindowProcW(window, message, w, l)
+    }
+
+    unsafe fn owner(window: HWND) -> u32 {
+        let mut pid = 0;
+        if !window.is_null() { GetWindowThreadProcessId(window, &mut pid); }
+        pid
+    }
+
+    /// The process whose window is in front, or 0.
+    pub fn front_process() -> u32 { unsafe { owner(GetForegroundWindow()) } }
+
+    /// False if another program has this shortcut. PlayScope's own counts as another's.
+    pub fn hotkey_is_free((modifiers, key): (u32, u32)) -> bool {
+        unsafe { RegisterHotKey(null_mut(), 2, modifiers, key) != 0 && { UnregisterHotKey(null_mut(), 2); true } }
+    }
+
     /// Belongs to the thread that made it, whose message loop must keep running.
-    pub struct Overlay { window: HWND, shown: Option<(Readings, (i32, i32, i32, i32))> }
+    pub struct Overlay { window: HWND, game: HWND, hotkey: Option<(u32, u32)>, shown: Option<(Readings, (i32, i32, i32, i32))> }
 
     impl Overlay {
-        pub fn new() -> Self { Overlay { window: null_mut(), shown: None } }
+        pub fn new() -> Self { Overlay { window: null_mut(), game: null_mut(), hotkey: None, shown: None } }
 
-        /// Over the game while it is the window in front. The game's process isn't opened, only asked who owns the window.
-        pub fn show_over_game(&mut self, pid: u32, readings: Readings) {
+        /// Over the game while its window is in front, or while what is in front is on another screen. False if it is neither.
+        /// The game's process isn't opened, only asked who owns the window.
+        pub fn show_over_game(&mut self, pid: u32, readings: Readings) -> bool {
             unsafe {
                 let front = GetForegroundWindow();
-                let mut owner = 0;
-                if !front.is_null() { GetWindowThreadProcessId(front, &mut owner); }
-                if owner == 0 || owner != pid { self.hide() } else { self.show(front, readings) }
+                if pid == 0 || front.is_null() { return false }
+                if owner(front) == pid { self.game = front }
+                let on = |window| MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+                let visible = owner(self.game) == pid && IsWindowVisible(self.game) != 0 && IsIconic(self.game) == 0
+                    && (front == self.game || on(front) != on(self.game));
+                if visible { self.show(self.game, readings) }
+                visible
+            }
+        }
+
+        /// Asks Windows for the shortcut, or gives it back. False if another program has it.
+        pub fn set_hotkey(&mut self, wanted: Option<(u32, u32)>) -> bool {
+            if wanted == self.hotkey { return true }
+            unsafe {
+                if self.window.is_null() && !self.create() { return false }
+                if self.hotkey.take().is_some() { UnregisterHotKey(self.window, 1); }
+                let Some((modifiers, key)) = wanted else { return true };
+                let ok = RegisterHotKey(self.window, 1, modifiers | MOD_NOREPEAT, key) != 0;
+                if ok { self.hotkey = wanted }
+                ok
             }
         }
 
@@ -123,7 +180,7 @@ mod window {
         unsafe fn create(&mut self) -> bool {
             let (class, title) = (wide("PlayScopeOverlay"), wide("PlayScope overlay"));
             let mut c: WNDCLASSW = std::mem::zeroed();
-            c.lpfnWndProc = Some(DefWindowProcW);
+            c.lpfnWndProc = Some(on_message);
             c.hInstance = GetModuleHandleW(null());
             c.lpszClassName = class.as_ptr();
             RegisterClassW(&c); // fails harmlessly if it is already there
@@ -220,6 +277,13 @@ mod tests {
         assert_eq!(text(&Readings { cpu_temp: None, cpu_watts: None, ..EXAMPLE }), "GPU 66°C 306W FPS 187");
         assert_eq!(text(&Readings { gpu_watts: None, fps: Some(99.6), ..EXAMPLE }), "CPU 70°C 69W GPU 66°C FPS 100");
         assert_eq!(text(&Readings::default()), "FPS –");
+    }
+    #[test]
+    fn keeps_the_numbers_while_a_match_starts() {
+        let new = Readings { fps: None, gpu_temp: Some(50.0), ..Default::default() };
+        assert_eq!(new.carry(EXAMPLE, 1), Readings { gpu_temp: Some(50.0), ..EXAMPLE });
+        assert_eq!(new.carry(EXAMPLE, 5), Readings { gpu_temp: Some(50.0), fps: None, ..EXAMPLE }); // FPS gets old quickly
+        assert_eq!(new.carry(EXAMPLE, 15), new);
     }
     #[test]
     fn grows_with_the_screen() {

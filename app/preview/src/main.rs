@@ -83,7 +83,7 @@ fn main() {
             }
         }
         let settings = create_settings("0.8.0");
-        for (name, value) in [("pc", "Living room"), ("url", "http://192.168.1.10:8086"), ("org", "home"), ("bucket", "hopwatch"), ("token", "example-token")] {
+        for (name, value) in [("pc", "Living room"), ("url", "http://192.168.1.10:8086"), ("org", "home"), ("bucket", "hopwatch"), ("token", "example-token"), ("hotkey", "Ctrl+Shift+F10")] {
             Rtext_input_set_text(widget_find(settings, name), cstr(value).as_ptr());
         }
         Rcheckbox_set_checked(widget_find(settings, "enabled"), 1);

@@ -37,9 +37,13 @@ PlayScope must run as administrator to see network events. It listens to traffic
 
 ## In-game overlay
 
-A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings**, accept the warning about anti-cheat and choose **Save**. While the switch is on and Settings is open, an example shows where it goes.
+A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and accept the warning about anti-cheat. The switch works at once. While Settings is open, an example shows where the pill goes.
 
-- It shows during a match, while the game is the window in front. Clicks go through it.
+- It shows while a [recognised game](#which-games-are-recorded) is running, in a match or not, and needs the game's window in front. It also stays while you use a window on another screen. Clicks go through it.
+- **Ctrl+Shift+F10** hides it, and shows it again. It stays hidden until you press it again or PlayScope restarts. To use another shortcut, type it in **Settings** and choose **Save**. Letters and digits need Ctrl or Alt, and F1 to F24, Insert, Delete, Home, End, PageUp and PageDown work alone too. The game doesn't receive the shortcut. Leave it empty for none.
+- Windows tells PlayScope when the shortcut is pressed. PlayScope doesn't watch the keyboard.
+- Outside a match, FPS and temperatures are measured only for the overlay, and only while it is on and not hidden. Nothing is recorded.
+- When a match starts or ends, measuring starts again, so FPS can show a dash for a moment.
 - It is a window of PlayScope's own, on top of the game. Nothing else is installed, and nothing is added to the game. Anti-cheat software could still object to a window on top of a game, so check your game's rules.
 - It can't show over a game in exclusive full screen. Use borderless or windowed mode.
 - Readings this PC doesn't have are left out. CPU temperature and power need the CPU sensor driver.
@@ -75,6 +79,8 @@ bucket=hopwatch
 token=YOUR_WRITE_ONLY_TOKEN
 dashboard=http://YOUR_SERVER_LAN_IP:3060
 pc=Living room
+overlay=true
+overlay_hotkey=Ctrl+Shift+F10
 ```
 
 `dashboard` is what **Open dashboard** opens. Without it, PlayScope tries port 3060 on the InfluxDB server.

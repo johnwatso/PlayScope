@@ -164,8 +164,7 @@ struct Status {
     last_traffic: Option<Instant>,
     recent: Vec<week::Recent>, // the last 7 days, newest first
     live: Option<ui::Live>,    // the match being played
-    readings: overlay::Readings, // its latest second, for the overlay
-    pid: u32,                  // the game
+    on_screen: Option<(u32, overlay::Readings)>, // the game the overlay goes over, in a match or not, and its latest second
     push: push::State,
 }
 
@@ -343,6 +342,68 @@ fn log_line(line: &str) {
     }
 }
 
+fn game_of(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog) -> Option<String> {
+    // Preserve historical names and support non-Steam Finals/COD installations.
+    processes.get(&pid).and_then(|exe| game_for(exe)).map(str::to_owned)
+        .or_else(|| steam::process_path(pid).as_deref().and_then(|path| steam.game_for_path(path)).map(str::to_owned))
+}
+
+fn readings(fps: Option<f64>, sensors: &HashMap<String, f64>) -> overlay::Readings {
+    let get = |key: &str| sensors.get(key).copied();
+    overlay::Readings { cpu_temp: get("cpu_temp"), cpu_watts: get("cpu_power"), gpu_temp: get("gpu_temp"), gpu_watts: get("gpu_power"), fps }
+}
+
+/// What the overlay shows, whether or not a match is being recorded.
+#[derive(Default)]
+struct Screen {
+    game: Option<(u32, String, String)>, // process, its exe and the game
+    session: Option<perf::Session>,      // measures it outside a match
+    in_match: bool,
+    changed: Option<Instant>,            // when measuring last started again
+    latest: overlay::Readings,
+}
+
+impl Screen {
+    /// The game in front, or the last one that was for as long as it runs.
+    fn find(&mut self, processes: &HashMap<u32, String>, steam: &steam::Catalog) {
+        let front = overlay::front_process();
+        let before = self.game.as_ref().map(|g| g.0);
+        if self.game.as_ref().is_some_and(|(pid, exe, _)| processes.get(pid) != Some(exe)) { self.game = None }
+        if self.game.as_ref().map(|g| g.0) != Some(front) {
+            if let (Some(exe), Some(game)) = (processes.get(&front), game_of(front, processes, steam)) { self.game = Some((front, exe.clone(), game)) }
+        }
+        if self.game.as_ref().map(|g| g.0) != before { self.session = None; self.latest = Default::default() }
+    }
+
+    /// `recording` is the match being recorded: its game and its readings.
+    fn measure(&mut self, recording: Option<(&str, overlay::Readings)>) -> Option<(u32, overlay::Readings)> {
+        let Some((pid, _, game)) = &self.game else { self.session = None; return None };
+        let pid = *pid;
+        if !OVERLAY_ON.load(Ordering::Relaxed) || OVERLAY_HIDDEN.load(Ordering::Relaxed) {
+            self.session = None;
+            return Some((pid, Default::default()))
+        }
+        if recording.is_some() != self.in_match { self.in_match = recording.is_some(); self.changed = Some(Instant::now()) }
+        let now = match recording {
+            Some((name, r)) => overlay::Readings { fps: r.fps.filter(|_| name == game), ..r },
+            None => {
+                // Tried again now and then, such as after Fix put PresentMon back.
+                let stopped = self.session.as_mut().and_then(|s| s.fps_problem()).is_some_and(|p| p != perf::FpsProblem::NoFrames);
+                if stopped && self.changed.map_or(true, |t| t.elapsed() > Duration::from_secs(30)) { self.session = None }
+                let session = self.session.get_or_insert_with(|| {
+                    self.changed = Some(Instant::now());
+                    perf::Session::start(&exe_dir(), &data_dir(), pid, "")
+                });
+                let (fps, sensors) = session.peek();
+                session.second(); // or the frames would pile up
+                readings(fps, &sensors)
+            }
+        };
+        self.latest = now.carry(self.latest, self.changed.map_or(u64::MAX, |t| t.elapsed().as_secs()));
+        Some((pid, self.latest))
+    }
+}
+
 // Once a second: pick the busiest public endpoint of a running game.
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut probe = ping::Probe::new();
@@ -355,6 +416,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut perf_s: Option<perf::Session> = None; // FPS + sensors for the current match
     let mut start_unix = 0i64;
     let mut fps_reported: Option<perf::FpsProblem> = None;
+    let mut screen = Screen::default();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
@@ -365,6 +427,8 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         let snap: Vec<_> = counts.lock().unwrap().drain().collect();
         steam.refresh();
         let processes = process_names();
+        screen.find(&processes, &steam);
+        let mut this_second = None;
         // Cache only within this sample: PIDs can be reused after a game exits,
         // and a previously unknown process can become identifiable after a catalog refresh.
         let mut names: HashMap<u32, Option<String>> = HashMap::new();
@@ -373,12 +437,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         for (k, (rx, tx, gap, tx_gap)) in snap {
             rxtx.insert(k, (rx, tx, gap, tx_gap));
             let pkts = rx + tx;
-            let game = names.entry(k.pid).or_insert_with(|| {
-                // Preserve historical names and support non-Steam Finals/COD installations.
-                processes.get(&k.pid).and_then(|exe| game_for(exe)).map(str::to_owned)
-                    .or_else(|| steam::process_path(k.pid).as_deref()
-                        .and_then(|path| steam.game_for_path(path)).map(str::to_owned))
-            }).clone();
+            let game = names.entry(k.pid).or_insert_with(|| game_of(k.pid, &processes, &steam)).clone();
             if let Some(g) = game {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
             }
@@ -408,6 +467,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         RESTART_FPS.store(false, Ordering::Relaxed);
                         fps_reported = None;
                         { let mut notice = FPS_NOTICE.lock().unwrap(); if !notice.fixing { notice.text.clear() } }
+                        screen.session = None; // first: both use the same trace
                         perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
                         start_unix = chrono::Utc::now().timestamp();
                         s.live = Some(ui::Live { event: "No lag spikes or lost packets so far".into(), ..Default::default() });
@@ -424,9 +484,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
                     push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, probe_results.last().copied());
                     let t = chrono::Local::now().format("%H:%M:%S");
-                    s.pid = k.pid;
-                    s.readings = overlay::Readings { cpu_temp: ps.sensors.get("cpu_temp").copied(), cpu_watts: ps.sensors.get("cpu_power").copied(),
-                        gpu_temp: ps.sensors.get("gpu_temp").copied(), gpu_watts: ps.sensors.get("gpu_power").copied(), fps: ps.fps };
+                    this_second = Some(readings(ps.fps, &ps.sensors));
                     let live = s.live.get_or_insert_with(Default::default);
                     live.seconds = m.secs;
                     live.fps = ps.fps;
@@ -455,11 +513,16 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     probe.stop();
                     if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix) }
                     let (error, push) = (s.error, std::mem::take(&mut s.push));
-                    *s = Status { error, push, recent: recent_matches(), ..Default::default() }; // left the match / closed the game
+                    *s = Status { error, push, recent: recent_matches(), on_screen: s.on_screen, ..Default::default() }; // left the match / closed the game
                     names.clear();
                 }
             }
         }
+        drop(s); // starting PresentMon takes a moment
+        // Between matches the last one stays open for a while, so look without adding to it.
+        let recording = perf_s.as_ref().zip(current.as_ref()).map(|(p, m)| (m.game.as_str(), this_second.unwrap_or_else(|| { let (fps, sensors) = p.peek(); readings(fps, &sensors) })));
+        let on_screen = screen.measure(recording);
+        status.lock().unwrap().on_screen = on_screen;
     }
 }
 
@@ -610,6 +673,7 @@ fn settings_form() -> settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
         updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
         overlay: unsafe { Rcheckbox_is_checked(widget_find(window, "overlay")) != 0 },
+        hotkey: text("hotkey"),
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
         // Another server has another dashboard.
         dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
@@ -623,6 +687,10 @@ fn settings_message(message: &str) {
 
 fn save_settings() {
     let form = settings_form();
+    if form.overlay && settings::hotkey(&form.hotkey).is_some_and(|k| settings::hotkey(&saved_settings().hotkey) != Some(k) && !overlay::hotkey_is_free(k)) {
+        settings_message(&format!("Nothing was saved. Another program uses {}, so choose another overlay shortcut.", form.hotkey.trim()));
+        return
+    }
     match form.save(&data_dir().join("push.ini")) {
         Ok(()) => {
             ui::show_setup(SETTINGS_WINDOW.load(Ordering::Relaxed), !form.enabled);
@@ -632,6 +700,28 @@ fn save_settings() {
         }
         Err(error) => {
             ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
+            settings_message(&error)
+        }
+    }
+}
+
+/// The overlay's switch works at once. Everything else in the form still waits for Save.
+fn switch_overlay(on: bool) {
+    let path = data_dir().join("push.ini");
+    let saved = match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(settings::Form::parse(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(settings::Form::default()),
+        Err(e) => Err(format!("Could not read settings: {e}")), // saving now would lose them
+    };
+    match saved.and_then(|form| { let form = settings::Form { overlay: on, ..form }; form.save(&path).map(|_| form) }) {
+        Ok(form) if on => {
+            OVERLAY_HIDDEN.store(false, Ordering::Relaxed);
+            let key = form.hotkey.trim();
+            settings_message(&format!("The overlay is on, and shows while a game is running.{}", if key.is_empty() { String::new() } else { format!(" {key} shows or hides it.") }))
+        }
+        Ok(_) => settings_message("The overlay is off."),
+        Err(error) => {
+            unsafe { Rcheckbox_set_checked(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "overlay"), !on as i32) }
             settings_message(&error)
         }
     }
@@ -703,7 +793,7 @@ fn fill_settings(form: &settings::Form) {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
         Rcheckbox_set_checked(widget_find(window, "overlay"), form.overlay as i32);
-        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc)] {
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc), ("hotkey", &form.hotkey)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
     }
@@ -845,15 +935,21 @@ fn skip_setup() {
     if let Err(error) = settings::Form::default().save(&data_dir().join("push.ini")) { log_line(&error) }
 }
 
-/// Over the game during a match, if it is turned on. With Settings open, an example while the switch is on.
+/// The overlay is turned on in Settings.
+static OVERLAY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Hidden with the shortcut, until it is pressed again or PlayScope restarts.
+static OVERLAY_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Over the game while one is running, if it is turned on. With Settings open, an example while the switch is on.
 fn update_overlay(overlay: &mut overlay::Overlay, status: &Mutex<Status>) {
-    let playing = { let s = status.lock().unwrap(); s.live.is_some().then_some((s.pid, s.readings)) };
+    let game = status.lock().unwrap().on_screen;
+    let on = OVERLAY_ON.load(Ordering::Relaxed);
+    // Without a game there is nothing to see it hide, so a press then would only be confusing later.
+    if overlay::PRESSED.swap(false, Ordering::Relaxed) && on && game.is_some() { OVERLAY_HIDDEN.fetch_xor(true, Ordering::Relaxed); }
+    if on && game.is_some() && OVERLAY_HIDDEN.load(Ordering::Relaxed) { overlay.hide(); return }
+    if on && game.is_some_and(|(pid, readings)| overlay.show_over_game(pid, readings)) { return }
     let settings = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    match playing {
-        Some((pid, readings)) if saved_settings().overlay => overlay.show_over_game(pid, readings),
-        None if unsafe { is_shown(settings) && Rcheckbox_is_checked(widget_find(settings, "overlay")) != 0 } => overlay.show_example(),
-        _ => overlay.hide(),
-    }
+    if unsafe { is_shown(settings) && Rcheckbox_is_checked(widget_find(settings, "overlay")) != 0 } { overlay.show_example() } else { overlay.hide() }
 }
 unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
@@ -902,6 +998,7 @@ fn main() {
         Rtray_set_menu(tray, menu);
         Rtray_set_clicked_callback(tray, Some(on_tray), std::ptr::null_mut());
 
+        let _ = ui::OVERLAY_SWITCHED.set(switch_overlay);
         action_bind("settings.open", |_, _| show_settings());
         action_bind("dashboard.open", |_, _| open_dashboard());
         action_bind("history.open", |_, _| HISTORY.store(true, Ordering::Relaxed));
@@ -920,13 +1017,26 @@ fn main() {
         let mut shown: Option<(Status, bool, bool, FpsNotice)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
+        let mut overlay_read: Option<Instant> = None;
+        let mut hotkey_refused = String::new();
         let mut was_running = (false, false);
         let mut history = None;
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
+            if overlay_read.map_or(true, |t| t.elapsed() > Duration::from_secs(1)) {
+                overlay_read = Some(Instant::now());
+                let saved = saved_settings();
+                OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
+                let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };
+                if overlay.set_hotkey(wanted) { hotkey_refused.clear() }
+                else if hotkey_refused != saved.hotkey {
+                    log_line(&format!("Another program uses {}, so it doesn't show or hide the overlay", saved.hotkey));
+                    hotkey_refused = saved.hotkey;
+                }
+            }
             update_overlay(&mut overlay, &status);
-            let playing = status.lock().unwrap().game.is_some();
+            let playing = { let s = status.lock().unwrap(); s.game.is_some() || s.on_screen.is_some() };
             updates::PLAYING.store(playing, Ordering::Relaxed);
             if updates::QUIT.load(Ordering::Relaxed) { perf::stop_pm_session(); break }
             if let Some(updater) = &updater {

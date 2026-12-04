@@ -192,9 +192,9 @@ fn main_xml() -> String {
         recap_fps = tile("recap.fps", "Average FPS"), recap_spikes = tile("recap.spikes", "Lag spikes"), recap_smooth = tile("recap.smooth", "Smooth matches"))
 }
 
-const SETTINGS_SIZE: (i32, i32, i32) = (480, 632, 932); // width, height, height with the connection details open
+const SETTINGS_SIZE: (i32, i32, i32) = (480, 694, 974); // width, height, height with the connection details open
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope settings" Width="480" Height="632" Resizable="false" Theme="PlayScope" Backdrop="Mica">
+<Window Title="PlayScope settings" Width="480" Height="694" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
     <Label Text="Dashboard" TextSize="16"/>
     <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -225,7 +225,11 @@ const SETTINGS_XML: &str = r##"
     <Separator/>
     <Label Text="In-game overlay" TextSize="16"/>
     <Checkbox Name="overlay" Text="Show CPU, GPU and FPS over the game" Style="Switch"/>
-    <Label Text="Anti-cheat software could flag it. An example shows at the top of the screen while this is on and Settings is open." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <HBox Spacing="8">
+      <Label Text="Shortcut to show or hide it" Slot.Fill="1" Slot.VAlign="Center"/>
+      <TextInput Name="hotkey" Placeholder="None" MaxLength="32" Width="160" Height="34"/>
+    </HBox>
+    <Label Text="It shows while a game is running, also outside a match. With Settings open, an example shows where it goes. Anti-cheat software could flag it." Wrap="true" TextSize="12" Color="#A6ADB9"/>
     <Separator/>
     <Label Text="Starting and updating" TextSize="16"/>
     <Checkbox Name="autostart" Text="Start when I sign in" Style="Switch"/>
@@ -246,6 +250,10 @@ pub fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()
 
 unsafe fn show(widget: Rid, shown: bool) { Rwidget_set_visibility(widget, if shown { R_VISIBLE } else { R_COLLAPSED }) }
 
+/// Told when the overlay is turned on or off. It doesn't wait for Save.
+pub static OVERLAY_SWITCHED: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+fn overlay_switched(on: bool) { if let Some(f) = OVERLAY_SWITCHED.get() { f(on) } }
+
 pub fn create_settings(version: &str) -> Rid {
     let window = window_from_xml(SETTINGS_XML);
     set_label(widget_find(window, "version"), &format!("PlayScope {version}"));
@@ -256,7 +264,7 @@ pub fn create_settings(version: &str) -> Rid {
         Rwindow_set_size(Rwidget_get_window(expander), width, if expanded != 0 { open } else { closed });
     }
     unsafe extern "C" fn overlay_changed(switch: Rid, on: i32, _: *mut std::ffi::c_void) {
-        if on == 0 { return }
+        if on == 0 { overlay_switched(false); return }
         Rcheckbox_set_checked(switch, 0); // until the warning is accepted
         warn_about_overlay(Rwidget_get_window(switch));
     }
@@ -281,7 +289,9 @@ const OVERLAY_WARNING: &str = r##"
 /// Turns the switch on only if the person still wants to. Returns the warning.
 pub fn warn_about_overlay(settings: Rid) -> Rid {
     unsafe extern "C" fn closed(_: Rid, accepted: i32, window: *mut std::ffi::c_void) {
-        if accepted == 1 { Rcheckbox_set_checked(widget_find(window as usize as Rid, "overlay"), 1) }
+        if accepted != 1 { return }
+        Rcheckbox_set_checked(widget_find(window as usize as Rid, "overlay"), 1);
+        overlay_switched(true);
     }
     let warning = widget_from_xml(OVERLAY_WARNING);
     unsafe { Rdialog_open(settings, warning, Some(closed), settings as usize as *mut _) }

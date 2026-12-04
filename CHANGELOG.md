@@ -6,6 +6,14 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🕹️ In-game overlay
+
+- The Windows app's overlay now shows whenever a game is running, also in menus, lobbies and offline games. Before, it only showed during a recorded match.
+- **Ctrl+Shift+F10** shows or hides it while a game is running. Change or remove the shortcut in **Settings**.
+- The overlay's switch in **Settings** now works at once, without **Save**. Before, the example disappeared when a match started and no overlay took its place unless you had saved.
+- It stays on the game's screen while you use a window on another screen.
+- Automatic updates of the Windows app now also wait while a game is open outside a match.
+
 ## 0.8.3 - 2026-12-05
 
 PlayScope 0.8.3 lets you open your games and recent matches in the Windows app while a game is running.

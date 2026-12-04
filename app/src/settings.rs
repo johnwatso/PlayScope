@@ -15,11 +15,15 @@ pub struct Form {
     pub updates: bool,
     /// The in-game overlay. Off until someone turns it on.
     pub overlay: bool,
+    /// Shows or hides it, such as Ctrl+Shift+F10. Empty for none.
+    pub hotkey: String,
 }
+
+pub const HOTKEY: &str = "Ctrl+Shift+F10";
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into() }
     }
 }
 
@@ -38,6 +42,7 @@ impl Form {
                 "dashboard" if is_origin(value) => f.dashboard = value.into(),
                 "updates" => f.updates = value != "false" && value != "0",
                 "overlay" => f.overlay = value == "true" || value == "1",
+                "overlay_hotkey" => f.hotkey = value.into(),
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
             }
@@ -76,8 +81,11 @@ impl Form {
     }
 
     fn validate_fields(&self) -> Result<(), String> {
-        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("PC name", &self.pc)] {
+        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("PC name", &self.pc), ("Overlay shortcut", &self.hotkey)] {
             if value.chars().any(char::is_control) { return Err(format!("{name} must be a single line.")) }
+        }
+        if !self.hotkey.trim().is_empty() && hotkey(&self.hotkey).is_none() {
+            return Err(format!("That overlay shortcut can't be used. Try one like {HOTKEY} or Alt+O, or leave it empty for none."))
         }
         Ok(())
     }
@@ -96,8 +104,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay)
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim())
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -107,6 +115,31 @@ impl Form {
         std::fs::write(&temp, self.serialize(self.enabled)).map_err(|e| format!("Could not save settings: {e}"))?;
         std::fs::rename(&temp, path).map_err(|e| format!("Could not replace settings: {e}"))
     }
+}
+
+/// "Ctrl+Shift+F10" to the modifiers and key that Windows' RegisterHotKey takes.
+/// Letters and digits need Ctrl or Alt, because the game no longer gets the keys it is made of.
+pub fn hotkey(text: &str) -> Option<(u32, u32)> {
+    let (mut modifiers, mut key) = (0, None);
+    for part in text.split('+') {
+        let part = part.trim().to_ascii_uppercase();
+        let modifier = match part.as_str() { "ALT" => 1, "CTRL" | "CONTROL" => 2, "SHIFT" => 4, _ => 0 };
+        if modifier != 0 { modifiers |= modifier; continue }
+        let named = match part.as_str() {
+            "PAGEUP" => 0x21, "PAGEDOWN" => 0x22, "END" => 0x23, "HOME" => 0x24, "INSERT" => 0x2D, "DELETE" => 0x2E,
+            _ => 0,
+        };
+        let function = part.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n));
+        let code = match (named, function, part.as_bytes()) {
+            (1.., ..) => named,
+            (_, Some(n), _) => 0x6F + n,
+            (.., [c]) if c.is_ascii_alphanumeric() => *c as u32,
+            _ => return None,
+        };
+        if key.replace(code).is_some() { return None }
+    }
+    let key = key?;
+    (modifiers & 3 != 0 || !(0x30..=0x5A).contains(&key)).then_some((modifiers, key))
 }
 
 /// http(s)://host or http(s)://host:port and nothing else, because it is handed to Windows to open.
@@ -160,6 +193,23 @@ mod tests {
         assert!(Form::parse(&Form { overlay: true, ..valid() }.serialize(true)).overlay);
         // It doesn't need a dashboard.
         assert!(Form::parse(&Form { overlay: true, ..Default::default() }.serialize(false)).overlay);
+    }
+    #[test]
+    fn reads_shortcuts() {
+        assert_eq!(hotkey(HOTKEY), Some((6, 0x79)));
+        assert_eq!(hotkey("alt + o"), Some((1, 0x4F)));
+        assert_eq!(hotkey("Insert"), Some((0, 0x2D)));
+        assert_eq!(hotkey("F"), None);
+        for bad in ["", "W", "Shift+W", "5", "Ctrl", "Ctrl+", "Ctrl+A+B", "F25", "F0", "Ctrl+Nonsense"] { assert_eq!(hotkey(bad), None, "{bad}") }
+    }
+    #[test]
+    fn the_shortcut_is_kept_and_can_be_none() {
+        assert_eq!(Form::parse("overlay=true\n").hotkey, HOTKEY);
+        for text in ["Alt+O", ""] {
+            assert_eq!(Form::parse(&Form { hotkey: text.into(), ..valid() }.serialize(true)).hotkey, text);
+            assert!(Form { hotkey: text.into(), ..valid() }.validate_fields().is_ok());
+        }
+        assert!(Form { hotkey: "W".into(), ..valid() }.validate_fields().is_err());
     }
     #[test]
     fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {
