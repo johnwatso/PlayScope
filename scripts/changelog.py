@@ -35,6 +35,9 @@ def main(args):
     if len(args) != 2 or args[0] not in ("check", "release"):
         sys.exit(__doc__)
     if args[0] == "check":
+        if subprocess.run(["git", "cat-file", "-e", f"{args[1]}^{{commit}}"], cwd=ROOT, capture_output=True).returncode:
+            print(f"Nothing to compare with: {args[1]} is not in this history (a first push, or rewritten).")
+            return
         diff = subprocess.run(["git", "diff", "--name-only", f"{args[1]}...HEAD"], cwd=ROOT, check=True, capture_output=True, text=True)
         missing = needs_entry(diff.stdout.splitlines())
         if missing:
