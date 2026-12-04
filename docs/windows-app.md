@@ -48,7 +48,7 @@ A small black pill at the top of the screen, with CPU and GPU temperature and po
 
 ## Without a dashboard
 
-Choose **Use without one** when PlayScope first opens. The window then shows the current match and the last seven days, and everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
+Choose **Use without one** when PlayScope first opens. The window then shows the current match, and **Recent matches** lists up to 10 from the last seven days. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
 
 You can connect one at any time, but matches recorded before then are not uploaded.
 

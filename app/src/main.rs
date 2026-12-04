@@ -478,7 +478,8 @@ fn minutes(m: f64) -> String {
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
 }
 
-fn view(s: &Status, dashboard: bool, setup: bool) -> ui::View {
+fn view(s: &Status, dashboard: bool, setup: bool, history: bool) -> ui::View {
+    let idle = !s.error && s.game.is_none();
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
         (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
         (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
@@ -494,9 +495,9 @@ fn view(s: &Status, dashboard: bool, setup: bool) -> ui::View {
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
     ui::View {
-        dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup,
+        dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup, idle, history: history && idle,
         week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
-        recent: s.recent.iter().take(7).map(|m| ui::Row {
+        recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
             game: m.game.clone(),
             when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
             fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
@@ -663,7 +664,7 @@ fn show_settings() {
     unsafe {
         let mut window = SETTINGS_WINDOW.load(Ordering::Relaxed);
         if window == R_INVALID_ID {
-            window = ui::create_settings();
+            window = ui::create_settings(env!("CARGO_PKG_VERSION"));
             SETTINGS_WINDOW.store(window, Ordering::Relaxed);
             // The ZIP download has nothing to update itself with.
             if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
@@ -690,6 +691,8 @@ fn show_settings() {
     }
 }
 
+/// The recent matches are open instead of the Ready screen.
+static HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static STATUS: OnceLock<Arc<Mutex<Status>>> = OnceLock::new();
 
@@ -817,6 +820,8 @@ fn main() {
 
         action_bind("settings.open", |_, _| show_settings());
         action_bind("dashboard.open", |_, _| open_dashboard());
+        action_bind("history.open", |_, _| HISTORY.store(true, Ordering::Relaxed));
+        action_bind("history.close", |_, _| HISTORY.store(false, Ordering::Relaxed));
         action_bind("settings.save", |_, _| save_settings());
         action_bind("settings.test", |_, _| test_settings(false));
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
@@ -824,7 +829,7 @@ fn main() {
         action_bind("setup.skip", |_, _| skip_setup());
         if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<(Status, bool)> = None;
+        let mut shown: Option<(Status, bool, bool)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
         while Rwait_frame(0.5) != 0 {
@@ -846,11 +851,12 @@ fn main() {
                     updater.install()
                 }
             }
-            let now = (status.lock().unwrap().clone(), needs_setup());
+            if playing { HISTORY.store(false, Ordering::Relaxed) } // back to the Ready screen after the match
+            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed));
             if shown.as_ref() == Some(&now) { continue }
             // Reading the file is only worth it when uploads were turned on or off.
             if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
-            main_window.update(view(&now.0, dashboard, now.1));
+            main_window.update(view(&now.0, dashboard, now.1, now.2));
             shown = Some(now);
         }
         drop(updater);

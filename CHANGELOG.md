@@ -17,6 +17,8 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 🎨 Windows app design
 
+- When no game is running, the Windows app shows a sleeping face instead of a list. **Recent matches** opens your last 10 matches from the past 7 days, up from 7.
+- **Settings** shows the version number in the bottom corner.
 - Buttons and switches in the Windows app are PlayScope's green instead of blue.
 - Point at the FPS line during a match to see the FPS and how many seconds ago it was. Before, it showed a number that meant nothing.
 - The match cards and recent matches move or fade in when they appear, unless animations are turned off in Windows.

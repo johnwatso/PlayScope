@@ -9,8 +9,9 @@ pub const GREY: Rgb = (0.54, 0.56, 0.61);
 const WHITE: Rgb = (0.92, 0.93, 0.95);
 pub type Rgb = (f32, f32, f32);
 
-/// How many recent matches fit, with and without a match being played.
-const ROWS: usize = 7;
+/// How many recent matches fit: in their own pane, under the header, and with a match or the setup card there too.
+pub const ROWS: usize = 10;
+const ROWS_HEADER: usize = 7;
 const ROWS_PLAYING: usize = 2;
 const ROWS_SETUP: usize = 4;
 pub const CHART_SECONDS: usize = 120;
@@ -25,6 +26,8 @@ pub struct View {
     pub week: String,
     pub upload: (Rgb, String),
     pub dashboard: bool, // there is one to open
+    pub idle: bool, // no game is running and nothing is wrong
+    pub history: bool, // the recent matches were opened from the Ready screen
     pub setup: bool, // nobody has connected one yet, or chosen to do without
 }
 
@@ -64,7 +67,7 @@ fn main_xml() -> String {
     format!(r##"
 <Window Title="PlayScope" Width="440" Height="640" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="16" Slot.Padding="20">
-    <HBox Spacing="12">
+    <HBox Name="header" Spacing="12">
       <Border Name="dot" CornerRadius="5" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
       <VBox Spacing="1" Slot.Fill="1">
         <Label Name="title" Text="PlayScope" TextSize="20"/>
@@ -72,6 +75,17 @@ fn main_xml() -> String {
       </VBox>
       <Label Name="time" Text="" TextSize="20" Slot.VAlign="Center"/>
     </HBox>
+    <VBox Name="home" Spacing="6" Slot.Fill="1" Visibility="Collapsed">
+      <Spacer Slot.Fill="1"/>
+      <Label Text="😴" TextSize="72" Slot.HAlign="Center" Appear="Pop"/>
+      <Label Name="home.title" Text="" TextSize="24" Slot.HAlign="Center"/>
+      <Label Name="home.subtitle" Text="" TextSize="13" Color="{MUTED}" Slot.HAlign="Center"/>
+      <VBox Name="home.recent" Spacing="10" Slot.HAlign="Center" Slot.Padding="0,14,0,0">
+        <Button Text="Recent matches" OnClicked="history.open" Slot.HAlign="Center"/>
+        <Label Name="home.week" Text="" TextSize="12" Color="{MUTED}" Slot.HAlign="Center"/>
+      </VBox>
+      <Spacer Slot.Fill="1"/>
+    </VBox>
     <VBox Name="live" Spacing="10" Visibility="Collapsed">
       <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16" Appear="FlyUp">
         <VBox Spacing="12">
@@ -97,13 +111,14 @@ fn main_xml() -> String {
         </HBox>
       </VBox>
     </Border>
-    <HBox Spacing="8">
-      <Label Text="Recent matches" TextSize="14" Slot.Fill="1"/>
+    <HBox Name="recent" Spacing="8">
+      <Button Name="back" Text="Back" OnClicked="history.close"/>
+      <Label Text="Recent matches" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
       <Label Name="week" Text="" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/>
     </HBox>
     <Border Name="rows" CornerRadius="8" Background="#FFFFFF0D" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
     <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Color="{MUTED}" Wrap="true"/>
-    <Spacer Slot.Fill="1"/>
+    <Spacer Name="space" Slot.Fill="1"/>
     <HBox Spacing="8">
       <Border Name="upload.dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
       <Label Name="upload" Text="" TextSize="12" Color="{MUTED}" Slot.Fill="1" Slot.VAlign="Center"/>
@@ -158,7 +173,7 @@ const SETTINGS_XML: &str = r##"
     </HBox>
     <Label Name="message" Text="" Wrap="true" TextSize="12" Slot.Fill="1"/>
     <HBox Spacing="8">
-      <Spacer Slot.Fill="1"/>
+      <Label Name="version" Text="" TextSize="12" Color="#A6ADB9" Slot.Fill="1" Slot.VAlign="Center"/>
       <Button Text="Close" OnClicked="settings.close"/>
       <Button Text="Save" Style="Primary" OnClicked="settings.save"/>
     </HBox>
@@ -169,8 +184,9 @@ pub fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()
 
 unsafe fn show(widget: Rid, shown: bool) { Rwidget_set_visibility(widget, if shown { R_VISIBLE } else { R_COLLAPSED }) }
 
-pub fn create_settings() -> Rid {
+pub fn create_settings(version: &str) -> Rid {
     let window = window_from_xml(SETTINGS_XML);
+    set_label(widget_find(window, "version"), &format!("PlayScope {version}"));
     action_bind("overlay.accept", |sender, _| unsafe { Rdialog_close(sender, 1) });
     action_bind("overlay.refuse", |sender, _| unsafe { Rdialog_close(sender, 0) });
     unsafe extern "C" fn resized(expander: Rid, expanded: i32, _: *mut std::ffi::c_void) {
@@ -278,6 +294,16 @@ impl Main {
         unsafe {
             let dot = |name: &str, (r, g, b): Rgb| Rborder_set_background(find(name), r, g, b, 1.0);
             let color = |name: &str, (r, g, b): Rgb| Rlabel_set_color(find(name), r, g, b, 1.0);
+            let home = view.idle && !view.history;
+            show(find("header"), !view.idle);
+            show(find("home"), home);
+            show(find("space"), !home);
+            set_label(find("home.title"), &view.title);
+            set_label(find("home.subtitle"), &view.subtitle);
+            set_label(find("home.week"), &view.week);
+            show(find("home.recent"), !view.recent.is_empty());
+            show(find("recent"), !home);
+            show(find("back"), view.history);
             dot("dot", view.dot);
             set_label(find("title"), &shorten(&view.title, 26));
             set_label(find("subtitle"), &view.subtitle);
@@ -302,9 +328,9 @@ impl Main {
                 Rplot_set_axis_range(chart, R_PLOT_X, 0.0, (CHART_SECONDS - 1) as f64);
                 Rplot_set_axis_range(chart, R_PLOT_Y, 0.0, (l.chart.iter().flatten().cloned().fold(0.0, f64::max) * 1.15).max(30.0));
             }
-            let setup = view.setup && view.live.is_none();
+            let setup = view.setup && view.live.is_none() && !view.history;
             show(find("setup"), setup);
-            let fits = if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS };
+            let fits = if home { 0 } else if view.history { ROWS } else if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS_HEADER };
             for i in 0..ROWS {
                 let row = view.recent.get(i).filter(|_| i < fits);
                 show(find(&format!("row{i}")), row.is_some());
@@ -316,8 +342,8 @@ impl Main {
                     color(&format!("row{i}.network"), row.network_color);
                 }
             }
-            show(find("rows"), !view.recent.is_empty());
-            show(find("empty"), view.recent.is_empty());
+            show(find("rows"), !home && !view.recent.is_empty());
+            show(find("empty"), !home && view.recent.is_empty());
             set_label(find("week"), &view.week);
             dot("upload.dot", view.upload.0);
             set_label(find("upload"), &view.upload.1);
