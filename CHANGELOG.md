@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-04
+
+PlayScope 0.8.1 adds update controls to the dashboard, makes its updates safer and shows more in its summaries. The Windows app works the same as in 0.8.0.
+
+`compose.yaml` changed. The dashboard updates itself without it, but run the README's install command on the server once to get the Updates page's controls. Your matches and settings are kept. If you have a setup of your own, see [the guide](https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-your-own).
+
 ### 📊 Dashboard pages
 
 - The dashboard shows its version beside the PlayScope name, with a link when there is an update.
