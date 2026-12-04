@@ -35,6 +35,10 @@ Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is i
 - A new install shows how to connect your dashboard, with a link to setting one up, instead of opening the settings. **Use without one** keeps matches on the PC only.
 - The app records graphics card settings instead of choosing a tuning label, so the label setting is gone. It now also records the power limit and memory timing. This still needs the AMD part of the installer.
 
+#### Fixed
+
+- Some matches on AMD cards had no tuning settings or profile, because the AMD helper's answer was lost about one time in five.
+
 ### Project
 
 - The README is now a short setup guide that starts with the dashboard. The details moved to `docs/`.

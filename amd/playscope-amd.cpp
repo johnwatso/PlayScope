@@ -150,4 +150,5 @@ int main() {
     Output out{buf, sizeof buf};
     read(out);
     puts(buf);
+    fflush(stdout); // AMD's driver can end the process before the usual flush at exit, which lost about 1 in 5 answers
 }
