@@ -2,6 +2,29 @@
 
 The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
+## Installing
+
+```sh
+curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
+```
+
+[The script](../install.sh) checks that Docker is running, downloads `compose.yaml` to a `playscope` folder in your home folder, starts it and prints the address to open. Running it again updates everything, including InfluxDB 2.7 and `compose.yaml`, and keeps your matches and `.env`. If `compose.yaml` changed, the previous one is kept as `compose.yaml.old`.
+
+- To use another folder, put `PLAYSCOPE_DIR` before `sh`: `... | PLAYSCOPE_DIR=/srv/playscope sh`
+- If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
+
+### Without the install script
+
+```sh
+mkdir playscope && cd playscope
+curl -fLO https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml
+docker compose up -d
+```
+
+Then open `http://YOUR_SERVER_IP:3060`.
+
+In Portainer and similar, paste the contents of [`compose.yaml`](https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml) as a new stack. Set `AUTO_UPDATE=0` and update from there instead, because the updater can't read a file that Portainer keeps to itself.
+
 ## Settings
 
 It works without any. To change something, such as the port, download [`env.example`](https://github.com/johnwatso/PlayScope/releases/latest/download/env.example), save it as `.env` beside `compose.yaml`, edit it, and run `docker compose up -d`.
@@ -13,10 +36,6 @@ The first start makes up the database's password and admin token, then creates a
 - To sign in to InfluxDB itself, open port 8086 in a browser. The user is `admin`, and this shows the password: `docker compose exec influxdb cat /secrets/password`
 - A password or token of your own only applies to a new, empty database. Set them in `.env` before the first start.
 - Data is kept in Docker volumes through updates. `docker compose down -v` deletes it.
-
-## Portainer and similar
-
-Paste the contents of [`compose.yaml`](https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml) as a new stack. Set `AUTO_UPDATE=0` and update from Portainer instead, because the updater can't read a file that Portainer keeps to itself.
 
 ## Access and privacy
 
@@ -44,8 +63,8 @@ docker compose pull && docker compose up -d
 
 - **Turning it off:** the updater needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access. To remove it, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
 - **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.6` gets fixes to 0.6 only, and `:0.6.0` never changes. To go back, set the older number and run `docker compose up -d`.
-- **When the release notes mention Compose or settings changes,** download the new `compose.yaml` and run `docker compose up -d`.
-- **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run the command above. Back up before changing it, and don't move to 3.
+- **When the release notes mention Compose or settings changes,** run the [install command](#installing) again, or download the new `compose.yaml` and run `docker compose up -d`.
+- **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run either command. Back up before changing it, and don't move to 3.
 - **From 0.5.1 or earlier:** download the new `compose.yaml`, and remove `PLAYSCOPE_IMAGE` from `.env`. Keep the rest of your `.env`.
 
 ## Backups

@@ -86,4 +86,55 @@ printf 'AUTO_UPDATE=0\nINFLUX_ADMIN_PASSWORD=my-own-password\nINFLUX_ADMIN_TOKEN
 compose up -d
 ready
 curl -fsS -H 'Authorization: Token my-own-token' http://127.0.0.1:8086/api/v2/buckets | grep -q hopwatch
-echo "Docker setup works and updates itself."
+compose down -v
+
+# The README's install command, piped into sh as people will run it. Its project is called playscope.
+export HOME="$work/home" PLAYSCOPE_COMPOSE_URL="file://$work/compose.yaml"
+mkdir "$HOME"
+installed() { docker compose -p playscope --project-directory "$folder" -f "$folder/compose.yaml" "$@"; }
+trap 'installed logs | tail -60; installed down -v; docker rm -f playscope-test-registry >/dev/null' EXIT
+folder="$HOME/playscope"
+sh < install.sh | tee "$work/output"
+address=$(sed -n 's/^PlayScope is ready. Open //p' "$work/output")
+case $address in *localhost*|*127.0.0.1*) echo "It printed no network address: $address" >&2; exit 1;; esac
+curl -fsS "$address" | grep -q PlayScope
+before=$(curl -fsS "$address/api/connect")
+
+# Running it again, from anywhere, updates the same one.
+echo WEB_PORT=3061 > "$folder/.env"
+PLAYSCOPE_DIR="$work/elsewhere" sh < install.sh | tee "$work/output"
+grep -q "Open ${address%:*}:3061" "$work/output"
+test ! -e "$work/elsewhere"
+test "$before" = "$(curl -fsS http://127.0.0.1:3061/api/connect)"
+installed down -v
+
+# A port that is already taken is explained.
+rm "$folder/.env"
+docker run -d --name playscope-test-port -p 3060:5000 registry:2 >/dev/null
+if sh < install.sh 2> "$work/output"; then exit 1; fi
+docker rm -f playscope-test-port >/dev/null
+grep -q WEB_PORT=3061 "$work/output"
+installed down -v
+
+# It updates a real 0.6.0, set up by that version's guide with automatic updates off, and keeps everything.
+folder="$work/old"
+mkdir "$folder"
+release=https://github.com/johnwatso/PlayScope/releases/download/v0.6.0
+curl -fsSL --retry 3 "$release/compose.yaml" -o "$folder/compose.yaml"
+curl -fsSL --retry 3 "$release/env.example" | sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' \
+  -e 's/^INFLUX_ADMIN_PASSWORD=.*/INFLUX_ADMIN_PASSWORD=old-password/' -e 's/^INFLUX_ADMIN_TOKEN=.*/INFLUX_ADMIN_TOKEN=old-token/' > "$folder/.env"
+(cd "$folder" && docker compose up -d)
+ready
+before=$(curl -fsS http://127.0.0.1:3060/api/connect)
+curl -fsS -H 'Authorization: Token old-token' "http://127.0.0.1:8086/api/v2/write?org=home&bucket=hopwatch&precision=s" \
+  --data-binary "hopwatch_match,game=Test,pc=Old minutes=10,fps_avg=100,server=\"8.8.8.8:1\",end_unix=$(date +%s)i $(($(date +%s) - 600))"
+sed -i "s|^PLAYSCOPE_IMAGE=.*|PLAYSCOPE_IMAGE=$image|" "$folder/.env"
+sh < install.sh
+ready
+test "$(docker inspect -f '{{.Config.Image}}' "$(installed ps -q web)")" = "$image"
+cmp "$folder/compose.yaml" "$work/compose.yaml"
+test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
+curl -fsS http://127.0.0.1:3060/api/matches | grep -q '"Old"'
+test -z "$(installed ps -q updater)"
+test "$(installed exec -T influxdb cat /secrets/password)" = old-password
+echo "Docker setup works, updates itself and installs with one command."

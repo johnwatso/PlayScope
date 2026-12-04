@@ -6,13 +6,13 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
-Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is in `compose.yaml`. To get it, download the new file and run `docker compose up -d`. Keep your `.env`. If you had turned automatic updates off, add `AUTO_UPDATE=0` to it first.
+Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is in `compose.yaml`. To get it, run the README's install command on the server. It finds your dashboard and keeps your matches and `.env`. If you download `compose.yaml` by hand instead and had turned automatic updates off, add `AUTO_UPDATE=0` to `.env` first.
 
 ### Dashboard
 
 #### Changed
 
-- Setting up takes one file and one command, with nothing to edit. The password and tokens are made up on the first start, and `.env` is optional.
+- One command installs it and prints the address to open, with nothing to edit. Running it again updates it. The password and tokens are made up on the first start, and `.env` is optional.
 - Other devices on your network can open it without changing any addresses. Set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1` to limit it to the server.
 - It refuses visitors it can see come from public internet addresses, because it has no login. Set `ALLOW_PUBLIC=true` to let them in.
 - `AUTO_UPDATE=0` turns automatic updates off, in place of `COMPOSE_PROFILES`.

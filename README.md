@@ -21,12 +21,10 @@ The installer adds a driver called PawnIO for CPU temperature. If your anti-chea
 You need an always-on computer with Docker, such as a home server. On it, run:
 
 ```sh
-mkdir playscope && cd playscope
-curl -fLO https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml
-docker compose up -d
+curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
 ```
 
-Open `http://YOUR_SERVER_IP:3060`. There is nothing to configure: the first start creates the database and its passwords. If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
+It starts the dashboard and prints the address to open. There is nothing to configure. You can also [set it up without the script](docs/dashboard.md#without-the-install-script), for example in Portainer.
 
 **Keep it on your home network.** The dashboard has no login, so don't forward its ports on your router or run it on a rented server without protection. See [access and privacy](docs/dashboard.md#access-and-privacy).
 
