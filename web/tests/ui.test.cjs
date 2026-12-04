@@ -69,6 +69,16 @@ test('the Connect link carries the settings the Windows app needs', () => {
   assert.ok(run(`connectLink(${c}, "x", "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
   assert.ok(run(`connectLink({...${c}, url:"http://nas:9000"}, "x")`).includes('url=http%3A%2F%2Fnas%3A9000&'));
 });
+test('the version is beside the name, with a link only when there is an update', () => {
+  assert.equal(run('versionTag({version:"",update:null})'), '');
+  assert.equal(run('versionTag({version:"0.8.0",update:null})'), '<span>0.8.0</span>');
+  assert.ok(run('versionTag({version:"0.8.0",update:{version:"0.9.0",url:"https://example.com"}})').includes('href="https://example.com"'));
+});
+test('the summary has eight tiles, so its rows are always full', () => {
+  const html = run('summaryStats({fps_avg:200,gpu_busy_pct:80,gpu_power_avg:260,cpu_power_avg:90,lost_packets:12,lost_per_hour:6})');
+  assert.equal(html.match(/<dt>/g).length, 8);
+  assert.ok(html.includes('GPU busy 80%') && html.includes('12 in all'));
+});
 test('the footer only mentions an update when there is one', () => {
   assert.equal(run('versionNote({version:"",update:null})'), '');
   assert.equal(run('versionNote({version:"0.6.0",update:null})'), 'PlayScope 0.6.0');

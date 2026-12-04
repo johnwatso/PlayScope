@@ -67,13 +67,14 @@ const ICONS = {
   low: '<path d="M3 6l6 6 4-4 8 9M21 11v6h-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   thermal: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9"/>',
+  power: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   spike: '<path d="M2 18h6l4-13 4 13h6"/>',
   lost: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM9.5 9.5l5 5M14.5 9.5l-5 5"/>',
 };
-const STAT_ICONS = { FPS: "pulse", "Average FPS": "pulse", "1% low": "low", "PC latency": "clock", "GPU hotspot": "thermal", "GPU hotspot peak": "thermal", "Lag spikes": "spike", "Lost packets": "lost", "Packet loss": "lost", Connection: "network", Ping: "clock", Matches: "matches" };
+const STAT_ICONS = { FPS: "pulse", "Average FPS": "pulse", "1% low": "low", "PC latency": "clock", "GPU hotspot": "thermal", "GPU hotspot peak": "thermal", "GPU power": "power", "GPU clock": "pulse", "Lag spikes": "spike", "Lost packets": "lost", "Packet loss": "lost", Connection: "network", Ping: "clock", Matches: "matches" };
 const icon = (name) => (Object.hasOwn(ICONS, name) ? `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>` : "");
 /** rows: [label, value, unit, sub]. Values and subs are HTML, already escaped. */
-const stats = (rows) => `<dl class="stats">${rows.map(([k, v, u, sub]) =>
+const stats = (rows) => `<dl class="stats of${rows.length}">${rows.map(([k, v, u, sub]) =>
   `<div><dt>${esc(k)}${icon(STAT_ICONS[k])}</dt><dd>${v}${u && v !== "–" ? `<small>${u}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}</div>`).join("")}</dl>`;
 const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
@@ -219,6 +220,8 @@ function linkZoom(list, button) {
 // ---------- live and header ----------
 const versionNote = (v) => (v.update ? `<a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">PlayScope ${esc(v.update.version)} is available</a> (this is ${esc(v.version)}). It installs itself within a day if automatic updates are on. To do it now, run <code>docker compose pull && docker compose up -d</code> on the server.`
   : v.version ? `PlayScope ${esc(v.version)}` : "");
+/** Beside the name at the top of every page. */
+const versionTag = (v) => (v.version ? `<span>${esc(v.version)}</span>${v.update ? ` <a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">Update available</a>` : ""}` : "");
 const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc);
 function drawHeader(error) {
   const el = document.getElementById("status"), playing = livePcs();
@@ -292,13 +295,16 @@ async function api(path) {
 }
 const latencyStat = (s, against) => ["PC latency", `${f1(s.pc_latency_ms)}${against ? delta(s.pc_latency_ms, against.pc_latency_ms, false) : ""}`, "ms",
   isNum(s.until_displayed_ms) ? `Frame on screen in ${f1(s.until_displayed_ms)} ms` : ""];
+const gpuBusy = (pct) => (isNum(pct) ? `GPU busy ${f0(pct)}%` : "");
 const summaryStats = (s, against) => stats([
-  ["Average FPS", `${f0(s.fps_avg)}${against ? delta(s.fps_avg, against.fps_avg) : ""}`],
+  ["Average FPS", `${f0(s.fps_avg)}${against ? delta(s.fps_avg, against.fps_avg) : ""}`, "", gpuBusy(s.gpu_busy_pct)],
   ["1% low", `${f0(s.fps_1pct_low)}${against ? delta(s.fps_1pct_low, against.fps_1pct_low) : ""}`, "fps", `0.1% low ${f0(s.fps_01pct_low)}`],
   latencyStat(s, against),
   ["GPU hotspot peak", f0(s.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(s.cpu_temp_max), "°C")}`],
+  ["GPU power", f0(s.gpu_power_avg), "W", `CPU ${unit(f0(s.cpu_power_avg), " W")}`],
+  ["GPU clock", f0(s.gpu_clock_avg), "MHz", isNum(s.gpu_voltage_avg) ? `Average ${f2(s.gpu_voltage_avg)} V` : ""],
   ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
-  ["Lost packets", f0(s.lost_per_hour), "per hour"],
+  ["Lost packets", f0(s.lost_per_hour), "per hour", `${f0(s.lost_packets)} in all`],
 ]);
 
 async function viewOverview() {
@@ -455,7 +461,7 @@ async function viewMatch([id]) {
   return {
     title: `${m.game}, ${day(m.start)}`, page: "matches",
     html: `${pageHead(`${esc(m.game)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Matches</a>`)}
-      ${stats([["Average FPS", f0(m.fps_avg)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
+      ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
         ["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
@@ -725,6 +731,7 @@ async function viewHelp() {
     <h2>FPS, 1% low and 0.1% low</h2><p>The 1% low is the frame rate during the slowest 1% of a match. It shows stutter better than the average does. Over several matches, these are averages of each match’s figure, with longer matches counting for more.</p>
     <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
     <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
+    <h2>GPU busy</h2><p>The share of the time the graphics card was working on a frame, averaged over the matches shown.</p>
     <h2>Held back by</h2><p>If the GPU is busy for nearly all of each frame, it sets the frame rate, and lower graphics settings will help. If the CPU is, they mostly won’t.</p>
     <h2>Regions</h2><p>Regions come from the address ranges Google Cloud and Vultr publish, refreshed daily. That’s where the server is hosted, which may not match the region name your game shows.</p>
     <p>A region is called out on the Network page only if it has at least 3 matches, 30 minutes and 2 sessions, loses at least 60 packets an hour, and loses at least 3 times as many as the best region for that game. It must still do so with its worst match left out.</p>
@@ -778,6 +785,6 @@ async function start() {
   await route();
   pollLive();
   setInterval(pollLive, 2000);
-  api("/api/version").then((v) => { document.getElementById("version").innerHTML = versionNote(v); }, () => {});
+  api("/api/version").then((v) => { document.getElementById("version").innerHTML = versionNote(v); document.getElementById("release").innerHTML = versionTag(v); }, () => {});
 }
 if (typeof echarts !== "undefined") start(); // the tests load this file without a page

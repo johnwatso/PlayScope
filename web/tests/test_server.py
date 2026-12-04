@@ -40,6 +40,14 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(data["rows"], [])
         self.assertIn("Melbourne", data["options"]["region"])
 
+    def test_gpu_busy_is_worked_out_per_match(self):
+        ms = [{"minutes": 10, "fps_avg": 100, "pm_gpu_busy_ms_avg": 9, "lost_packets": 3},
+              {"minutes": 10, "fps_avg": 300, "pm_gpu_busy_ms_avg": 2, "lost_packets": 4}, {"minutes": 10, "fps_avg": 200}]
+        s = server.summary(ms)
+        self.assertAlmostEqual(s["gpu_busy_pct"], 75)  # multiplying the averages would say 100
+        self.assertEqual(s["lost_packets"], 7)
+        self.assertIsNone(server.summary(ms[2:])["gpu_busy_pct"])
+
     def test_different_latency_measurements_are_never_substituted(self):
         self.matches[0]["pm_until_displayed_ms_avg"] = 4
         self.matches[1]["pm_pc_latency_ms_avg"] = 14

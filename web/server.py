@@ -332,6 +332,12 @@ def wavg(ms, key):
     return sum(v * mw for v, mw in pts) / w if w > 0 else statistics.fmean(p[0] for p in pts)
 
 
+def gpu_busy_pct(m: dict) -> float | None:
+    """How much of a match the GPU was working for. Worked out per match, because averages of different games can't be multiplied."""
+    fps, busy = m.get("fps_avg"), m.get("pm_gpu_busy_ms_avg")
+    return min(100.0, fps * busy / 10) if isinstance(fps, (int, float)) and isinstance(busy, (int, float)) else None
+
+
 def summary(ms: list[dict]) -> dict:
     minutes = sum(float(m.get("minutes") or 0) for m in ms)
     timed = [m for m in ms if m.get("spikes") is not None]
@@ -344,6 +350,7 @@ def summary(ms: list[dict]) -> dict:
         "fps_displayed_avg": wavg(ms, "fps_displayed_avg"),
         "dropped_pct": wavg(ms, "dropped_pct"),
         "gpu_busy_ms": wavg(ms, "pm_gpu_busy_ms_avg"),
+        "gpu_busy_pct": wavg([{"minutes": m.get("minutes"), "pct": gpu_busy_pct(m)} for m in ms], "pct"),
         "cpu_busy_ms": wavg(ms, "pm_cpu_busy_ms_avg"),
         # Three different PresentMon measurements. Never substitute one for another.
         "pc_latency_ms": wavg(ms, "pm_pc_latency_ms_avg"),
@@ -364,6 +371,7 @@ def summary(ms: list[dict]) -> dict:
         "cpu_vid_max_avg": wavg(ms, "cpu_vid_max_avg"),
         "spikes_per_hour": rate(sum(m["spikes"] for m in timed), sum(float(m.get("minutes") or 0) for m in timed)),
         "pc_freezes": sum(m.get("pc_freezes") or 0 for m in timed),
+        "lost_packets": sum(m.get("lost_packets") or 0 for m in ms),
         "lost_per_hour": rate(sum(m.get("lost_packets") or 0 for m in ms), minutes),
         "worst_gap_ms": max((m.get("worst_spike_ms") or 0 for m in timed), default=0),
     }

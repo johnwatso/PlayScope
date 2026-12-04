@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📊 Dashboard pages
+
+- The dashboard shows its version beside the PlayScope name, with a link when there is an update.
+- The summaries on Overview, Games and session pages also show GPU power, GPU clock, how busy the GPU was and the total lost packets. Their tiles fill every row, with no empty space at the end.
+
 ### 📦 Dashboard updates
 
 - If a new dashboard version doesn't start, the updater goes back to the one before. Earlier, the dashboard stayed broken until the next day's update. This is in `compose.yaml`, so run the README's install command on the server once to get it.

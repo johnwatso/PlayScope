@@ -53,7 +53,8 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
                         pm_pc_latency_ms_avg=mean("pm_pc_latency_ms"), pm_until_displayed_ms_avg=mean("pm_until_displayed_ms"),
                         pm_gpu_busy_ms_avg=mean("pm_gpu_busy_ms"), pm_cpu_busy_ms_avg=mean("pm_cpu_busy_ms"),
                         gpu_hotspot_max=max(s["gpu_hotspot"] for s in secs), cpu_temp_max=max(s["cpu_temp"] for s in secs),
-                        gpu_power_avg=mean("gpu_power"), cpu_power_avg=mean("cpu_power")))
+                        gpu_power_avg=mean("gpu_power"), gpu_clock_avg=3050 + rnd.gauss(0, 25), gpu_voltage_avg=1.12 if old else 1.06,
+                        cpu_power_avg=mean("cpu_power")))
     SECONDS.extend(secs)
     return start + length
 
