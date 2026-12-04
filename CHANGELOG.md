@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📦 Dashboard updates
+
+- If a new dashboard version doesn't start, the updater goes back to the one before. Earlier, the dashboard stayed broken until the next day's update. This is in `compose.yaml`, so run the README's install command on the server once to get it.
+- The install command backs up the database and settings before it updates an existing dashboard.
+- The install command stops if your database is kept somewhere other than the standard place. Before, it would have started an empty one, with your matches still on disk but not shown.
+
 ## 0.8.0 - 2026-12-04
 
 PlayScope 0.8.0 is the first public release. It has a Windows app that records game and network performance for each match, and a self-hosted dashboard for viewing the results. It replaces the early versions 0.6.0 to 0.7.1, and these notes cover everything in them.

@@ -15,6 +15,34 @@ lan_address() {
   fi
 }
 
+# Copies the database and settings to a new folder in backups/. Old copies are left for the owner to remove.
+back_up() {
+  if [ "$(docker inspect -f '{{.State.Running}}' "$1")" != true ]; then
+    echo "The database isn't running, so it wasn't backed up. Updating doesn't change it."
+    return
+  fi
+  copy=backups/update-$(date +%Y%m%d-%H%M%S)
+  echo "Backing up to $PWD/$copy"
+  # A container of its own does the work, so nothing is left behind in the database's.
+  worker=$(docker run -d --network "container:$1" --volumes-from "$1:ro" --entrypoint influx \
+    "$(docker inspect -f '{{.Config.Image}}' "$1")" backup /tmp/backup </dev/null) || fail "The backup didn't start, so nothing was changed."
+  finished=$(docker wait "$worker")
+  if [ "$finished" = 0 ] && (
+    umask 077 # it holds passwords and tokens
+    mkdir -p "$copy" && chmod 700 backups "$copy" || exit 1
+    for file in compose.yaml .env; do
+      if [ -f "$file" ]; then cp "$file" "$copy/" || exit 1; fi
+    done
+    docker cp "$worker:/tmp/backup" "$copy/influx" >/dev/null 2>&1
+  ); then
+    docker rm "$worker" >/dev/null
+  else
+    docker logs --tail 5 "$worker" >&2 || true
+    docker rm "$worker" >/dev/null || true
+    fail "The backup failed, so nothing was changed. Check that there is enough disk space, then run this again."
+  fi
+}
+
 # All in one function, so that a download that stops halfway runs nothing.
 main() {
   url=${PLAYSCOPE_COMPOSE_URL:-https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml}
@@ -36,11 +64,18 @@ main() {
     dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$database")
     [ -d "$dir" ] || fail "PlayScope is already installed, but its folder is missing: $dir
 Put the folder back, with its .env file if it had one, then run this again."
+    # The downloaded compose.yaml would start an empty database beside one that is kept anywhere else.
+    data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/influxdb2"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$database")
+    [ "$data" = volume:playscope_influx-data ] || fail "The dashboard in $dir has its own setup, with the database kept somewhere else, so nothing was changed.
+Replacing its compose.yaml would start an empty database. To update only the dashboard, see
+https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-your-own"
   fi
   dir=${dir:-${PLAYSCOPE_DIR:-$HOME/playscope}}
   mkdir -p "$dir"
   cd "$dir"
   echo "Installing PlayScope in $dir"
+
+  [ -z "$database" ] || back_up "$database"
 
   curl -fsSL "$url" -o compose.yaml.new || { rm -f compose.yaml.new; fail "The download failed. Check the internet connection, then run this again."; }
   if [ -f compose.yaml ] && ! cmp -s compose.yaml compose.yaml.new; then

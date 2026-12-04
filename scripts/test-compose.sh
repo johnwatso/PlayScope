@@ -70,6 +70,22 @@ ready
 test "$database" = "$(compose ps -q influxdb)"
 test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
 
+# One that never becomes healthy is replaced by the version before it.
+good=$(web_image)
+printf 'FROM %s\nHEALTHCHECK --interval=1s --retries=2 --start-period=1s CMD false\n' "$image" | docker build -q -t "$image" - >/dev/null
+docker push -q "$image"
+docker tag "$good" "$image"
+compose restart updater
+for _ in $(seq 60); do
+  if [[ $(compose logs updater) == *"the previous one is back"* ]]; then break; fi
+  sleep 2
+done
+[[ $(compose logs updater) == *"the previous one is back"* ]]
+test "$(web_image)" = "$good"
+ready
+test "$database" = "$(compose ps -q influxdb)"
+docker push -q "$image" # the good one again, for the rest
+
 # Settings can be added later: this one removes the updater and leaves everything else as it was.
 test -n "$(compose ps -q updater)"
 password=$(compose exec -T influxdb cat /secrets/password)
@@ -105,6 +121,7 @@ echo WEB_PORT=3061 > "$folder/.env"
 PLAYSCOPE_DIR="$work/elsewhere" sh < install.sh | tee "$work/output"
 grep -q "Open ${address%:*}:3061" "$work/output"
 test ! -e "$work/elsewhere"
+ls "$folder"/backups/update-*/influx/*.manifest "$folder"/backups/update-*/.env # it was backed up first
 test "$before" = "$(curl -fsS http://127.0.0.1:3061/api/connect)"
 installed down -v
 
@@ -115,6 +132,17 @@ if sh < install.sh 2> "$work/output"; then exit 1; fi
 docker rm -f playscope-test-port >/dev/null
 grep -q WEB_PORT=3061 "$work/output"
 installed down -v
+
+# A setup with its database somewhere else is left alone.
+mkdir -p "$work/custom/db"
+echo "# my own" > "$work/custom/compose.yaml"
+docker run -d --name playscope-test-custom --label com.docker.compose.project=playscope --label com.docker.compose.service=influxdb \
+  --label "com.docker.compose.project.working_dir=$work/custom" -v "$work/custom/db:/var/lib/influxdb2" --entrypoint sleep influxdb:2.7 600 >/dev/null
+if sh < install.sh 2> "$work/output"; then exit 1; fi
+docker rm -f playscope-test-custom >/dev/null
+grep -q 'nothing was changed' "$work/output"
+test "$(cat "$work/custom/compose.yaml")" = "# my own"
+test "$(ls "$work/custom")" = "$(printf 'compose.yaml\ndb')"
 
 # It updates a real 0.6.0, set up by that version's guide with automatic updates off, and keeps everything.
 folder="$work/old"
@@ -136,4 +164,5 @@ test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
 curl -fsS http://127.0.0.1:3060/api/matches | grep -q '"Old"'
 test -z "$(installed ps -q updater)"
 test "$(installed exec -T influxdb cat /secrets/password)" = old-password
+ls "$folder"/backups/update-*/influx/*.manifest
 echo "Docker setup works, updates itself and installs with one command."

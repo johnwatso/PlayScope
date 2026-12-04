@@ -103,7 +103,7 @@ services:
         condition: service_healthy
       tokens:
         condition: service_completed_successfully
-  # Installs new dashboard versions once a day. To do without it, put AUTO_UPDATE=0 in .env.
+  # Installs new dashboard versions once a day, and goes back if one doesn't start. To do without it, put AUTO_UPDATE=0 in .env.
   # It controls Docker, so it is kept apart from the dashboard: no ports, and nothing but Docker's own tools.
   updater:
     image: docker:cli
@@ -123,9 +123,22 @@ services:
         trap 'exit 0' TERM
         cd /project
         compose() { docker compose -p "$$PROJECT" "$$@"; }
+        start() { compose up -d --no-build --no-deps --wait web; }
+        bad=
         while :; do
-          if compose pull -q web && compose up -d --no-build --no-deps --wait web; then
+          web=$$(compose ps -aq web)
+          old=$$(docker inspect -f '{{.Image}}' "$$web")
+          name=$$(docker inspect -f '{{.Config.Image}}' "$$web")
+          if ! compose pull -q web; then
+            echo "Couldn't download; trying again tomorrow."
+          elif new=$$(docker image inspect -f '{{.Id}}' "$$name") && [ "$$new" = "$$bad" ]; then
+            docker tag "$$old" "$$name"
+            echo "Still the version that didn't start; waiting for a newer one."
+          elif start; then
             docker image prune -f --filter label=org.opencontainers.image.title=PlayScope >/dev/null
+          elif [ "$$new" != "$$old" ] && docker tag "$$old" "$$name" && start; then
+            bad=$$new
+            echo "The new version didn't start, so the previous one is back."
           else
             echo "Update failed; trying again tomorrow."
           fi
