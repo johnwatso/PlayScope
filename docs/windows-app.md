@@ -31,7 +31,7 @@ PlayScope looks for a new version once a day and installs it when no game is run
 - A match starts after three seconds of at least 20 packets a second over public UDP. Offline games, TCP-only games and games with little traffic may not produce matches.
 - A launcher or tool inside a game's folder can be recorded as that game.
 
-PlayScope must run as administrator to see network events. It listens to traffic passively and doesn't touch the game.
+PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
 ## Without a dashboard
 

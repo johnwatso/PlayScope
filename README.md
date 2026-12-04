@@ -20,6 +20,9 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 
 ## 2. Connect your gaming PC
 
+> [!WARNING]
+> **Anti-cheat software could still flag PlayScope.** It is designed to stay out of your games: it doesn't read or change a game's memory, inject anything into it or alter its traffic. But it runs as administrator, watches network and frame timing through Windows, and can install a hardware sensor driver (PawnIO). No anti-cheat maker has approved it, so check your game's rules and use it at your own risk. To lower the chance, untick **CPU sensor driver** in the installer. You only lose CPU temperature and power, and motherboard fans.
+
 1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
 3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**.
@@ -28,7 +31,7 @@ Now play an online match. Steam games are recognised automatically. Repeat on ea
 
 <img src="docs/window.png" width="440" alt="The PlayScope window during a match: FPS, temperatures, ping, lag spikes and recent matches">
 
-The app sits in the system tray; click its icon to see the current match. The installer adds a driver called PawnIO for CPU temperature. If your anti-cheat software objects to it, untick it.
+The app sits in the system tray; click its icon to see the current match.
 
 The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
 
