@@ -18,6 +18,8 @@ The installer adds a driver called PawnIO for CPU temperature. If your anti-chea
 
 ## Set up the dashboard (optional)
 
+<img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
+
 You need an always-on computer with Docker, such as a home server. On it, run:
 
 ```sh

@@ -25,6 +25,8 @@ docker build -t playscope:local .
 
 Set `PLAYSCOPE_IMAGE=playscope:local` and `AUTO_UPDATE=0` in `.env`, then run `docker compose up -d --pull never`.
 
+`python3 scripts/preview-dashboard.py` runs it with made-up matches, without Docker or a database, at `http://127.0.0.1:3070`. Add a file name to save a picture of the Overview page instead, which is how `docs/dashboard.png` is made.
+
 ## Tests
 
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
