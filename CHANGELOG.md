@@ -8,31 +8,15 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## 0.8.1 - 2026-12-04
 
-PlayScope 0.8.1 adds update controls to the dashboard, makes its updates safer and shows more in its summaries. The Windows app works the same as in 0.8.0.
-
-`compose.yaml` changed. The dashboard updates itself without it, but run the README's install command on the server once to get the Updates page's controls. Your matches and settings are kept. If you have a setup of your own, see [the guide](https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-your-own).
-
-### 📊 Dashboard pages
-
-- The dashboard shows its version beside the PlayScope name, with a link when there is an update.
-- The summaries on Overview, Games and session pages also show GPU power, GPU clock, how busy the GPU was and the total lost packets. Their tiles fill every row, with no empty space at the end.
-
-### 📦 Dashboard updates
-
-- The dashboard has an Updates page, where you can turn automatic updates on or off and install a new version straight away. Choose the version number at the top, or Updates at the bottom. It needs the new `compose.yaml`, so run the README's install command on the server once to get it.
-- If a new dashboard version doesn't start, the updater goes back to the one before. Earlier, the dashboard stayed broken until the next day's update. This also needs the new `compose.yaml`.
-- The install command backs up the database and settings before it updates an existing dashboard.
-- The install command stops if your database is kept somewhere other than the standard place. Before, it would have started an empty one, with your matches still on disk but not shown.
-
-## 0.8.0 - 2026-12-04
-
-PlayScope 0.8.0 is the first public release. It has a Windows app that records game and network performance for each match, and a self-hosted dashboard for viewing the results. It replaces the early versions 0.6.0 to 0.7.1, and these notes cover everything in them.
+PlayScope 0.8.1 is the first public release. It has a Windows app that records game and network performance for each match, and a self-hosted dashboard for viewing the results. It replaces the early versions 0.6.0 to 0.8.0, and these notes cover everything in them.
 
 ### ⬆️ Updating from an early version
 
 - The Windows app and the dashboard update themselves, unless you turned that off. Matches and settings are kept.
-- `compose.yaml` and `.env.example` changed after 0.6.0. If your dashboard started on 0.6.0, run the README's install command on the server once. It finds your dashboard and keeps your matches and `.env`.
-- If you download `compose.yaml` by hand instead and had turned automatic updates off, add `AUTO_UPDATE=0` to `.env` first. It takes the place of `COMPOSE_PROFILES`.
+- `compose.yaml` and `.env.example` changed. Run the README's install command on the server once to get the dashboard's update controls. It finds your dashboard and keeps your matches and `.env`.
+- If you download `compose.yaml` by hand instead and had turned automatic updates off in 0.6.0, add `AUTO_UPDATE=0` to `.env` first. It takes the place of `COMPOSE_PROFILES`.
+
+- If you changed where the database is kept, the install command stops without changing anything. See [A setup of your own](https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-your-own).
 
 ### 🎮 Match recording
 
@@ -60,6 +44,11 @@ PlayScope 0.8.0 is the first public release. It has a Windows app that records g
 - The dashboard charts the current match, refreshed every two seconds: frame rate, lag spikes, latency, temperatures, power and network traffic.
 - Starts when a match begins, and works on a phone or second screen.
 
+### 📊 Summaries
+
+- The dashboard sums up each session, each game and the last 30 days: FPS and 1% low, latency, temperatures, GPU and CPU power, GPU clock, how busy the GPU was, lag spikes and lost packets.
+- The dashboard's version is beside the PlayScope name, with a link when there is an update.
+
 ### 🌐 Network and servers
 
 - The dashboard rates each match Smooth, Some lag or Rough, from lag spikes and packet loss. Freezes on the PC itself are listed separately.
@@ -75,9 +64,10 @@ PlayScope 0.8.0 is the first public release. It has a Windows app that records g
 
 ### 📦 Installing and updating
 
-- One command installs the dashboard and prints the address to open, with nothing to edit. Running it again updates it. It runs in Docker with its database, on AMD64 and ARM64.
+- One command installs the dashboard and prints the address to open, with nothing to edit. Running it again updates it, after backing up the database and settings. It runs in Docker with its database, on AMD64 and ARM64.
 - `PlayScope-Setup.exe` includes PresentMon for frame rates and LibreHardwareMonitor for sensors. It can also install the PawnIO driver for CPU temperature, and start PlayScope when you sign in.
-- Both can update themselves. The Windows app waits until no game is running, and its updates are signed. `AUTO_UPDATE=0` turns the dashboard's updates off.
+- Both can update themselves. The Windows app waits until no game is running, and its updates are signed.
+- The dashboard's **Updates** page turns automatic updates on or off, and installs a new version straight away. If a new version doesn't start, the previous one comes back. `AUTO_UPDATE=0` removes the updater.
 - One dashboard can hold matches from several gaming PCs.
 
 ### 🔒 Privacy
