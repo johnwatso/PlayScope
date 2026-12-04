@@ -25,6 +25,7 @@ mod regions;
 mod ping;
 mod steam;
 mod updates;
+mod version;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 
@@ -562,7 +563,7 @@ const SETTINGS_XML: &str = r##"
       <Button Text="OC + UV" OnClicked="tag.combined"/>
     </HBox>
     <Label Text="Auto needs the AMD part of the installer and an AMD card. Otherwise it records unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
-    <Checkbox Name="updates" Text="Check for updates once a day, when no game is running"/>
+    <Checkbox Name="updates" Text="Install updates automatically, when no game is running"/>
     <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
     <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
     <HBox Spacing="8">
@@ -573,6 +574,12 @@ const SETTINGS_XML: &str = r##"
     </HBox>
   </VBox>
 </Window>"##;
+
+unsafe fn is_shown(window: Rid) -> bool {
+    let mut native: RNativeWindow = std::mem::zeroed();
+    window != R_INVALID_ID && Rwindow_get_native_handle(window, &mut native) != 0
+        && windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(native.window as _) != 0
+}
 
 static SETTINGS_WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static SETTINGS_TEST: OnceLock<Mutex<Option<std::sync::mpsc::Receiver<String>>>> = OnceLock::new();
@@ -844,7 +851,12 @@ fn main() {
                 if CHECK_FOR_UPDATES.swap(false, Ordering::Relaxed) { updater.check() }
                 if !playing && Instant::now() >= next_update_check {
                     next_update_check = Instant::now() + Duration::from_secs(86400);
-                    if std::fs::read_to_string(data_dir().join("push.ini")).map_or(true, |t| settings::Form::parse(&t).updates) { updater.check_quietly() }
+                    if std::fs::read_to_string(data_dir().join("push.ini")).map_or(true, |t| settings::Form::parse(&t).updates) { updates::look_for_update() }
+                }
+                // Not while someone is filling in the settings, which would be lost.
+                if !playing && !is_shown(SETTINGS_WINDOW.load(Ordering::Relaxed)) && updates::FOUND.swap(false, Ordering::Relaxed) {
+                    log_line("Installing an update");
+                    updater.install()
                 }
             }
             let copied = copied_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1500));

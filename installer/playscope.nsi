@@ -31,7 +31,6 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_PAGE_HEADER_TEXT "AMD helper"
 !define MUI_PAGE_HEADER_SUBTEXT "These terms cover only the optional AMD helper."
 !insertmacro MUI_PAGE_LICENSE "../amd/EULA.txt"
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -106,7 +105,7 @@ Section /o "AMD tuning detection" SecAmd
   SetOutPath "$INSTDIR"
 SectionEnd
 
-Section /o "CPU sensor driver (PawnIO)" SecDriver
+Section "CPU sensor driver (PawnIO)" SecDriver
   DetailPrint "Installing the PawnIO driver..."
   !insertmacro Setup driver
   ${If} $0 == 3010
@@ -129,7 +128,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFps} "Adds FPS, 1% lows and frame times."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecSensors} "Adds temperatures, clocks, power and fan speeds."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAmd} "For AMD graphics cards. Labels each match as stock, undervolted or overclocked. Has its own licence terms."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "Needed for CPU temperature and power. Downloads a kernel driver from its official GitHub release. Some anti-cheat software may object to it."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "Needed for CPU temperature and power. A kernel driver, downloaded from its official GitHub release. Untick it if your anti-cheat software objects."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "Starts PlayScope in the system tray, without a Windows prompt each time."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -166,8 +165,17 @@ Function .onInit
     ${EndIf}
     ; The sign-in task already points here, or was turned down or switched off.
     !insertmacro UnselectSection ${SecStart}
+    ; Nor add a driver that was turned down before.
+    !insertmacro UnselectSection ${SecDriver}
+  ${ElseIfNot} ${Silent}
+    ; Offer the AMD helper on PCs with AMD's driver. Its terms are shown next, so a silent install can't accept them.
+    ${DisableX64FSRedirection}
+    ${If} ${FileExists} "$WINDIR\System32\amdadlx64.dll"
+      !insertmacro SelectSection ${SecAmd}
+    ${EndIf}
+    ${EnableX64FSRedirection}
   ${EndIf}
-  ; For unattended installs: /DRIVER also installs PawnIO, and /AMD accepts amd/EULA.txt and installs the AMD helper.
+  ; For unattended installs: /NODRIVER leaves out PawnIO, and /AMD accepts amd/EULA.txt and installs the AMD helper.
   ${GetParameters} $1
   ClearErrors
   ${GetOptions} $1 "/AMD" $2
@@ -175,9 +183,9 @@ Function .onInit
     !insertmacro SelectSection ${SecAmd}
   ${EndIf}
   ClearErrors
-  ${GetOptions} $1 "/DRIVER" $2
+  ${GetOptions} $1 "/NODRIVER" $2
   ${IfNot} ${Errors}
-    !insertmacro SelectSection ${SecDriver}
+    !insertmacro UnselectSection ${SecDriver}
   ${EndIf}
   ; Used by the app's own updater: start PlayScope again afterwards.
   StrCpy $Updating 0

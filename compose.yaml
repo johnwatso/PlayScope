@@ -48,7 +48,7 @@ services:
           mv /tokens/$$kind.new /tokens/$$kind
         done
   web:
-    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope:latest}
+    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope-dashboard:latest}
     build: .
     restart: unless-stopped
     ports:
@@ -75,6 +75,33 @@ services:
         condition: service_healthy
       tokens:
         condition: service_completed_successfully
+  # Installs new dashboard versions once a day. On while COMPOSE_PROFILES in .env includes auto-update.
+  # It controls Docker, so it is kept apart from the dashboard: no ports, and nothing but Docker's own tools.
+  updater:
+    image: docker:cli
+    profiles: [auto-update]
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/project:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        trap 'exit 0' TERM
+        compose() { docker compose -p "$$PROJECT" -f /project/compose.yaml --env-file /project/.env "$$@"; }
+        while :; do
+          if compose pull -q web && compose up -d --no-build --no-deps --wait web; then
+            docker image prune -f --filter label=org.opencontainers.image.title=PlayScope >/dev/null
+          else
+            echo "Update failed; trying again tomorrow."
+          fi
+          sleep 86400 & wait $$!
+        done
 volumes:
   influx-data:
   influx-config:

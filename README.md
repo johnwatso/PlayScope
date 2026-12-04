@@ -15,23 +15,23 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
 ## 1. Install the Windows app
 
 1. Download `PlayScope-Setup.exe` from the [release page](https://github.com/johnwatso/PlayScope/releases/latest) and run it. It isn't code-signed, so Windows may say it doesn't recognise it: choose **More info → Run anyway**.
-2. Choose what to include:
+2. Choose **Next**, then **Install**. The usual parts are already ticked:
 
    | Part | What it adds | On by default |
    | --- | --- | --- |
    | Frame rate (PresentMon) | FPS, 1% lows, frame times | Yes |
    | Sensors (LibreHardwareMonitor) | GPU temperature, clocks, power and fans | Yes |
-   | AMD tuning detection | Labels matches as stock, undervolted or overclocked on AMD cards | No |
-   | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | No |
+   | AMD tuning detection | Labels matches as stock, undervolted or overclocked on AMD cards | If you have AMD's driver |
+   | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | Yes |
    | Start when I sign in | Starts in the system tray, without a Windows prompt each time | Yes |
 
-   PresentMon and LibreHardwareMonitor are inside the installer. AMD tuning detection is a small separate program with its own [terms](amd/EULA.txt), which the installer shows if you tick it. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs. Some anti-cheat software may object to it, so it is your choice.
+   PresentMon and LibreHardwareMonitor are inside the installer. AMD tuning detection is a small separate program with its own [terms](amd/EULA.txt), which the installer shows when it is ticked. Choose **I Agree** to include it. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs. Some anti-cheat software may object to it; untick it if yours does.
 3. PlayScope appears in the system tray and opens **Server settings** the first time. If you only want local monitoring, leave **Upload gaming and network performance** off and choose **Save settings**. To use a dashboard, see step 3 below.
 4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics.
 
-PlayScope checks for a new version once a day, when no game is running, and asks before installing it. You can also choose **Check for updates** from the tray icon, or turn the daily check off in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
+PlayScope looks for a new version once a day and installs it by itself, only when no game is running. It closes and starts again when it does. To update sooner, choose **Check for updates** from the tray icon. To stop automatic updates, untick them in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
 
-To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO, or `/AMD` to accept [the AMD helper's terms](amd/EULA.txt) and include it.
+To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/NODRIVER` to leave out PawnIO, or `/AMD` to accept [the AMD helper's terms](amd/EULA.txt) and include it.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -76,7 +76,7 @@ Edit `.env` before starting:
 - Set `INFLUX_ADMIN_TOKEN` to a long random value (for example, the output of `openssl rand -hex 32`).
 - For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
-**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope`, and the `latest` tag is the newest release. No sign-in is needed.
+**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope-dashboard`, and the `latest` tag is the newest release. No sign-in is needed.
 
 You can also load the release's standalone **Linux AMD64** image without registry access:
 
@@ -230,12 +230,13 @@ For a source installation, build the web image from this repository (`PLAYSCOPE_
 
 ## Updates, backups, and troubleshooting
 
-- **Windows update:** PlayScope offers new versions itself, or run the newer `PlayScope-Setup.exe`. It keeps the parts you chose. Without the installer, exit the tray app, replace `playscope.exe`, then restart it as administrator. Data and settings remain in `C:\ProgramData\Hopwatch`.
-- **Docker update:** the foot of the dashboard says when a new version is out. In the folder with `compose.yaml`, run `docker compose pull`, then `docker compose up -d`. Your matches, tokens and settings are kept. Containers never update themselves.
+- **Windows update:** PlayScope installs new versions itself, or run the newer `PlayScope-Setup.exe`. It keeps the parts you chose. Without the installer, exit the tray app, replace `playscope.exe`, then restart it as administrator. Data and settings remain in `C:\ProgramData\Hopwatch`.
+- **Docker update:** new dashboard versions are installed once a day by the `updater` container. The foot of the dashboard says when one is out. To update by hand, in the folder with `compose.yaml`, run `docker compose pull`, then `docker compose up -d`. Your matches, tokens and settings are kept.
+  - **Turning it off:** the updater needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access. If you would rather not run it, set `COMPOSE_PROFILES=` in `.env` and run `docker compose --profile auto-update rm -sf updater`.
   - **Choosing a version:** `PLAYSCOPE_IMAGE` in `.env` decides what `pull` fetches. `:latest` is the newest release, `:0.6` gets fixes to 0.6 only, and `:0.6.0` never changes. To go back, set the older number and run `docker compose up -d`.
   - **When the release notes mention Compose or settings changes,** download the new `compose.yaml` first and add any new settings from `env.example` to your `.env`.
-  - **InfluxDB** stays on 2.7 and gets its fixes from the same `pull`. Don't change it to 3, which PlayScope can't use. Back up first if you change it at all.
-  - **Moving from 0.5.1 or earlier:** change the fixed version in `PLAYSCOPE_IMAGE` to `latest`, and download the new `compose.yaml`.
+  - **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run `docker compose pull`. Don't change it to 3, which PlayScope can't use. Back up first if you change it at all.
+  - **Moving from 0.5.1 or earlier:** download the new `compose.yaml`, set `PLAYSCOPE_IMAGE` to `ghcr.io/johnwatso/playscope-dashboard:latest`, and add `COMPOSE_PROFILES=auto-update` for automatic updates.
   For a release tarball, load it, set its local image tag in `.env`, and run `docker compose up -d --pull never`.
 - **Back up InfluxDB:** `docker compose exec influxdb influx backup /tmp/playscope-backup`, then `docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup`. Store the backup, your `.env`, and Windows data folder securely.
 - **No game detected:** run as administrator and exit any older Hopwatch/PlayScope instance. Steam libraries refresh every 30 seconds; detection requires a readable Steam manifest and permission to query the executable path. Games outside Steam need an existing process-name rule. Only public UDP traffic is captured, and match recording requires at least 20 packets/second for three consecutive seconds. TCP-only, offline and low-traffic games may not produce matches. Steam launchers or tools inside a game installation can also be attributed to that title. Steam shortcuts for non-Steam games are not included. Game-specific stall/loss thresholds may need adjustment for other tick rates.

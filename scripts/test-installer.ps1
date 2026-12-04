@@ -12,7 +12,11 @@ function Install($options) {
 
 # As on a PC that still has the app from before the rename.
 $null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
-Install '/S /DRIVER'
+Install '/S /NODRIVER'
+& sc.exe query PawnIO | Out-Null
+Check 'driver left out when asked' ($LASTEXITCODE -ne 0)
+Remove-Item -Recurse -Force $dir # so that the next one is a first install again
+Install '/S'
 Check 'AMD helper left out unless its terms are accepted' (-not (Test-Path "$dir\playscope-amd.exe"))
 Install '/S /AMD'
 Check 'AMD helper runs, and says so when there is no AMD driver' ((& "$dir\playscope-amd.exe") -match "^info`ttuning_status=")

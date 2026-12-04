@@ -25,7 +25,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week perf push regions ping tuning steam; do
+          for module in week perf push regions ping tuning steam version; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -98,7 +98,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/johnwatso/playscope
+          images: ghcr.io/johnwatso/playscope-dashboard
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -124,7 +124,7 @@ jobs:
           mkdir -p dist
           docker tag playscope:test playscope:${GITHUB_REF_NAME#v}
           docker save playscope:${GITHUB_REF_NAME#v} | gzip > dist/playscope-docker-linux-amd64.tar.gz
-          printf '%s\n' 'ghcr.io/johnwatso/playscope@${{ steps.image.outputs.digest }}' > dist/docker-image.txt
+          printf '%s\n' 'ghcr.io/johnwatso/playscope-dashboard@${{ steps.image.outputs.digest }}' > dist/docker-image.txt
           cp compose.yaml dist/
           cp .env.example dist/env.example
       - uses: actions/upload-artifact@v4

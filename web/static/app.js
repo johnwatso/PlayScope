@@ -217,7 +217,7 @@ function linkZoom(list, button) {
 }
 
 // ---------- live and header ----------
-const versionNote = (v) => (v.update ? `<a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">PlayScope ${esc(v.update.version)} is available</a> (this is ${esc(v.version)}). To update, run <code>docker compose pull && docker compose up -d</code> on the server.`
+const versionNote = (v) => (v.update ? `<a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">PlayScope ${esc(v.update.version)} is available</a> (this is ${esc(v.version)}). It installs itself within a day if automatic updates are on. To do it now, run <code>docker compose pull && docker compose up -d</code> on the server.`
   : v.version ? `PlayScope ${esc(v.version)}` : "");
 const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc);
 function drawHeader(error) {

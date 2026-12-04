@@ -10,7 +10,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 PlayScope is now public, under the MIT licence.
 
-Updating from 0.5.1: download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` in `.env` to `ghcr.io/johnwatso/playscope:latest`. On each gaming PC, run `PlayScope-Setup.exe`.
+Updating from 0.5.1: download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` in `.env` to `ghcr.io/johnwatso/playscope-dashboard:latest`. The image has a new name. Add `COMPOSE_PROFILES=auto-update` for automatic updates. On each gaming PC, run `PlayScope-Setup.exe`.
 
 ### Dashboard
 
@@ -18,7 +18,7 @@ Updating from 0.5.1: download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` 
 
 - **Connect this PC** button on the PCs page: opens the Windows app with the server and upload token filled in. Set `CONNECT_BUTTON=false` to turn it off.
 - The foot of the page shows the version, and says when a newer one is out. The server asks GitHub once a day; set `UPDATE_CHECK=false` to turn that off.
-- `compose.yaml` follows the newest release, so `docker compose pull` then `docker compose up -d` updates the dashboard. Set a version in `PLAYSCOPE_IMAGE` to stay on it.
+- The dashboard updates itself once a day, through a separate `updater` container that has access to Docker. Set `COMPOSE_PROFILES=` to turn it off, or set a version in `PLAYSCOPE_IMAGE` to stay on it.
 - Docker setup creates the database tokens itself, so `docker compose up -d` is all it takes. Tokens already in `.env` keep working.
 - Live page: charts a match while it is being played, refreshed every two seconds, for any PC.
 - Several gaming PCs on one dashboard, with a PC picker, a PCs page and comparison by PC. Set `DEFAULT_PC_NAME` to name matches uploaded by earlier versions.
@@ -50,8 +50,8 @@ Updating from 0.5.1: download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` 
 
 #### Added
 
-- Installer, `PlayScope-Setup.exe`. Closes a running copy first. Includes PresentMon and LibreHardwareMonitor, can add the PawnIO driver for CPU temperature, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
-- Offers new versions and installs them when you agree. It checks once a day while no game is running, or when you choose **Check for updates** from the tray icon. Updates are signed. This starts with the first version installed by the installer.
+- Installer, `PlayScope-Setup.exe`. Closes a running copy first. Includes PresentMon and LibreHardwareMonitor, adds the PawnIO driver for CPU temperature unless you untick it, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
+- Installs new versions by itself, once a day at most and only while no game is running. **Check for updates** in the tray menu does it sooner, and Server settings can turn it off. Updates are signed. This starts with the first version installed by the installer.
 - Opens from the dashboard's **Connect this PC** button with the server settings filled in, ready to check and save.
 - Starting PlayScope while it is already running shows its window instead of starting a second copy.
 - Steam games are recognised automatically, including those installed on other drives, so more than The Finals and Call of Duty can be recorded. No Steam login or API key is needed. Only games that send enough online traffic produce matches. This still needs checking on a Windows PC.

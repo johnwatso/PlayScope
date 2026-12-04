@@ -1,7 +1,8 @@
 // Updates through WinSparkle, the Windows counterpart of Sparkle. It reads the feed published with each release,
 // checks the installer's signature against PUBLIC_KEY, and runs it. WinSparkle.dll comes with the installer; without
 // it (the ZIP download) this does nothing.
-// WinSparkle's own timer is off, because its window could appear over a game: main() asks when nothing is being played.
+// Updates install without asking. WinSparkle always shows a window when it checks, so look_for_update() reads the feed
+// first and WinSparkle is only called when there is something to install, and only while no game is running.
 use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +14,13 @@ const PUBLIC_KEY: &str = "AZ/Jsojsmi0xft13+x4pqOw2tJ+iOSRIXjLfMi8w3Dg=";
 
 /// A game is running, so don't close for an update.
 pub static PLAYING: AtomicBool = AtomicBool::new(false);
+/// look_for_update() found a later version.
+pub static FOUND: AtomicBool = AtomicBool::new(false);
 /// WinSparkle has started the installer and wants PlayScope to close.
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 
 type Run = unsafe extern "C" fn();
-pub struct Updater { check: Run, check_quietly: Run, cleanup: Run }
+pub struct Updater { check: Run, install: Run, cleanup: Run }
 
 unsafe extern "C" fn can_shut_down() -> c_int { !PLAYING.load(Ordering::Relaxed) as c_int }
 unsafe extern "C" fn shut_down() { QUIT.store(true, Ordering::Relaxed) }
@@ -39,7 +42,7 @@ impl Updater {
             let init = get!("win_sparkle_init", Run);
             let updater = Updater {
                 check: get!("win_sparkle_check_update_with_ui", Run),
-                check_quietly: get!("win_sparkle_check_update_without_ui", Run),
+                install: get!("win_sparkle_check_update_with_ui_and_install", Run),
                 cleanup: get!("win_sparkle_cleanup", Run),
             };
             if set_key(CString::new(PUBLIC_KEY).ok()?.as_ptr()) != 1 { return None } // never update unsigned
@@ -54,8 +57,23 @@ impl Updater {
     }
     /// Says so if there is nothing new.
     pub fn check(&self) { unsafe { (self.check)() } }
-    /// Only appears if there is an update the user hasn't skipped.
-    pub fn check_quietly(&self) { unsafe { (self.check_quietly)() } }
+    /// Downloads the update, checks its signature and runs it, showing only progress.
+    pub fn install(&self) { unsafe { (self.install)() } }
+}
+
+/// Reads the feed in the background and sets FOUND if it offers a later version. Nothing is sent but the request.
+pub fn look_for_update() {
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        let script = format!("$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+            $c=New-Object Net.WebClient; $c.Encoding=[Text.Encoding]::UTF8; [Console]::Out.Write($c.DownloadString('{FEED}'))");
+        let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(0x08004000).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+        if let Ok(output) = output {
+            let newer = output.status.success() && crate::version::feed_is_newer(&String::from_utf8_lossy(&output.stdout), env!("CARGO_PKG_VERSION"));
+            FOUND.store(newer, Ordering::Relaxed);
+        }
+    });
 }
 
 impl Drop for Updater {
