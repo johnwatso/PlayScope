@@ -667,6 +667,8 @@ fn show_settings() {
         if window == R_INVALID_ID {
             window = ui::create_settings();
             SETTINGS_WINDOW.store(window, Ordering::Relaxed);
+            // The ZIP download has nothing to update itself with.
+            if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
             let icon = icon_rgba();
             Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
             Rwindow_set_close_callback(window, Some(on_close), std::ptr::null_mut());
@@ -729,6 +731,8 @@ unsafe extern "C" fn on_open_folder(_: Rid, _: *mut c_void) {
 }
 unsafe extern "C" fn on_push_settings(_: Rid, _: *mut c_void) { show_settings(); }
 static CHECK_FOR_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// This copy can update itself.
+static UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 unsafe extern "C" fn on_check_updates(_: Rid, _: *mut c_void) { CHECK_FOR_UPDATES.store(true, Ordering::Relaxed) }
 unsafe extern "C" fn on_quit(_: Rid, _: *mut c_void) {
     perf::stop_pm_session(); // PresentMon exits when its trace stops
@@ -805,6 +809,7 @@ fn main() {
         item("Open log", on_open_log);
         item("Open data folder", on_open_folder);
         let updater = updates::Updater::start(&exe_dir());
+        UPDATES.store(updater.is_some(), Ordering::Relaxed);
         if updater.is_some() { item("Check for updates", on_check_updates) }
         let mut next_update_check = Instant::now() + Duration::from_secs(60);
         Rmenu_add_separator(menu);
@@ -817,6 +822,7 @@ fn main() {
         action_bind("settings.save", |_, _| save_settings());
         action_bind("settings.test", |_, _| test_settings(false));
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
+        action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
         action_bind("setup.skip", |_, _| skip_setup());
         if needs_setup() { Rwindow_show(window) }
 

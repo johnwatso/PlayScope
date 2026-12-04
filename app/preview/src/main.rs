@@ -52,6 +52,12 @@ fn main() {
         Rcheckbox_set_checked(widget_find(settings, "enabled"), 1);
         Rcheckbox_set_checked(widget_find(settings, "updates"), 1);
         show_autostart(settings, Some(true));
+        let warning = warn_about_overlay(settings);
+        save(settings, &format!("{dir}/settings-overlay-warning.tga"));
+        Rdialog_close(warning, 1);
+        for _ in 0..40 { Rwait_frame(0.02); }
+        assert!(Rcheckbox_is_checked(widget_find(settings, "overlay")) != 0, "accepting the warning turns the overlay on");
+        Rcheckbox_set_checked(widget_find(settings, "overlay"), 0);
         set_label(widget_find(settings, "message"), "Filled in from your dashboard. If http://192.168.1.10:8086 is your server, check the name of this PC and choose Save.");
         save(settings, &format!("{dir}/settings.tga"));
         show_setup(settings, false);

@@ -8,11 +8,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 🎮 In-game overlay
 
-- The Windows app can show CPU and GPU temperature and power, and FPS, in a small black pill at the top of the screen during a match. It needs no other software. It is off until you turn it on in **Settings**, which shows an example. Anti-cheat software could object to it, and it can't show over games in exclusive full screen.
+- The Windows app can show CPU and GPU temperature and power, and FPS, in a small black pill at the top of the screen during a match. It needs no other software. It is off until you turn it on in **Settings**, which warns you first that anti-cheat software could flag it, then shows an example. It can't show over games in exclusive full screen.
 
-### 🚪 Starting by itself
+### 🚪 Starting and updating
 
 - The Windows app's **Settings** has a **Start when I sign in** switch. Before, changing your mind meant running the installer again or using Task Scheduler.
+- **Check for updates** is in **Settings** as well as the tray menu.
 
 ### 🐛 Bug fixes
 

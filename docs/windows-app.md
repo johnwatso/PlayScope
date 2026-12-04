@@ -24,7 +24,7 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 ## Updates
 
-PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To update sooner, choose **Check for updates** from the tray icon. To stop automatic updates, turn them off in **Settings**. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
+PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To update sooner, choose **Check for updates** in **Settings** or from the tray icon. To stop automatic updates, turn them off in **Settings**. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
 
 ## Which games are recorded
 
@@ -37,7 +37,7 @@ PlayScope must run as administrator to see network events. It listens to traffic
 
 ## In-game overlay
 
-A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and choose **Save**. While the switch is on and Settings is open, an example shows where it goes.
+A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings**, accept the warning about anti-cheat and choose **Save**. While the switch is on and Settings is open, an example shows where it goes.
 
 - It shows during a match, while the game is the window in front. Clicks go through it.
 - It is a window of PlayScope's own, on top of the game. Nothing else is installed, and nothing is added to the game. Anti-cheat software could still object to a window on top of a game, so check your game's rules.

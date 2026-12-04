@@ -145,11 +145,14 @@ const SETTINGS_XML: &str = r##"
     <Separator/>
     <Label Text="In-game overlay" TextSize="16"/>
     <Checkbox Name="overlay" Text="Show CPU, GPU and FPS over the game" Style="Switch"/>
-    <Label Text="Anti-cheat software could object to it. An example shows at the top of the screen while this is on and Settings is open." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <Label Text="Anti-cheat software could flag it. An example shows at the top of the screen while this is on and Settings is open." Wrap="true" TextSize="12" Color="#A6ADB9"/>
     <Separator/>
     <Label Text="Starting and updating" TextSize="16"/>
     <Checkbox Name="autostart" Text="Start when I sign in" Style="Switch"/>
-    <Checkbox Name="updates" Text="Install updates when no game is running" Style="Switch"/>
+    <HBox Spacing="8">
+      <Checkbox Name="updates" Text="Install updates when no game is running" Style="Switch" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Button Name="check" Text="Check for updates" OnClicked="updates.check"/>
+    </HBox>
     <Label Name="message" Text="" Wrap="true" TextSize="12" Slot.Fill="1"/>
     <HBox Spacing="8">
       <Spacer Slot.Fill="1"/>
@@ -165,12 +168,43 @@ unsafe fn show(widget: Rid, shown: bool) { Rwidget_set_visibility(widget, if sho
 
 pub fn create_settings() -> Rid {
     let window = window_from_xml(SETTINGS_XML);
+    action_bind("overlay.accept", |sender, _| unsafe { Rdialog_close(sender, 1) });
+    action_bind("overlay.refuse", |sender, _| unsafe { Rdialog_close(sender, 0) });
     unsafe extern "C" fn resized(expander: Rid, expanded: i32, _: *mut std::ffi::c_void) {
         let (width, closed, open) = SETTINGS_SIZE;
         Rwindow_set_size(Rwidget_get_window(expander), width, if expanded != 0 { open } else { closed });
     }
-    unsafe { Rexpander_set_changed_callback(widget_find(window, "details"), Some(resized), std::ptr::null_mut()) }
+    unsafe extern "C" fn overlay_changed(switch: Rid, on: i32, _: *mut std::ffi::c_void) {
+        if on == 0 { return }
+        Rcheckbox_set_checked(switch, 0); // until the warning is accepted
+        warn_about_overlay(Rwidget_get_window(switch));
+    }
+    unsafe {
+        Rexpander_set_changed_callback(widget_find(window, "details"), Some(resized), std::ptr::null_mut());
+        Rcheckbox_set_changed_callback(widget_find(window, "overlay"), Some(overlay_changed), std::ptr::null_mut());
+    }
     window
+}
+
+const OVERLAY_WARNING: &str = r##"
+<VBox Spacing="12" Width="380">
+  <Label Text="Anti-cheat software could flag this" TextSize="17"/>
+  <Label Text="The overlay is a window of PlayScope's own on top of the game, and adds nothing to the game itself. But no anti-cheat maker has approved it." Wrap="true" TextSize="13"/>
+  <Label Text="A game could refuse to run or, at worst, ban your account. Check the rules of the games you play, and use it at your own risk." Wrap="true" TextSize="13"/>
+  <HBox Spacing="8" Slot.HAlign="Right">
+    <Button Text="Keep it off" Style="Primary" OnClicked="overlay.refuse"/>
+    <Button Text="Turn on" OnClicked="overlay.accept"/>
+  </HBox>
+</VBox>"##;
+
+/// Turns the switch on only if the person still wants to. Returns the warning.
+pub fn warn_about_overlay(settings: Rid) -> Rid {
+    unsafe extern "C" fn closed(_: Rid, accepted: i32, window: *mut std::ffi::c_void) {
+        if accepted == 1 { Rcheckbox_set_checked(widget_find(window as usize as Rid, "overlay"), 1) }
+    }
+    let warning = widget_from_xml(OVERLAY_WARNING);
+    unsafe { Rdialog_open(settings, warning, Some(closed), settings as usize as *mut _) }
+    warning
 }
 
 /// None if this copy can't start by itself.
