@@ -112,9 +112,9 @@ fn main_xml() -> String {
         ping = tile("ping", "Ping"), spikes = tile("spikes", "Lag spikes"), loss = tile("loss", "Packet loss"))
 }
 
-const SETTINGS_SIZE: (i32, i32, i32) = (480, 496, 796); // width, height, height with the connection details open
+const SETTINGS_SIZE: (i32, i32, i32) = (480, 596, 896); // width, height, height with the connection details open
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope settings" Width="480" Height="496" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope settings" Width="480" Height="596" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
     <Label Text="Dashboard" TextSize="16"/>
     <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -142,6 +142,10 @@ const SETTINGS_XML: &str = r##"
         </HBox>
       </VBox>
     </Expander>
+    <Separator/>
+    <Label Text="In-game overlay" TextSize="16"/>
+    <Checkbox Name="overlay" Text="Show CPU, GPU and FPS over the game" Style="Switch"/>
+    <Label Text="Anti-cheat software could object to it. An example shows at the top of the screen while this is on and Settings is open." Wrap="true" TextSize="12" Color="#A6ADB9"/>
     <Separator/>
     <Label Text="Updates" TextSize="16"/>
     <Checkbox Name="updates" Text="Install updates when no game is running" Style="Switch"/>

@@ -13,11 +13,13 @@ pub struct Form {
     pub dashboard: String,
     pub pc: String,
     pub updates: bool,
+    /// The in-game overlay. Off until someone turns it on.
+    pub overlay: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false }
     }
 }
 
@@ -35,6 +37,7 @@ impl Form {
                 "token" => f.token = value.into(),
                 "dashboard" if is_origin(value) => f.dashboard = value.into(),
                 "updates" => f.updates = value != "false" && value != "0",
+                "overlay" => f.overlay = value == "true" || value == "1",
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
             }
@@ -93,8 +96,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates)
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -149,6 +152,14 @@ mod tests {
     fn update_checks_are_on_until_turned_off() {
         assert!(Form::parse("url=http://server:8086\n").updates);
         assert!(!Form::parse(&Form { updates: false, ..valid() }.serialize(true)).updates);
+    }
+    #[test]
+    fn the_overlay_is_off_until_turned_on() {
+        assert!(!Form::default().overlay);
+        assert!(!Form::parse("url=http://server:8086\n").overlay);
+        assert!(Form::parse(&Form { overlay: true, ..valid() }.serialize(true)).overlay);
+        // It doesn't need a dashboard.
+        assert!(Form::parse(&Form { overlay: true, ..Default::default() }.serialize(false)).overlay);
     }
     #[test]
     fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {

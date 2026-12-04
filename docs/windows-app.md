@@ -33,6 +33,17 @@ PlayScope looks for a new version once a day and installs it when no game is run
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
+## In-game overlay
+
+A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and choose **Save**. While the switch is on and Settings is open, an example shows where it goes.
+
+- It shows during a match, while the game is the window in front. Clicks go through it.
+- It is a window of PlayScope's own, on top of the game. Nothing else is installed, and nothing is added to the game. Anti-cheat software could still object to a window on top of a game, so check your game's rules.
+- It can't show over a game in exclusive full screen. Use borderless or windowed mode.
+- Readings this PC doesn't have are left out. CPU temperature and power need the CPU sensor driver.
+- The GPU temperature is the core's. PlayScope's main window shows the hottest spot where the card reports it, which is higher.
+- A window on top can change how Windows displays the game. To check, compare `present_mode`, `fps` and `display_latency_ms` in `hopwatch-seconds.csv` with it on and off.
+
 ## Without a dashboard
 
 Choose **Use without one** when PlayScope first opens. The window then shows the current match and the last seven days, and everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).

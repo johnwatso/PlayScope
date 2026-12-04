@@ -14,6 +14,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+mod overlay;
 mod perf;
 mod push;
 mod week;
@@ -162,6 +163,8 @@ struct Status {
     last_traffic: Option<Instant>,
     recent: Vec<week::Recent>, // the last 7 days, newest first
     live: Option<ui::Live>,    // the match being played
+    readings: overlay::Readings, // its latest second, for the overlay
+    pid: u32,                  // the game
     push: push::State,
 }
 
@@ -415,6 +418,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
                     push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, probe_results.last().copied());
                     let t = chrono::Local::now().format("%H:%M:%S");
+                    s.pid = k.pid;
+                    s.readings = overlay::Readings { cpu_temp: ps.sensors.get("cpu_temp").copied(), cpu_watts: ps.sensors.get("cpu_power").copied(),
+                        gpu_temp: ps.sensors.get("gpu_temp").copied(), gpu_watts: ps.sensors.get("gpu_power").copied(), fps: ps.fps };
                     let live = s.live.get_or_insert_with(Default::default);
                     live.seconds = m.secs;
                     live.fps = ps.fps;
@@ -519,6 +525,7 @@ fn settings_form() -> settings::Form {
     settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
         updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
+        overlay: unsafe { Rcheckbox_is_checked(widget_find(window, "overlay")) != 0 },
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
         // Another server has another dashboard.
         dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
@@ -592,6 +599,7 @@ fn fill_settings(form: &settings::Form) {
     unsafe {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
+        Rcheckbox_set_checked(widget_find(window, "overlay"), form.overlay as i32);
         for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
@@ -726,6 +734,17 @@ fn skip_setup() {
     if !needs_setup() { return }
     if let Err(error) = settings::Form::default().save(&data_dir().join("push.ini")) { log_line(&error) }
 }
+
+/// Over the game during a match, if it is turned on. With Settings open, an example while the switch is on.
+fn update_overlay(overlay: &mut overlay::Overlay, status: &Mutex<Status>) {
+    let playing = { let s = status.lock().unwrap(); s.live.is_some().then_some((s.pid, s.readings)) };
+    let settings = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    match playing {
+        Some((pid, readings)) if saved_settings().overlay => overlay.show_over_game(pid, readings),
+        None if unsafe { is_shown(settings) && Rcheckbox_is_checked(widget_find(settings, "overlay")) != 0 } => overlay.show_example(),
+        _ => overlay.hide(),
+    }
+}
 unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
 fn main() {
@@ -782,9 +801,11 @@ fn main() {
 
         let mut shown: Option<(Status, bool)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
+        let mut overlay = overlay::Overlay::new();
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
+            update_overlay(&mut overlay, &status);
             let playing = status.lock().unwrap().game.is_some();
             updates::PLAYING.store(playing, Ordering::Relaxed);
             if updates::QUIT.load(Ordering::Relaxed) { perf::stop_pm_session(); break }

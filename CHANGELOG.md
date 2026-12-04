@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎮 In-game overlay
+
+- The Windows app can show CPU and GPU temperature and power, and FPS, in a small black pill at the top of the screen during a match. It needs no other software. It is off until you turn it on in **Settings**, which shows an example. Anti-cheat software could object to it, and it can't show over games in exclusive full screen.
+
 ## 0.7.1 - 2026-12-04
 
 PlayScope 0.7.1 tells you straight away whether the Windows app can reach your dashboard.

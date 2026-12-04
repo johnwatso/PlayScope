@@ -51,13 +51,13 @@ Count the stutters in each match and say what probably caused them: the graphics
 - Show stutters on the match page, and compare them between drivers, tuning profiles and PCs.
 - Keep them separate from lag spikes, which come from the connection.
 
-### In-game overlay
+### More for the in-game overlay
 
-Show FPS, 1% low, temperatures, ping and packet loss over the game, with a choice of what appears and where. The aim is to need less software, not more.
+The Windows app has an optional overlay of its own, with CPU, GPU and FPS.
 
-- Try PlayScope's own overlay first: a see-through window on top of the game, with nothing else to install. It may not show over games in exclusive full screen.
-- RTSS (RivaTuner Statistics Server) is the other option, and works in more games. But it is another program to install, and it hooks into the game to draw, which some anti-cheat software objects to. It would only be for people who choose it.
-- Off by default, and measured to make sure it doesn't cost FPS.
+- Measure whether it costs FPS or adds latency, and whether FreeSync keeps working under it.
+- Add 1% low, ping and packet loss, with a choice of what appears, where and how big.
+- It can't show over games in exclusive full screen. Programs that can, such as RTSS, hook into the game to draw, so PlayScope won't use them.
 
 ### Game thumbnails
 
