@@ -32,7 +32,7 @@ pub struct View {
     pub upload: (Rgb, String),
     pub dashboard: bool, // there is one to open
     pub idle: bool, // no game is running and nothing is wrong
-    pub history: bool, // the recent matches were opened from the Ready screen
+    pub history: bool, // the recent matches are open, also during a match
     pub fps_notice: Option<(String, bool)>, // why FPS isn't recorded, and whether to offer to fix it
     pub setup: bool, // nobody has connected one yet, or chosen to do without
 }
@@ -163,6 +163,7 @@ fn main_xml() -> String {
       <Button Name="back" Text="Back" OnClicked="history.close"/>
       <Label Text="Recent matches" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
       <Label Name="week" Text="" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/>
+      <Button Name="all" Text="See all" OnClicked="history.open"/>
     </HBox>
     <ScrollBox Name="list" Slot.Fill="1">
       <VBox Spacing="10">
@@ -365,11 +366,12 @@ impl Main {
             show(find("home.recent"), !view.recent.is_empty());
             show(find("recent"), !home);
             show(find("back"), view.history);
+            show(find("all"), !view.history && !view.recent.is_empty());
             dot("dot", view.dot);
             set_label(find("title"), &shorten(&view.title, 26));
             set_label(find("subtitle"), &view.subtitle);
             set_label(find("time"), &view.live.as_ref().map(|l| clock(l.seconds)).unwrap_or_default());
-            show(find("live"), view.live.is_some());
+            show(find("live"), view.live.is_some() && !view.history);
             if let Some(l) = &view.live {
                 number("fps", l.fps, "");
                 number("low", l.low, "");
@@ -398,7 +400,8 @@ impl Main {
                 color("recap.spikes", if r.spikes > 0 { AMBER } else { WHITE });
                 set_label(find("recap.smooth"), &r.smooth.to_string());
             }
-            for i in 0..GAMES {
+            let same_shelf = self.shown.as_ref().is_some_and(|old| old.shelf == view.shelf); // as in each second of a match
+            for i in if same_shelf { 0..0 } else { 0..GAMES } {
                 let part = |name: &str| find(&format!("game{i}{name}"));
                 let game = view.shelf.get(i);
                 show(part(""), game.is_some());

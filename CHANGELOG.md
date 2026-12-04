@@ -6,6 +6,14 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🖥️ Windows app
+
+- **See all** opens your games and recent matches while a game is running. **Back** returns to the match. Before, they could only be opened with no game running.
+
+### 🐛 Bug fixes
+
+- Opening the Windows app or its settings now asks Windows to put the window in front. It could open behind other windows.
+
 ## 0.8.2 - 2026-12-04
 
 PlayScope 0.8.2 makes the Windows app say why FPS is missing, and adds a button to fix it.

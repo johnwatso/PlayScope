@@ -51,6 +51,7 @@ fn main() {
         recap: Some(Recap { when: "Last session · Today".into(), summary: "4 matches, 46 min".into(), fps: Some(178.0), spikes: 4, smooth: 2 }),
         shelf: vec![game("The Finals", "36 matches · 7 h 20 min", Some(189.0), art("finals.jpg"), SQUARES), game("Modern Warfare 4", "9 matches · 1 h 24 min", Some(166.0), art("cod.jpg"), 9),
             game("A Game With A Very Long Name Indeed", "3 matches · 28 min", None, None, 3)], ..idle.clone() };
+    let history_playing = View { history: true, recent: history.recent.clone(), recap: history.recap.clone(), shelf: history.shelf.clone(), week: history.week.clone(), ..playing.clone() };
     let waiting = View { dot: AMBER, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
     let first = View { recent: vec![], week: String::new(), upload: (GREY, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
     let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
@@ -58,7 +59,7 @@ fn main() {
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
         let mut main = Main::create();
-        for (name, view) in [("playing", playing), ("playing-no-fps", no_fps), ("idle", idle), ("idle-no-fps", idle_no_fps), ("recent-matches", history), ("waiting", waiting), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
+        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps), ("idle", idle), ("idle-no-fps", idle_no_fps), ("recent-matches", history), ("recent-matches-playing", history_playing), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             if name == "playing" {
                 for _ in 0..6 { Rwait_frame(0.02); }

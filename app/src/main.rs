@@ -511,6 +511,8 @@ fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
     (recap, shelf)
 }
 
+type History = (Option<ui::Recap>, Vec<ui::Game>);
+
 /// Shown while FPS isn't being recorded. Kept after the match, so it can be read and fixed then.
 #[derive(Clone, Default, PartialEq)]
 struct FpsNotice { text: String, fixing: bool }
@@ -556,9 +558,10 @@ fn fix_fps() {
     });
 }
 
-fn view(s: &Status, dashboard: bool, setup: bool, history: bool, fps: &FpsNotice) -> ui::View {
+fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps: &FpsNotice) -> ui::View {
     let idle = !s.error && s.game.is_none();
-    let (recap, shelf) = if history && idle { history_view(&s.recent) } else { Default::default() };
+    let open = history.is_some();
+    let (recap, shelf) = history.unwrap_or_default();
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
         (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
         (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
@@ -576,7 +579,7 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: bool, fps: &FpsNotice
     ui::View {
         recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard,
         fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
-        setup, idle, history: history && idle,
+        setup, idle, history: open,
         week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
         recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
             game: m.game.clone(),
@@ -730,7 +733,7 @@ fn leave_request(link: &str) {
 fn poll_request() {
     let Ok(link) = std::fs::read_to_string(request_path()) else { return };
     let _ = std::fs::remove_file(request_path());
-    if link.is_empty() { unsafe { Rwindow_show(WINDOW.load(Ordering::Relaxed)) } return }
+    if link.is_empty() { unsafe { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) } return }
     show_settings();
     match saved_settings().with_link(&link) {
         Some(form) => {
@@ -758,7 +761,7 @@ fn show_settings() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
             Err(error) => {
                 settings_message(&format!("Could not read settings: {error}. Existing values have not been replaced."));
-                Rwindow_show(window);
+                Rwindow_focus(window);
                 return;
             }
         };
@@ -768,11 +771,11 @@ fn show_settings() {
             // Why uploads aren't working, if they aren't.
             settings_message(&STATUS.get().map(|s| s.lock().unwrap().push.error.clone()).unwrap_or_default());
         }
-        Rwindow_show(window);
+        Rwindow_focus(window);
     }
 }
 
-/// The recent matches are open instead of the Ready screen.
+/// The recent matches are open instead of the Ready screen or the match being played.
 static HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static STATUS: OnceLock<Arc<Mutex<Status>>> = OnceLock::new();
@@ -800,9 +803,9 @@ fn copy_ip() {
 }
 
 unsafe extern "C" fn on_tray(_: Rid, button: RMouseButton, _: *mut c_void) {
-    if button == R_MOUSE_LEFT { Rwindow_show(WINDOW.load(Ordering::Relaxed)) }
+    if button == R_MOUSE_LEFT { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) }
 }
-unsafe extern "C" fn on_show(_: Rid, _: *mut c_void) { Rwindow_show(WINDOW.load(Ordering::Relaxed)) }
+unsafe extern "C" fn on_show(_: Rid, _: *mut c_void) { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) }
 unsafe extern "C" fn on_copy(_: Rid, _: *mut c_void) { copy_ip() }
 unsafe extern "C" fn on_open_log(_: Rid, _: *mut c_void) {
     if !log_path().exists() { log_line("(no game servers logged yet)") }
@@ -917,6 +920,8 @@ fn main() {
         let mut shown: Option<(Status, bool, bool, FpsNotice)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
+        let mut was_running = (false, false);
+        let mut history = None;
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
@@ -936,12 +941,18 @@ fn main() {
                     updater.install()
                 }
             }
-            if playing { HISTORY.store(false, Ordering::Relaxed) } // back to the Ready screen after the match
+            // A game or match that starts is shown once. After that the recent matches can be opened while it runs.
+            let running = { let s = status.lock().unwrap(); (s.game.is_some(), s.live.is_some()) };
+            if (running.0 && !was_running.0) || (running.1 && !was_running.1) { HISTORY.store(false, Ordering::Relaxed) }
+            was_running = running;
             let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed), FPS_NOTICE.lock().unwrap().clone());
             if shown.as_ref() == Some(&now) { continue }
             // Reading the file is only worth it when uploads were turned on or off.
             if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
-            main_window.update(view(&now.0, dashboard, now.1, now.2, &now.3));
+            // Reads Steam's files, so not again each second of a match.
+            if !now.2 { history = None }
+            else if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
+            main_window.update(view(&now.0, dashboard, now.1, history.as_ref().map(|h| h.1.clone()), &now.3));
             shown = Some(now);
         }
         drop(updater);
