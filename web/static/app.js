@@ -377,7 +377,15 @@ function bottleneck(m) {
   return `${who}. Busy for ${f0(cpu * 100)}% (CPU) and ${f0(gpu * 100)}% (GPU) of each frame`;
 }
 const pair = (a, b, f, u) => (isNum(a) || isNum(b) ? `${f(a)} / ${f(b)}${u}` : null);
-const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]));
+// The app names fans "chip / fan", such as "Nuvoton NCT6701D / Chipset / Disk". Only the fan's own name is shown, unless two share it.
+const shortFan = (name) => (name || "").replace(/^.*? \/ /, "");
+const fanName = (m, i) => {
+  const full = m[`fan_${i}_name`], short = shortFan(full);
+  return !full ? `Fan ${i}` : fans(m).some((j) => j !== i && shortFan(m[`fan_${j}_name`]) === short) ? full : short;
+};
+// The graphics card's fan has its own row and chart, so it is left out here when those have data.
+const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => (m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]))
+  && !(isNum(m.gpu_fan_rpm_avg) && m.gpu && m[`fan_${i}_name`] === `${m.gpu} / GPU Fan`));
 function matchFacts(m) {
   return facts([
     ["Held back by", bottleneck(m)],
@@ -404,7 +412,7 @@ function pcFacts(m) {
     ["Set voltage or offset (mV)", m.tuning_voltage_mv], ["Default voltage or offset (mV)", m.tuning_default_voltage_mv],
     ["Set max GPU frequency or offset (MHz)", m.tuning_max_frequency_mhz], ["Default max GPU frequency or offset (MHz)", m.tuning_default_max_frequency_mhz],
     ["Set max VRAM frequency (MHz)", m.tuning_vram_max_mhz], ["Default max VRAM frequency (MHz)", m.tuning_default_vram_max_mhz],
-    ...fans(m).map((i) => [`${m[`fan_${i}_name`] || `Fan ${i}`}, average / peak`, pair(m[`fan_${i}_rpm_avg`], m[`fan_${i}_rpm_max`], f0, " rpm")]),
+    ...fans(m).map((i) => [`${fanName(m, i)}, average / peak`, pair(m[`fan_${i}_rpm_avg`], m[`fan_${i}_rpm_max`], f0, " rpm")]),
     ["PlayScope app version", m.collector_version], ["Sensor read time, average / max", pair(m.sensor_poll_ms_avg, m.sensor_poll_ms_max, f1, " ms")]]);
 }
 
@@ -441,7 +449,7 @@ const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , 
 
 async function viewMatch([id]) {
   const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
-  const panels = timePanels(s, { anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => m[`fan_${i}_name`] || `Fan ${i}` });
+  const panels = timePanels(s, { anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: "matches",

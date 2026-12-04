@@ -46,6 +46,13 @@ test('names from the database are escaped in text and links', () => {
   assert.ok(run('verdict({status:"insufficient",label:"<script>"})').includes('&lt;script&gt;'));
   assert.deepEqual(json('parseHash(href("match", "5~Living room/2"))'), { page: 'match', args: ['5~Living room/2'] });
 });
+test('fans are shown by their own names, without the chip, and the graphics card fan only once', () => {
+  const m = { gpu: 'RX 9070 XT', gpu_fan_rpm_avg: 900, fan_1_name: 'Nuvoton NCT6701D / Chassis', fan_2_name: 'Nuvoton NCT6701D / Chipset / Disk', fan_3_name: 'RX 9070 XT / GPU Fan', fan_4_rpm_avg: 700 };
+  const names = (x) => json(`((m) => fans(m).map((i) => fanName(m, i)))(${JSON.stringify(x)})`);
+  assert.deepEqual(names(m), ['Chassis', 'Chipset / Disk', 'Fan 4']);
+  assert.deepEqual(names({ ...m, gpu_fan_rpm_avg: null }), ['Chassis', 'Chipset / Disk', 'GPU Fan', 'Fan 4']);
+  assert.deepEqual(names({ fan_1_name: 'A / Fan #1', fan_2_name: 'B / Fan #1' }), ['A / Fan #1', 'B / Fan #1']);
+});
 test('a PC that is playing its first match is listed before the match is saved', () => {
   assert.deepEqual(json('mergePcs([{name:"A"}], [{name:"A",now:{t:1}},{name:"B",now:{t:2}}]).map((p) => p.name)'), ['A', 'B']);
 });

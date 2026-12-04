@@ -6,6 +6,17 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+### Dashboard
+
+#### Fixed
+
+- Fans are shown by their own names, such as "Chassis", without the motherboard chip in front. This includes matches already recorded.
+- The graphics card's fan was listed twice on match pages.
+
+### Project
+
+- The README is now a short setup guide. The details moved to `docs/`.
+
 ## 0.6.0 - 2026-12-04
 
 PlayScope is now public, under the MIT licence.

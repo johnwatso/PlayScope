@@ -1,0 +1,47 @@
+# Building PlayScope
+
+## Windows app
+
+It is cross-compiled on Linux or macOS with Rust, CMake and MinGW-w64.
+
+```sh
+# Debian/Ubuntu: sudo apt-get install mingw-w64 cmake nsis
+# macOS: brew install mingw-w64 cmake makensis
+rustup target add x86_64-pc-windows-gnu
+scripts/build-windows.sh     # app/target/x86_64-pc-windows-gnu/release/playscope.exe
+scripts/build-amd.sh         # the AMD helper; downloads AMD's ADLX headers, under AMD's licence
+scripts/build-installer.sh   # dist/PlayScope-Setup.exe
+```
+
+The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
+
+## Dashboard
+
+```sh
+docker build -t playscope:local .
+```
+
+Set `PLAYSCOPE_IMAGE=playscope:local` and `COMPOSE_PROFILES=` in `.env`, then run `docker compose up -d --pull never`.
+
+## Tests
+
+[`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
+
+```sh
+for module in week perf push regions ping tuning steam version; do
+  rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module" && "/tmp/test-$module"
+done
+rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings
+python3 -m unittest discover -s web/tests
+node --test web/tests/ui.test.cjs
+```
+
+`python3 scripts/update-regions.py` refreshes the built-in list of server locations.
+
+## Releases
+
+Pushing a `v*` tag builds and tests everything, publishes the dashboard image for AMD64 and ARM64, and creates a release with the installer, checksums and the signed update feed (`appcast.xml`) that installed copies read. Changes to the app, dashboard or Docker files must add to the [changelog](../CHANGELOG.md).
+
+## Old names
+
+PlayScope used to be Hopwatch (the Windows app), Gamestats (the dashboard) and PingPing (the project folder). The `C:\ProgramData\Hopwatch` folder, CSV names, `hopwatch` bucket and `hopwatch_match` / `hopwatch_second` measurements keep those names so that existing data still works.
