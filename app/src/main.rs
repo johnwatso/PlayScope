@@ -14,6 +14,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+mod autostart;
 mod overlay;
 mod perf;
 mod push;
@@ -542,6 +543,7 @@ fn save_settings() {
     match form.save(&data_dir().join("push.ini")) {
         Ok(()) => {
             ui::show_setup(SETTINGS_WINDOW.load(Ordering::Relaxed), !form.enabled);
+            if let Err(error) = save_autostart() { log_line(&error); settings_message(&format!("Everything else was saved. {error}")); return }
             settings_message("Saved.");
             if form.enabled { test_settings(true) }
         }
@@ -549,6 +551,24 @@ fn save_settings() {
             ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
             settings_message(&error)
         }
+    }
+}
+
+/// Whether PlayScope starts at sign-in. None for a copy outside Program Files, which can't.
+fn autostart_state() -> Option<bool> {
+    autostart::allowed(&exe_dir(), &std::env::var("ProgramFiles").unwrap_or_default()).then(autostart::is_on)
+}
+
+fn save_autostart() -> Result<(), String> {
+    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    let wanted = unsafe { Rcheckbox_is_checked(widget_find(window, "autostart")) != 0 };
+    match autostart_state() {
+        Some(now) if now != wanted => {
+            let result = autostart::set(wanted, &exe_dir());
+            ui::show_autostart(window, autostart_state());
+            result
+        }
+        _ => Ok(()),
     }
 }
 
@@ -661,6 +681,7 @@ fn show_settings() {
             }
         };
         fill_settings(&form);
+        ui::show_autostart(window, autostart_state());
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
             // Why uploads aren't working, if they aren't.
             settings_message(&STATUS.get().map(|s| s.lock().unwrap().push.error.clone()).unwrap_or_default());

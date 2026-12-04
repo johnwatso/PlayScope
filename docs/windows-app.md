@@ -16,6 +16,8 @@ PresentMon, LibreHardwareMonitor and the AMD helper are inside the installer. Th
 
 Running the installer again updates PlayScope and keeps the parts you have. To add one, tick it.
 
+To change **Start when I sign in** later, use the switch in **Settings**. It opens in the system tray, as administrator and without a prompt, so only a copy in Program Files can do it.
+
 For an unattended install, run `PlayScope-Setup.exe /S`. Add `/NODRIVER` to leave out PawnIO, or `/AMD` to accept [the AMD helper's terms](../amd/EULA.txt) and include it.
 
 To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept. PawnIO is listed separately, because other tools may use it.

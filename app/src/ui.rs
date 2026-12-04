@@ -112,9 +112,9 @@ fn main_xml() -> String {
         ping = tile("ping", "Ping"), spikes = tile("spikes", "Lag spikes"), loss = tile("loss", "Packet loss"))
 }
 
-const SETTINGS_SIZE: (i32, i32, i32) = (480, 596, 896); // width, height, height with the connection details open
+const SETTINGS_SIZE: (i32, i32, i32) = (480, 632, 932); // width, height, height with the connection details open
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope settings" Width="480" Height="596" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope settings" Width="480" Height="632" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
     <Label Text="Dashboard" TextSize="16"/>
     <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -147,7 +147,8 @@ const SETTINGS_XML: &str = r##"
     <Checkbox Name="overlay" Text="Show CPU, GPU and FPS over the game" Style="Switch"/>
     <Label Text="Anti-cheat software could object to it. An example shows at the top of the screen while this is on and Settings is open." Wrap="true" TextSize="12" Color="#A6ADB9"/>
     <Separator/>
-    <Label Text="Updates" TextSize="16"/>
+    <Label Text="Starting and updating" TextSize="16"/>
+    <Checkbox Name="autostart" Text="Start when I sign in" Style="Switch"/>
     <Checkbox Name="updates" Text="Install updates when no game is running" Style="Switch"/>
     <Label Name="message" Text="" Wrap="true" TextSize="12" Slot.Fill="1"/>
     <HBox Spacing="8">
@@ -170,6 +171,15 @@ pub fn create_settings() -> Rid {
     }
     unsafe { Rexpander_set_changed_callback(widget_find(window, "details"), Some(resized), std::ptr::null_mut()) }
     window
+}
+
+/// None if this copy can't start by itself.
+pub fn show_autostart(settings: Rid, on: Option<bool>) {
+    let switch = widget_find(settings, "autostart");
+    unsafe {
+        show(switch, on.is_some());
+        Rcheckbox_set_checked(switch, on.unwrap_or(false) as i32);
+    }
 }
 
 /// Offers the guide to someone who has no dashboard.

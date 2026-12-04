@@ -10,6 +10,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - The Windows app can show CPU and GPU temperature and power, and FPS, in a small black pill at the top of the screen during a match. It needs no other software. It is off until you turn it on in **Settings**, which shows an example. Anti-cheat software could object to it, and it can't show over games in exclusive full screen.
 
+### 🚪 Starting by itself
+
+- The Windows app's **Settings** has a **Start when I sign in** switch. Before, changing your mind meant running the installer again or using Task Scheduler.
+
 ## 0.7.1 - 2026-12-04
 
 PlayScope 0.7.1 fixes the Windows app saying it was connected when it wasn't.
