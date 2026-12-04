@@ -27,12 +27,31 @@ pub fn is_on() -> bool {
         .is_some_and(|o| o.status.success() && enabled(&String::from_utf8_lossy(&o.stdout).replace('\0', "")))
 }
 
+/// Does one of the installer's steps.
+fn setup(action: &str, dir: &Path) -> Option<std::process::Output> {
+    let script = format!("& {{\n{SETUP}\n}} -Action {action} -Dir '{}'", dir.to_string_lossy().replace('\'', "''"));
+    // Passed in the environment, because it is long and full of quotes.
+    run(Command::new("powershell.exe").env("PLAYSCOPE_SETUP", script)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Invoke-Expression $env:PLAYSCOPE_SETUP"]))
+}
+
+/// What went wrong, from what the script printed.
+fn failure(output: &str) -> String {
+    output.lines().rev().find_map(|l| l.trim().strip_prefix("failed: ")).unwrap_or("Windows didn't run the repair.").chars().take(200).collect()
+}
+
+/// Puts PresentMon back if it is missing or damaged.
+pub fn repair_presentmon(dir: &Path) -> Result<(), String> {
+    match setup("presentmon", dir) {
+        Some(o) if o.status.success() => Ok(()),
+        Some(o) => Err(failure(&String::from_utf8_lossy(&o.stdout))),
+        None => Err(failure("")),
+    }
+}
+
 pub fn set(on: bool, dir: &Path) -> Result<(), String> {
     let done = if on {
-        let script = format!("& {{\n{SETUP}\n}} -Action autostart -Dir '{}'", dir.to_string_lossy().replace('\'', "''"));
-        // Passed in the environment, because it is long and full of quotes.
-        run(Command::new("powershell.exe").env("PLAYSCOPE_SETUP", script)
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Invoke-Expression $env:PLAYSCOPE_SETUP"]))
+        setup("autostart", dir)
     } else {
         // Turned off, not deleted, like switching it off in Task Scheduler. Updates leave it that way.
         run(Command::new("schtasks.exe").args(["/Change", "/TN", TASK, "/DISABLE"]))
@@ -50,6 +69,11 @@ mod tests {
         assert!(enabled("<Task><Settings><Enabled>true</Enabled></Settings></Task>"));
         assert!(!enabled("<Task><Settings><Enabled>false</Enabled></Settings></Task>"));
         assert!(!enabled(""));
+    }
+    #[test]
+    fn passes_on_why_a_repair_failed() {
+        assert_eq!(failure("starting\r\nfailed: No internet.\r\n"), "No internet.");
+        assert_eq!(failure(""), "Windows didn't run the repair.");
     }
     #[test]
     fn only_from_program_files() {

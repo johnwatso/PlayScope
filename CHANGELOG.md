@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎯 Missing FPS
+
+- The Windows app now says why when FPS isn't being recorded, in its window and in `hopwatch-log.txt`.
+- **Fix** beside that message downloads PresentMon, the part that measures FPS, if it is missing or damaged. During a match it also starts PresentMon again.
+
 ## 0.8.1 - 2026-12-04
 
 PlayScope 0.8.1 is the first public release. It has a Windows app that records game and network performance for each match, and a self-hosted dashboard for viewing the results. It replaces the early versions 0.6.0 to 0.8.0, and these notes cover everything in them.

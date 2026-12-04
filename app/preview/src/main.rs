@@ -34,11 +34,14 @@ fn main() {
         row("Modern Warfare 4", "Yesterday 22:10 · 9 min", "164 fps", 1), row("Modern Warfare 4", "Yesterday 21:55 · 11 min", "168 fps", 0),
         row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0)];
     let idle = View { dot: GREY, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
-        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
+        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, fps_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
     let chart = (0..CHART_SECONDS).map(|i| Some(185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 })).collect();
     let playing = View { dot: GREEN, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
         live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart }), idle: false,
         ..idle.clone() };
+    let missing = Some(("FPS isn't being recorded. PresentMon, the part that measures it, is missing.".to_string(), true));
+    let no_fps = View { fps_notice: missing.clone(), live: playing.live.clone().map(|l| Live { fps: None, low: None, chart: vec![None; 60], ..l }), ..playing.clone() };
+    let idle_no_fps = View { fps_notice: missing, ..idle.clone() };
     let full: Vec<Row> = recent.iter().cycle().take(ROWS).cloned().collect();
     // Pictures of games aren't PlayScope's to publish, so they are only used from a second folder, if given: finals.jpg and cod.jpg.
     let art = |file: &str| std::env::args().nth(2).map(|d| std::path::Path::new(&d).join(file)).filter(|p| p.is_file());
@@ -55,7 +58,7 @@ fn main() {
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
         let mut main = Main::create();
-        for (name, view) in [("playing", playing), ("idle", idle), ("recent-matches", history), ("waiting", waiting), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
+        for (name, view) in [("playing", playing), ("playing-no-fps", no_fps), ("idle", idle), ("idle-no-fps", idle_no_fps), ("recent-matches", history), ("waiting", waiting), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             if name == "playing" {
                 for _ in 0..6 { Rwait_frame(0.02); }

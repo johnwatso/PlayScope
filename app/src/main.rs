@@ -354,6 +354,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut match_seen = Instant::now(); // last second the match server was the busy endpoint
     let mut perf_s: Option<perf::Session> = None; // FPS + sensors for the current match
     let mut start_unix = 0i64;
+    let mut fps_reported: Option<perf::FpsProblem> = None;
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
@@ -404,11 +405,15 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         current = Some(week::Match::new(now_str(), &g, ip.clone()));
                         probe.start(k.ip);
                         let label = format!("{} {g}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
+                        RESTART_FPS.store(false, Ordering::Relaxed);
+                        fps_reported = None;
+                        { let mut notice = FPS_NOTICE.lock().unwrap(); if !notice.fixing { notice.text.clear() } }
                         perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
                         start_unix = chrono::Utc::now().timestamp();
                         s.live = Some(ui::Live { event: "No lag spikes or lost packets so far".into(), ..Default::default() });
                     }
                     let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
+                    if let Some(p) = perf_s.as_mut() { watch_fps(p, &mut fps_reported) }
                     pps_row(&ip, rx, tx, gap, tx_gap, &ps);
                     match_seen = Instant::now();
                     let m = current.as_mut().unwrap();
@@ -506,7 +511,52 @@ fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
     (recap, shelf)
 }
 
-fn view(s: &Status, dashboard: bool, setup: bool, history: bool) -> ui::View {
+/// Shown while FPS isn't being recorded. Kept after the match, so it can be read and fixed then.
+#[derive(Clone, Default, PartialEq)]
+struct FpsNotice { text: String, fixing: bool }
+static FPS_NOTICE: Mutex<FpsNotice> = Mutex::new(FpsNotice { text: String::new(), fixing: false });
+/// PresentMon was fixed during a match.
+static RESTART_FPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Logs and shows why there is no FPS, once each time it changes.
+fn watch_fps(session: &mut perf::Session, reported: &mut Option<perf::FpsProblem>) {
+    if RESTART_FPS.swap(false, Ordering::Relaxed) {
+        session.restart_fps();
+        *reported = None;
+    }
+    let problem = session.fps_problem();
+    let mut notice = FPS_NOTICE.lock().unwrap();
+    if notice.fixing { return }
+    if problem.is_none() && session.has_frames() { notice.text.clear() }
+    if problem == *reported { return }
+    if let Some(p) = &problem {
+        log_line(&format!("No FPS: {p}"));
+        notice.text = format!("FPS isn't being recorded. {p}");
+    }
+    *reported = problem;
+}
+
+/// Puts PresentMon back if it is missing or damaged, then starts it again if a match is being played.
+fn fix_fps() {
+    {
+        let mut notice = FPS_NOTICE.lock().unwrap();
+        if notice.fixing { return }
+        *notice = FpsNotice { text: "Fixing FPS recording…".into(), fixing: true };
+    }
+    std::thread::spawn(|| {
+        let result = autostart::repair_presentmon(&exe_dir());
+        log_line(&match &result { Ok(()) => "PresentMon is in place".to_string(), Err(e) => format!("Couldn't fix PresentMon: {e}") });
+        let playing = STATUS.get().is_some_and(|s| s.lock().unwrap().live.is_some());
+        if result.is_ok() && playing { RESTART_FPS.store(true, Ordering::Relaxed) }
+        *FPS_NOTICE.lock().unwrap() = FpsNotice { fixing: false, text: match result {
+            Ok(()) if playing => "PresentMon is in place. Starting it again…".into(),
+            Ok(()) => "PresentMon is in place. Play a match to check that FPS is recorded.".into(),
+            Err(e) => format!("Couldn't fix FPS recording. {e}"),
+        } };
+    });
+}
+
+fn view(s: &Status, dashboard: bool, setup: bool, history: bool, fps: &FpsNotice) -> ui::View {
     let idle = !s.error && s.game.is_none();
     let (recap, shelf) = if history && idle { history_view(&s.recent) } else { Default::default() };
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
@@ -524,7 +574,9 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: bool) -> ui::View {
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
     ui::View {
-        recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup, idle, history: history && idle,
+        recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard,
+        fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
+        setup, idle, history: history && idle,
         week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
         recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
             game: m.game.clone(),
@@ -856,9 +908,13 @@ fn main() {
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
         action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
         action_bind("setup.skip", |_, _| skip_setup());
+        action_bind("fps.fix", |_, _| fix_fps());
+        if !exe_dir().join("PresentMon.exe").exists() {
+            FPS_NOTICE.lock().unwrap().text = format!("FPS isn't being recorded. {}", perf::FpsProblem::Missing);
+        }
         if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<(Status, bool, bool)> = None;
+        let mut shown: Option<(Status, bool, bool, FpsNotice)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
         while Rwait_frame(0.5) != 0 {
@@ -881,11 +937,11 @@ fn main() {
                 }
             }
             if playing { HISTORY.store(false, Ordering::Relaxed) } // back to the Ready screen after the match
-            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed));
+            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed), FPS_NOTICE.lock().unwrap().clone());
             if shown.as_ref() == Some(&now) { continue }
             // Reading the file is only worth it when uploads were turned on or off.
             if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
-            main_window.update(view(&now.0, dashboard, now.1, now.2));
+            main_window.update(view(&now.0, dashboard, now.1, now.2, &now.3));
             shown = Some(now);
         }
         drop(updater);

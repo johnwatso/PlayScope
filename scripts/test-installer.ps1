@@ -67,9 +67,14 @@ Check 'running copy closed' ($app.HasExited)
 Check 'its helper closed' ($null -eq (Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue))
 Check 'AMD helper kept when updating' (Test-Path "$dir\playscope-amd.exe")
 Check 'sign-in task kept' ($null -ne (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
+$bundled = (Get-FileHash "$dir\PresentMon.exe").Hash
 Remove-Item "$dir\PresentMon.exe"
 Install '/S'
 Check 'a part that was left out stays out' (-not (Test-Path "$dir\PresentMon.exe"))
+$repair = { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '../installer/setup.ps1') presentmon $dir | Out-Host; $LASTEXITCODE }
+Check 'the Fix button puts a missing PresentMon back' ((& $repair) -eq 0 -and (Get-FileHash "$dir\PresentMon.exe").Hash -eq $bundled)
+Set-Content "$dir\PresentMon.exe" 'damaged'
+Check 'and replaces a damaged one' ((& $repair) -eq 0 -and (Get-FileHash "$dir\PresentMon.exe").Hash -eq $bundled)
 Check 'old sensor files removed' (-not (Test-Path "$dir\lhm\old.dll"))
 
 $history = Join-Path $env:ProgramData 'Hopwatch'

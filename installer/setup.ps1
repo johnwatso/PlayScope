@@ -12,6 +12,8 @@ function Log($text) {
     Add-Content (Join-Path $data 'install-log.txt') ('{0:yyyy-MM-dd HH:mm:ss}  {1}: {2}' -f (Get-Date), $Action, $text)
   } catch {}
 }
+# Not Get-FileHash: Windows PowerShell can't find it when the installer is started from PowerShell 7.
+function Sha($file) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))) -replace '-' }
 # Wrap calls in @(): one process comes back as a bare object, which has no Count in Windows PowerShell.
 function Running { @(Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name }) }
 try {
@@ -45,12 +47,27 @@ try {
       $file = Join-Path $PSScriptRoot 'PawnIO_setup.exe'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -UseBasicParsing 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $file
-      # Not Get-FileHash: Windows PowerShell can't find it when the installer is started from PowerShell 7.
-      $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))) -replace '-'
-      if ($hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
+      if ((Sha $file) -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
       $p = Start-Process $file -ArgumentList '-install', '-silent' -Wait -PassThru
       Log "PawnIO's installer finished with code $($p.ExitCode)."
       exit $p.ExitCode
+    }
+    'presentmon' {
+      # The app's Fix button. The same file as in scripts/build-installer.sh: change both together.
+      $want = 'B2A706BC6AD475749E3B7E3409263AA1E6906D45BDCF993F6DBC0F660188F1AF'
+      $exe = Join-Path $Dir 'PresentMon.exe'
+      if ((Test-Path $exe) -and (Sha $exe) -eq $want) { Log 'PresentMon is already in place.'; exit 0 }
+      $new = Join-Path $Dir 'PresentMon.download'
+      try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.0/PresentMon-2.6.0-x64.exe' -OutFile $new
+        if ((Sha $new) -ne $want) { throw 'The PresentMon download is not the expected file.' }
+        Get-Process PresentMon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -PassThru | Wait-Process -Timeout 10
+        Move-Item -Force $new $exe
+      } finally { Remove-Item -Force $new -ErrorAction SilentlyContinue }
+      Start-Sleep 2 # antivirus software may take it away again
+      if (-not (Test-Path $exe)) { throw 'PresentMon was removed again, probably by antivirus software. Allow PresentMon.exe there, then try again.' }
+      Log 'PresentMon was put back.'
     }
     default { throw "Unknown action: $Action" }
   }

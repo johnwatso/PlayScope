@@ -6,10 +6,11 @@
 //   lhm\LibreHardwareMonitorLib.dll   -> CPU / GPU temps, power, clocks, load, plus the GPU driver version
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/perf.rs -o /tmp/perf && /tmp/perf
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const PM_SESSION: &str = "HopwatchFPS";
 const FRAMES_CAP: u64 = 2 << 30; // raw per-frame CSVs kept until frames\ passes 2 GB (oldest go first)
@@ -185,11 +186,15 @@ pub fn stop_pm_session() {
 }
 
 /// Runs a child and feeds each stdout line to `f` on its own thread.
-fn spawn_lines(cmd: &mut Command, mut f: impl FnMut(&str) + Send + 'static) -> Option<Child> {
+fn spawn_lines(cmd: &mut Command, f: impl FnMut(&str) + Send + 'static) -> Option<Child> {
     let mut child = hidden(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()?;
     let out = child.stdout.take()?;
-    std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { f(&line) });
+    read_lines(out, f);
     Some(child)
+}
+
+fn read_lines(out: std::process::ChildStdout, mut f: impl FnMut(&str) + Send + 'static) {
+    std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { f(&line) });
 }
 
 // LibreHardwareMonitor via Windows PowerShell 5.1 (.NET Framework, so the net472 build of the library).
@@ -204,9 +209,115 @@ struct Shared {
     info: HashMap<String, String>,
 }
 
+/// How long PresentMon may go without seeing a frame before something is wrong.
+const NO_FRAMES: Duration = Duration::from_secs(15);
+/// PresentMon also exits when the game does, so give the match time to end first.
+const EXITED: Duration = Duration::from_secs(3);
+
+/// Why there is no FPS.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FpsProblem { Missing, WontStart(String), Stopped(String), NoFrames }
+
+impl std::fmt::Display for FpsProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Missing => write!(f, "PresentMon, the part that measures it, is missing."),
+            Self::WontStart(why) => write!(f, "PresentMon didn't start: {why}"),
+            Self::Stopped(why) => write!(f, "PresentMon stopped: {why}"),
+            Self::NoFrames => write!(f, "PresentMon is running but sees no frames from the game."),
+        }
+    }
+}
+
+/// The last thing PresentMon complained about, short enough to show.
+fn complaint(stderr: &str, code: Option<i32>) -> String {
+    let line = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or_default();
+    if line.is_empty() { code.map_or("no reason given".into(), |c| format!("exit code {c}")) } else { line.chars().filter(|c| !c.is_control()).take(160).collect() }
+}
+
+/// One run of PresentMon.
+struct Capture { child: Option<Child>, problem: Option<FpsProblem>, errors: Arc<Mutex<String>>, started: Instant, exited: Option<(Instant, Option<i32>)>, frames: u64 }
+
+impl Capture {
+    fn start(dir: &Path, data: &Path, pid: u32, label: &str, shared: &Arc<Mutex<Shared>>) -> Capture {
+        let errors: Arc<Mutex<String>> = Default::default();
+        let pm_exe = dir.join("PresentMon.exe");
+        let child = if pm_exe.exists() { start_presentmon(&pm_exe, data, pid, label, shared, &errors).map_err(|e| FpsProblem::WontStart(e.to_string())) }
+            else { Err(FpsProblem::Missing) };
+        let (child, problem) = match child { Ok(c) => (Some(c), None), Err(p) => (None, Some(p)) };
+        Capture { child, problem, errors, started: Instant::now(), exited: None, frames: 0 }
+    }
+
+    fn problem(&mut self) -> Option<FpsProblem> {
+        if self.problem.is_some() { return self.problem.clone() }
+        if self.exited.is_none() {
+            if let Some(Ok(Some(status))) = self.child.as_mut().map(|c| c.try_wait()) { self.exited = Some((Instant::now(), status.code())) }
+        }
+        match self.exited {
+            Some((at, code)) => (at.elapsed() >= EXITED).then(|| FpsProblem::Stopped(complaint(&self.errors.lock().unwrap(), code))),
+            None => (self.frames == 0 && self.started.elapsed() >= NO_FRAMES).then_some(FpsProblem::NoFrames),
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() { let _ = c.kill(); let _ = c.wait(); stop_pm_session(); }
+    }
+}
+
+fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, shared: &Arc<Mutex<Shared>>, errors: &Arc<Mutex<String>>) -> std::io::Result<Child> {
+    stop_pm_session(); // leftover from a crash
+    let frames_dir = data.join("frames");
+    let _ = std::fs::create_dir_all(&frames_dir);
+    prune_frames(&frames_dir);
+    // Steam titles can contain Windows filename characters (e.g. "Game: Part II").
+    let label = label.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
+    let raw_path = frames_dir.join(format!("{label}.csv"));
+    let mut raw: Option<std::io::BufWriter<std::fs::File>> = None; // created on the first frame, so no empty files
+    let sh = shared.clone();
+    let mut csv: Option<Arc<PmCsv>> = None;
+    let mut raw_header: Option<String> = None;
+    let mut child = hidden(Command::new(pm_exe).args(["--process_id", &pid.to_string(), "--session_name", PM_SESSION]).args(PM_ARGS)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
+    if let Some(mut err) = child.stderr.take() {
+        let errors = errors.clone();
+        // Read to the end, or a full pipe would stop PresentMon.
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n @ 1..) = err.read(&mut buf) {
+                let mut e = errors.lock().unwrap();
+                if e.len() > 8192 { e.clear() }
+                e.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+    }
+    if let Some(out) = child.stdout.take() {
+        read_lines(out, move |line| match &csv {
+            None => if let Some(c) = PmCsv::header(line) {
+                raw_header = Some(line.to_string());
+                let c = Arc::new(c);
+                sh.lock().unwrap().csv = Some(c.clone());
+                csv = Some(c);
+            },
+            Some(c) => if let Some(r) = c.row(line) {
+                if raw.is_none() {
+                    raw = std::fs::File::create(&raw_path).ok().map(std::io::BufWriter::new);
+                    if let (Some(w), Some(h)) = (raw.as_mut(), raw_header.take()) { let _ = writeln!(w, "{h}"); }
+                }
+                if let Some(w) = raw.as_mut() { let _ = writeln!(w, "{line}"); }
+                sh.lock().unwrap().frames.push(r)
+            },
+        });
+    }
+    Ok(child)
+}
+
 /// FPS + sensors for one match. Dropping it stops both helpers.
 pub struct Session {
-    pm: Option<Child>,
+    pm: Capture,
+    restart: Box<dyn Fn(u32) -> Capture + Send>,
+    restarts: u32,
     lhm: Option<Child>,
     amd: Option<Child>,
     amd_started: std::time::Instant,
@@ -244,38 +355,12 @@ impl Session {
     /// `label` = file name for this match's raw frames, e.g. "2026-11-28 153231 Modern Warfare 4".
     pub fn start(dir: &Path, data: &Path, pid: u32, label: &str) -> Session {
         let shared: Arc<Mutex<Shared>> = Default::default();
-        let pm_exe = dir.join("PresentMon.exe");
-        let pm = pm_exe.exists().then(|| {
-            stop_pm_session(); // leftover from a crash
-            let frames_dir = data.join("frames");
-            let _ = std::fs::create_dir_all(&frames_dir);
-            prune_frames(&frames_dir);
-            // Steam titles can contain Windows filename characters (e.g. "Game: Part II").
-            let label = label.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
-            let raw_path = frames_dir.join(format!("{label}.csv"));
-            let mut raw: Option<std::io::BufWriter<std::fs::File>> = None; // created on the first frame, so no empty files
-            let sh = shared.clone();
-            let mut csv: Option<Arc<PmCsv>> = None;
-            let mut raw_header: Option<String> = None;
-            spawn_lines(Command::new(&pm_exe).args(["--process_id", &pid.to_string(), "--session_name", PM_SESSION]).args(PM_ARGS), move |line| {
-                match &csv {
-                    None => if let Some(c) = PmCsv::header(line) {
-                        raw_header = Some(line.to_string());
-                        let c = Arc::new(c);
-                        sh.lock().unwrap().csv = Some(c.clone());
-                        csv = Some(c);
-                    },
-                    Some(c) => if let Some(r) = c.row(line) {
-                        if raw.is_none() {
-                            raw = std::fs::File::create(&raw_path).ok().map(std::io::BufWriter::new);
-                            if let (Some(w), Some(h)) = (raw.as_mut(), raw_header.take()) { let _ = writeln!(w, "{h}"); }
-                        }
-                        if let Some(w) = raw.as_mut() { let _ = writeln!(w, "{line}"); }
-                        sh.lock().unwrap().frames.push(r)
-                    },
-                }
-            })
-        }).flatten();
+        let restart: Box<dyn Fn(u32) -> Capture + Send> = {
+            let (dir, data, label, sh) = (dir.to_path_buf(), data.to_path_buf(), label.to_string(), shared.clone());
+            // Its own file each time, so a restart keeps the frames from before.
+            Box::new(move |n| Capture::start(&dir, &data, pid, &if n == 0 { label.clone() } else { format!("{label} {}", n + 1) }, &sh))
+        };
+        let pm = restart(0);
         let lhm_dir = dir.join("lhm");
         let lhm = {
             let script = SENSOR_SCRIPT.replace("__DIR__", &lhm_dir.to_string_lossy().replace('\'', "''"))
@@ -296,8 +381,20 @@ impl Session {
         let amd = amd_exe.exists().then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| {
             if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
         })).flatten();
-        Session { pm, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
+        Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0 }
+    }
+
+    /// Why there is no FPS, if there should be by now.
+    pub fn fps_problem(&mut self) -> Option<FpsProblem> { self.pm.problem() }
+    /// This run of PresentMon has seen frames.
+    pub fn has_frames(&self) -> bool { self.pm.frames > 0 }
+    /// Starts PresentMon again, after it was fixed.
+    pub fn restart_fps(&mut self) {
+        // Stop the old one first: both use the same trace.
+        self.pm = Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
+        self.restarts += 1;
+        self.pm = (self.restart)(self.restarts);
     }
 
     /// Call once a second: this second's FPS plus the latest sensor readings.
@@ -320,6 +417,7 @@ impl Session {
         for &ms in ft { self.frames.add(ms) }
         let total: f32 = ft.iter().sum();
         self.pm_frames += pm.frames as u64;
+        self.pm.frames += pm.frames as u64;
         self.pm_dropped += pm.dropped as u64;
         // Per-match averages of every PresentMon column (each second counts once).
         let means: Vec<(String, f64)> = pm.num.iter().map(|n| (n.0.clone(), n.1)).collect();
@@ -369,7 +467,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(mut c) = self.pm.take() { let _ = c.kill(); let _ = c.wait(); stop_pm_session(); }
         if let Some(mut c) = self.amd.take() { let _ = c.kill(); let _ = c.wait(); }
         if let Some(mut c) = self.lhm.take() { let _ = c.kill(); let _ = c.wait(); }
     }
@@ -462,6 +559,26 @@ mod tests {
         assert_eq!(pm_key("DisplayLatency"), "pm_display_latency");
         assert_eq!(pm_key("MsPCLatency"), "pm_pc_latency_ms");
         assert_eq!(pm_key("Msx"), "pm_msx");
+    }
+
+    #[test]
+    fn says_why_there_is_no_fps() {
+        let capture = |problem, ago, exited: Option<(u64, i32)>, frames, errors: &str| Capture { child: None, problem, errors: Arc::new(Mutex::new(errors.into())),
+            started: Instant::now() - Duration::from_secs(ago), exited: exited.map(|(s, code)| (Instant::now() - Duration::from_secs(s), Some(code))), frames }.problem();
+        assert_eq!(capture(Some(FpsProblem::Missing), 0, None, 0, ""), Some(FpsProblem::Missing));
+        assert_eq!(capture(None, 5, None, 0, ""), None); // just started
+        assert_eq!(capture(None, 20, None, 0, ""), Some(FpsProblem::NoFrames));
+        assert_eq!(capture(None, 20, None, 9, ""), None);
+        assert_eq!(capture(None, 20, Some((1, 0)), 9, ""), None); // the game may have closed
+        assert_eq!(capture(None, 20, Some((4, 6)), 9, "warning: a\r\nerror: access denied\r\n\r\n"), Some(FpsProblem::Stopped("error: access denied".into())));
+        assert_eq!(capture(None, 20, Some((4, 6)), 0, ""), Some(FpsProblem::Stopped("exit code 6".into())));
+        assert!(complaint(&"x".repeat(999), None).len() == 160);
+    }
+
+    #[test]
+    fn a_missing_presentmon_is_reported() {
+        let none = std::env::temp_dir().join("playscope-no-presentmon");
+        assert_eq!(Capture::start(&none, &none, 1, "x", &Default::default()).problem(), Some(FpsProblem::Missing));
     }
 
     #[test]

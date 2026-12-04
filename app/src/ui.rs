@@ -33,6 +33,7 @@ pub struct View {
     pub dashboard: bool, // there is one to open
     pub idle: bool, // no game is running and nothing is wrong
     pub history: bool, // the recent matches were opened from the Ready screen
+    pub fps_notice: Option<(String, bool)>, // why FPS isn't recorded, and whether to offer to fix it
     pub setup: bool, // nobody has connected one yet, or chosen to do without
 }
 
@@ -141,6 +142,12 @@ fn main_xml() -> String {
         </VBox>
       </Border>
     </VBox>
+    <Border Name="notice" CornerRadius="8" Background="#E8B23B24" Padding="16,12" Visibility="Collapsed" Appear="FlyUp">
+      <HBox Spacing="12">
+        <Label Name="notice.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+        <Button Name="notice.fix" Text="Fix" OnClicked="fps.fix" Slot.VAlign="Center"/>
+      </HBox>
+    </Border>
     <Border Name="setup" CornerRadius="8" Background="#FFFFFF0D" Padding="16" Visibility="Collapsed" Appear="FlyUp">
       <VBox Spacing="12">
         <Label Text="Connect your dashboard" TextSize="16"/>
@@ -421,6 +428,12 @@ impl Main {
             show(find("latest"), view.history && !view.recent.is_empty());
             let setup = view.setup && view.live.is_none() && !view.history;
             show(find("setup"), setup);
+            let notice = view.fps_notice.as_ref().filter(|_| !setup && !view.history);
+            show(find("notice"), notice.is_some());
+            if let Some((text, fix)) = notice {
+                set_label(find("notice.text"), text);
+                show(find("notice.fix"), *fix);
+            }
             let fits = if home { 0 } else if view.history { ROWS } else if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS_HEADER };
             for i in 0..ROWS {
                 let row = view.recent.get(i).filter(|_| i < fits);

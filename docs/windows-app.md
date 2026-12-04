@@ -14,7 +14,7 @@ Runs on each gaming PC, records its matches and sends them to [your dashboard](d
 
 PresentMon, LibreHardwareMonitor and the AMD helper are inside the installer. The AMD helper has its own [terms](../amd/EULA.txt), which the installer shows when it is ticked. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs.
 
-Running the installer again updates PlayScope and keeps the parts you have. To add one, tick it.
+Running the installer again updates PlayScope and keeps the parts you have. To add one, tick it. If PresentMon is missing, the **Fix** button in the app's window also adds it.
 
 To change **Start when I sign in** later, use the switch in **Settings**. It opens in the system tray, as administrator and without a prompt, so only a copy in Program Files can do it.
 
@@ -122,7 +122,8 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 ## Fixes
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
-- **No FPS or sensors:** check that their parts are installed, look in `hopwatch-log.txt` and `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
+- **No FPS:** open the PlayScope window, which says why, and choose **Fix**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
+- **No sensors:** check that their part is installed, look in `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows port 8086.
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
 
