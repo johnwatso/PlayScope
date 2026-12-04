@@ -86,6 +86,39 @@ ready
 test "$database" = "$(compose ps -q influxdb)"
 docker push -q "$image" # the good one again, for the rest
 
+# The Updates page can stop automatic updates, and ask for one now.
+updates() { curl -fsS http://127.0.0.1:3060/api/updates; }
+set_updates() { curl -fsS -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:3060/api/updates; }
+settled() { # the updater is there, and has finished what it was doing
+  for _ in $(seq 60); do
+    if updates 2>/dev/null | python3 -c 'import json,sys; u=json.load(sys.stdin); sys.exit(not (u["available"] and u["state"] != "checking" and not u["requested"]))'; then return; fi
+    sleep 2
+  done
+  echo "The updater did not settle" >&2
+  return 1
+}
+compose restart updater
+settled
+set_updates '{"auto": false}' | grep -q '"auto": false'
+old=$(web_image)
+printf 'FROM %s\nLABEL test=newest\n' "$image" | docker build -q -t "$image" - >/dev/null
+docker push -q "$image"
+docker tag "$old" "$image"
+compose restart updater
+sleep 25
+test "$(web_image)" = "$old" # off, so it was left alone
+set_updates '{"now": true}' >/dev/null
+for _ in $(seq 60); do
+  if [ -n "$(compose ps -q web)" ] && [ "$(web_image)" != "$old" ]; then break; fi
+  sleep 2
+done
+test "$(web_image)" != "$old"
+ready
+settled
+updates | grep -q '"state": "updated"'
+updates | grep -q '"auto": false' # kept by the new version
+test "$database" = "$(compose ps -q influxdb)"
+
 # Settings can be added later: this one removes the updater and leaves everything else as it was.
 test -n "$(compose ps -q updater)"
 password=$(compose exec -T influxdb cat /secrets/password)

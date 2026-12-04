@@ -48,6 +48,7 @@ SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer brea
 LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger than this = a match is on
 DEFAULT_PC = os.environ.get("DEFAULT_PC_NAME", "").strip() or "Gaming PC"  # name for rows uploaded before PCs were tagged
 STATIC = Path(__file__).parent / "static"
+DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -703,6 +704,36 @@ def version_info() -> dict:
     return {"version": VERSION, "update": latest_release if newer else None}
 
 
+def updater_info() -> dict:
+    """What the updater container last did, and whether it installs new versions by itself. It shares only this folder with the dashboard."""
+    def read(name):
+        try:
+            return (DATA / name).read_text().strip()
+        except OSError:
+            return ""
+    state, _, at = read("updater-status").partition(" ")
+    at = int(at) if at.isdigit() else None
+    try:
+        seen = time.time() - (DATA / "updater-seen").stat().st_mtime
+    except OSError:
+        seen = math.inf
+    # It doesn't report in while it is downloading and starting a version.
+    return {"available": seen < (1800 if state == "checking" else 120), "auto": read("auto-update") != "off",
+            "requested": (DATA / "update-now").exists(), "state": state, "at": at}
+
+
+def change_updates(wanted: dict) -> None:
+    """Leaves a note for the updater. The dashboard can't choose what is installed."""
+    def write(name, text):
+        new = DATA / f"{name}.new"
+        new.write_text(text)
+        new.replace(DATA / name)
+    if isinstance(wanted.get("auto"), bool):
+        write("auto-update", "on" if wanted["auto"] else "off")
+    if wanted.get("now") is True:
+        write("update-now", "")
+
+
 def check_for_updates() -> None:
     """Asks GitHub once a day. It is sent nothing but the request, and nothing is installed."""
     while True:
@@ -744,7 +775,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
     def do_POST(self):
-        self.json({"error": "The dashboard is read-only."}, 405)
+        """Only the update settings can be changed."""
+        if is_stranger(self.client_address[0]):
+            return self.json({"error": "This dashboard only answers its own network."}, 403)
+        if urlparse(self.path).path != "/api/updates":
+            return self.json({"error": "The dashboard is read-only."}, 405)
+        # Other websites can't send this type without asking first, and they are never told yes.
+        if self.headers.get("Content-Type", "").partition(";")[0].strip() != "application/json":
+            return self.json({"error": "Send JSON"}, 415)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            wanted = json.loads(self.rfile.read(length)) if 0 < length <= 1000 else None
+        except ValueError:
+            wanted = None
+        if not isinstance(wanted, dict):
+            return self.json({"error": "Not a valid request"}, 400)
+        if not updater_info()["available"]:
+            return self.json({"error": "The updater isn't running."}, 409)
+        try:
+            change_updates(wanted)
+        except OSError as e:
+            print("update settings:", e, flush=True)
+            return self.json({"error": "The setting couldn't be saved. Check that the dashboard can write to its data folder."}, 500)
+        self.json(updater_info())
 
     def do_GET(self):
         if is_stranger(self.client_address[0]):
@@ -763,6 +816,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"pcs": pcs()})
             elif u.path == "/api/version":
                 self.json(version_info())
+            elif u.path == "/api/updates":
+                self.json({**version_info(), **updater_info()})
             elif u.path == "/api/connect":
                 self.json(connect_info())
             elif u.path == "/api/overview":

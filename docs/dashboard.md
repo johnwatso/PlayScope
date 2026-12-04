@@ -68,13 +68,15 @@ Change a PC's name between matches. Matches already uploaded keep the old name. 
 
 ## Updates
 
-The `updater` container installs new dashboard versions once a day. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one. To update sooner, run this in the folder with `compose.yaml`:
+The `updater` container installs new dashboard versions once a day. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one.
+
+To turn this off or update straight away, choose the version number at the top of the dashboard, or **Updates** at the bottom. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
 
 ```sh
 docker compose pull && docker compose up -d
 ```
 
-- **Turning it off:** the updater needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access. To remove it, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
+- **Removing the updater:** it needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access: the two only share a small folder of settings. To remove it, instead of only turning automatic updates off, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
 - **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.8` gets fixes to 0.8 only, and `:0.8.0` never changes. To go back, set the older number and run `docker compose up -d`.
 - **When the release notes mention Compose or settings changes,** run the [install command](#installing) again, or download the new `compose.yaml` and run `docker compose up -d`.
 - **The install command backs up first.** It copies the database, `compose.yaml` and `.env` to a new folder in `backups`, beside `compose.yaml`. The copies contain passwords and tokens. It never removes old ones, so delete those you don't need.
@@ -95,6 +97,12 @@ docker compose pull web && docker compose up -d --no-deps --wait web
 ```
 
 The database isn't restarted or changed.
+
+To update from the dashboard's **Updates** page instead, copy the `updater` service from the [standard `compose.yaml`](../compose.yaml) into yours. Then:
+
+- Give `updater` the same `/data` volume as `web`, in place of `web-cache`. If `web` has none, add one to both.
+- Write any folders `web` uses as full paths, such as `/home/me/playscope/data:/data`. The updater sees your files in a different place, so `./data` would point to the wrong folder.
+- Set `name:` at the top of the file to your project's name, if it isn't there.
 
 ## Backups
 

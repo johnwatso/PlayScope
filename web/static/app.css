@@ -27,6 +27,7 @@ a:hover { text-decoration: underline; }
 .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 24px; min-height: 52px; padding: 0 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 9px; color: var(--text); font-weight: 650; font-size: var(--lg); }
 .release { margin-left: -16px; color: var(--muted); font-size: var(--xs); white-space: nowrap; }
+.release a:not(.update) { color: inherit; }
 .release:empty { display: none; }
 .brand:hover, nav a:hover { text-decoration: none; }
 nav { display: flex; align-self: stretch; gap: 2px; }
@@ -57,6 +58,7 @@ footer { max-width: 1400px; margin: 0 auto; padding: 16px 24px 32px; color: var(
 .prose { max-width: 75ch; }
 .prose h2 { margin: 28px 0 6px; }
 .prose p, .prose li { margin: 8px 0; }
+.prose label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .prose ol { padding-left: 22px; }
 
 /* controls */

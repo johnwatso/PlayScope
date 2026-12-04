@@ -1,6 +1,7 @@
 import importlib.util
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,6 +146,63 @@ class CollectorLabelTests(unittest.TestCase):
             http.shutdown()
             http.server_close()
             thread.join()
+
+class UpdateSettingsTests(unittest.TestCase):
+    def setUp(self):
+        import threading
+        from unittest.mock import patch
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.data = Path(folder.name)
+        data = patch.object(server, "DATA", self.data)
+        data.start()
+        self.addCleanup(data.stop)
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        self.url = f"http://127.0.0.1:{http.server_port}/api/updates"
+
+    def post(self, body, kind="application/json"):
+        import urllib.request, urllib.error
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url, body, {"Content-Type": kind})) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code
+
+    def test_settings_are_left_for_the_updater(self):
+        (self.data / "updater-seen").touch()
+        self.assertTrue(server.updater_info()["auto"])
+        self.assertEqual(self.post(b'{"auto": false}'), 200)
+        self.assertEqual((self.data / "auto-update").read_text(), "off")
+        self.assertFalse((self.data / "update-now").exists())
+        self.assertEqual(self.post(b'{"now": true}'), 200)
+        info = server.updater_info()
+        self.assertTrue(info["requested"])
+        self.assertFalse(info["auto"])
+        self.assertEqual(self.post(b'{"auto": true}'), 200)
+        self.assertTrue(server.updater_info()["auto"])
+
+    def test_nothing_is_saved_without_an_updater_or_from_another_site(self):
+        self.assertEqual(self.post(b'{"now": true}'), 409)
+        (self.data / "updater-seen").touch()
+        self.assertEqual(self.post(b'{"now": true}', "text/plain"), 415)
+        for bad in (b"", b"no", b"[]", b" " * 2000):
+            self.assertEqual(self.post(bad), 400, bad[:9])
+        from unittest.mock import patch
+        with patch.object(server, "is_stranger", return_value=True):
+            self.assertEqual(self.post(b'{"now": true}'), 403)
+        self.assertEqual([p.name for p in self.data.iterdir()], ["updater-seen"])
+
+    def test_an_updater_that_went_quiet_is_not_offered_unless_it_is_busy(self):
+        seen = self.data / "updater-seen"
+        seen.touch()
+        os.utime(seen, (time.time() - 600,) * 2)
+        self.assertFalse(server.updater_info()["available"])
+        (self.data / "updater-status").write_text(f"checking {int(time.time())}\n")
+        self.assertTrue(server.updater_info()["available"])
 
 class NetworkTests(unittest.TestCase):
     def rows(self, losses=(100,100,100), starts=(1000,1100,7200)):

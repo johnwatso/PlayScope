@@ -218,10 +218,10 @@ function linkZoom(list, button) {
 }
 
 // ---------- live and header ----------
-const versionNote = (v) => (v.update ? `<a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">PlayScope ${esc(v.update.version)} is available</a> (this is ${esc(v.version)}). It installs itself within a day if automatic updates are on. To do it now, run <code>docker compose pull && docker compose up -d</code> on the server.`
+const versionNote = (v) => (v.update ? `<a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">PlayScope ${esc(v.update.version)} is available</a> (this is ${esc(v.version)}).`
   : v.version ? `PlayScope ${esc(v.version)}` : "");
 /** Beside the name at the top of every page. */
-const versionTag = (v) => (v.version ? `<span>${esc(v.version)}</span>${v.update ? ` <a class="update" href="${esc(v.update.url)}" target="_blank" rel="noopener">Update available</a>` : ""}` : "");
+const versionTag = (v) => (v.version ? `<a href="#/updates" title="Updates">${esc(v.version)}</a>${v.update ? ` <a class="update" href="#/updates">Update available</a>` : ""}` : "");
 const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc);
 function drawHeader(error) {
   const el = document.getElementById("status"), playing = livePcs();
@@ -720,6 +720,54 @@ async function viewPcs() {
   };
 }
 
+const UPDATE_STATES = { checking: "Checking for a new version, and installing it if there is one.", current: "Already up to date.", updated: "Installed a new version.",
+  offline: "The download failed. Check the server’s internet connection.", failed: "The update failed. The updater’s log on the server says why.",
+  reverted: "The new version didn’t start, so the previous one is back.", waiting: "The newest version didn’t start earlier, so it’s waiting for another." };
+function updateState(u) {
+  if (u.requested) return "Starting…";
+  if (u.state === "current" && u.update) return "Nothing newer for the version chosen in <code>PLAYSCOPE_IMAGE</code>.";
+  return Object.hasOwn(UPDATE_STATES, u.state) ? `${UPDATE_STATES[u.state]}${u.state !== "checking" && u.at ? ` <span class="muted">${when(u.at)}</span>` : ""}` : "Not checked yet.";
+}
+const updateBusy = (u) => u.available && (u.requested || u.state === "checking");
+const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.version)}</b>.` : "This copy of PlayScope isn’t a published version."}${u.update ? ` <a href="${esc(u.update.url)}" target="_blank" rel="noopener">See what’s new in ${esc(u.update.version)}</a>` : ""}</p>
+  ${u.available ? `<p><label class="check"><input type="checkbox" id="auto-update"${u.auto ? " checked" : ""}> Install new versions automatically, once a day</label></p>
+    <p><button type="button" class="btn" id="update-now"${updateBusy(u) ? " disabled" : ""}>Update now</button></p>
+    <p role="status" id="update-state">${updateState(u)}</p>
+    <p class="muted small">Matches and settings are kept. The dashboard is away for a few seconds while a new version starts.</p>`
+  : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
+async function viewUpdates() {
+  const u = await api("/api/updates");
+  return {
+    title: "Updates",
+    html: `${pageHead("Updates", "")}<section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>`,
+    mount() {
+      const box = document.getElementById("updates"), auto = document.getElementById("auto-update"), now = document.getElementById("update-now");
+      if (!auto) return;
+      const send = async (change) => {
+        try {
+          const r = await fetch("/api/updates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          await refresh();
+        } catch (e) { auto.checked = u.auto; document.getElementById("update-state").textContent = e.message || "That didn’t work."; }
+      };
+      auto.onchange = () => send({ auto: auto.checked });
+      now.onclick = () => { now.disabled = true; send({ now: true }).finally(() => { if (box.isConnected) now.disabled = false; }); };
+      // Follow an update to its end. The dashboard doesn't answer while it is being replaced.
+      const follow = async () => {
+        if (!box.isConnected) return;
+        let next;
+        try { next = await api("/api/updates"); } catch { document.getElementById("update-state").textContent = "Restarting…"; setTimeout(follow, 3000); return; }
+        if (!box.isConnected) return;
+        if (next.version !== u.version) location.reload();
+        else if (updateBusy(next)) { document.getElementById("update-state").innerHTML = updateState(next); setTimeout(follow, 3000); }
+        else refresh();
+      };
+      if (updateBusy(u)) setTimeout(follow, 3000);
+    },
+  };
+}
+
 async function viewHelp() {
   return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
     <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for at least 100 milliseconds, and at least three times longer than the usual wait between updates. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
@@ -743,7 +791,7 @@ async function viewHelp() {
 }
 
 // ---------- router ----------
-const VIEWS = { overview: viewOverview, live: viewLive, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, help: viewHelp };
+const VIEWS = { overview: viewOverview, live: viewLive, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, help: viewHelp };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });

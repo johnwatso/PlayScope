@@ -37,7 +37,7 @@ The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard
 
 ## Updates
 
-Both parts update themselves once a day. The Windows app waits until no game is running, and only installs signed updates. The dashboard's updater needs control of Docker on your server; [here is how to turn it off](docs/dashboard.md#updates).
+Both parts update themselves once a day. You can turn that off in the Windows app's settings and on the dashboard's **Updates** page. The Windows app waits until no game is running, and only installs signed updates. The dashboard's updater needs control of Docker on your server; [here is how to remove it](docs/dashboard.md#updates).
 
 ## More
 

@@ -13,7 +13,8 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 📦 Dashboard updates
 
-- If a new dashboard version doesn't start, the updater goes back to the one before. Earlier, the dashboard stayed broken until the next day's update. This is in `compose.yaml`, so run the README's install command on the server once to get it.
+- The dashboard has an Updates page, where you can turn automatic updates on or off and install a new version straight away. Choose the version number at the top, or Updates at the bottom. It needs the new `compose.yaml`, so run the README's install command on the server once to get it.
+- If a new dashboard version doesn't start, the updater goes back to the one before. Earlier, the dashboard stayed broken until the next day's update. This also needs the new `compose.yaml`.
 - The install command backs up the database and settings before it updates an existing dashboard.
 - The install command stops if your database is kept somewhere other than the standard place. Before, it would have started an empty one, with your matches still on disk but not shown.
 

@@ -71,8 +71,17 @@ test('the Connect link carries the settings the Windows app needs', () => {
 });
 test('the version is beside the name, with a link only when there is an update', () => {
   assert.equal(run('versionTag({version:"",update:null})'), '');
-  assert.equal(run('versionTag({version:"0.8.0",update:null})'), '<span>0.8.0</span>');
-  assert.ok(run('versionTag({version:"0.8.0",update:{version:"0.9.0",url:"https://example.com"}})').includes('href="https://example.com"'));
+  assert.equal(run('versionTag({version:"0.8.0",update:null})'), '<a href="#/updates" title="Updates">0.8.0</a>');
+  assert.ok(run('versionTag({version:"0.8.0",update:{version:"0.9.0",url:"https://example.com"}})').includes('Update available'));
+});
+test('the Updates page only offers controls when the updater is there to act on them', () => {
+  const page = (u) => run(`updatesPanel(${JSON.stringify({ version: '0.8.1', update: null, available: true, auto: true, requested: false, state: 'current', at: null, ...u })})`);
+  assert.ok(page({}).includes('checked') && page({}).includes('Already up to date.'));
+  assert.ok(!page({ auto: false }).includes('checked'));
+  assert.ok(page({ requested: true }).includes('disabled'));
+  assert.ok(!page({ available: false }).includes('<button'));
+  assert.ok(page({ update: { version: '0.9.0', url: 'https://example.com' } }).includes('PLAYSCOPE_IMAGE'));
+  assert.ok(page({ state: '<script>' }).includes('Not checked yet.'));
 });
 test('the summary has eight tiles, so its rows are always full', () => {
   const html = run('summaryStats({fps_avg:200,gpu_busy_pct:80,gpu_power_avg:260,cpu_power_avg:90,lost_packets:12,lost_per_hour:6})');
