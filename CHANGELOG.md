@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.8.2 - 2026-12-04
+
+PlayScope 0.8.2 makes the Windows app say why FPS is missing, and adds a button to fix it.
+
 ### 🎯 Missing FPS
 
 - The Windows app now says why when FPS isn't being recorded, in its window and in `hopwatch-log.txt`.
