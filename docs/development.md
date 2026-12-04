@@ -39,7 +39,7 @@ for module in week overlay autostart perf push regions ping steam version; do
 done
 rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings
 python3 -m unittest discover -s web/tests
-node --test web/tests/ui.test.cjs
+node --test web/tests/*.test.cjs
 ```
 
 `python3 scripts/update-regions.py` refreshes the built-in list of server locations.

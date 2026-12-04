@@ -38,6 +38,10 @@ In Portainer and similar, paste the contents of [`compose.yaml`](https://github.
 
 The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
+## Appearance
+
+At the bottom of any dashboard page, choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose **Accent**. Follow device is the default and changes when your device switches theme. Choices are saved in this browser, separately on each device. Chart colours stay consistent across accents.
+
 ## Settings
 
 It works without any. To change something, such as the port, download [`env.example`](https://github.com/johnwatso/PlayScope/releases/latest/download/env.example), save it as `.env` beside `compose.yaml`, edit it, and run `docker compose up -d`.

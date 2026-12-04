@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PlayScope</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -24,7 +25,12 @@
     <div class="who"><span id="status" class="status"></span><span id="pc"></span></div>
   </header>
   <main id="app" tabindex="-1"><p class="empty">Loading…</p></main>
-  <footer>Times are in this browser’s timezone. <a href="#/help">What the numbers mean</a> · <a href="#/updates">Updates</a> <span id="version"></span></footer>
+  <footer>Times are in this browser’s timezone. <a href="#/help">What the numbers mean</a> · <a href="#/updates">Updates</a> <span id="version"></span>
+    <div class="appearance" role="group" aria-label="Appearance">
+      <label>Theme <select id="theme"><option value="system">Follow device</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      <label>Accent <select id="accent"><option value="blue">Blue</option><option value="purple">Purple</option><option value="rose">Rose</option></select></label>
+    </div>
+  </footer>
   <script src="/echarts.min.js"></script>
   <script src="/app.js"></script>
 </body>

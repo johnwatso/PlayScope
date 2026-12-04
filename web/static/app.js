@@ -178,6 +178,23 @@ function readInk() {
   const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), line: v("--line"), text: v("--text"), raised: v("--raised") };
 }
+/** Recolour mounted charts without fetching data or resetting the selected zoom. */
+function updateAppearance() {
+  const previous = INK;
+  readInk();
+  charts.forEach((c) => {
+    const series = c.getOption().series.map((s) => {
+      const slot = previous.series.indexOf(s.itemStyle?.color);
+      const color = INK.series[slot] ?? INK.muted;
+      return { itemStyle: { color }, ...(s.type === "line" ? { lineStyle: { color } } : {}) };
+    });
+    const base = chartOption([]);
+    c.setOption({ textStyle: base.textStyle, legend: { textStyle: base.legend.textStyle },
+      tooltip: { backgroundColor: INK.raised, borderColor: INK.line, textStyle: base.tooltip.textStyle, axisPointer: base.tooltip.axisPointer },
+      xAxis: { axisLabel: base.xAxis.axisLabel, axisLine: base.xAxis.axisLine },
+      yAxis: { axisLabel: base.yAxis.axisLabel, splitLine: base.yAxis.splitLine }, series });
+  });
+}
 const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
   lineStyle: { width: 2, color: INK.series[slot] ?? INK.muted }, itemStyle: { color: INK.series[slot] ?? INK.muted }, ...o });
 const bar = (name, data, slot, o = {}) => ({ name, type: "bar", data, itemStyle: { color: INK.series[slot], borderRadius: [3, 3, 0, 0] }, barMaxWidth: 28, ...o });
@@ -824,6 +841,13 @@ const refresh = () => route({ keepScroll: true });
 
 async function start() {
   readInk();
+  const appearance = window.playScopeAppearance;
+  for (const key of ["theme", "accent"]) {
+    const control = document.getElementById(key);
+    control.value = appearance[key];
+    control.onchange = () => appearance.set(key, control.value);
+  }
+  window.addEventListener("appearancechange", updateAppearance);
   document.querySelectorAll("#nav a").forEach((a) => a.insertAdjacentHTML("afterbegin", icon(a.dataset.page)));
   document.querySelector(".skip").onclick = (e) => { e.preventDefault(); document.getElementById("app").focus(); };
   window.addEventListener("hashchange", () => route());

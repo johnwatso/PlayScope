@@ -47,7 +47,8 @@ jobs:
         run: |
           python3 -m unittest discover -s web/tests -v
           node --check web/static/app.js
-          node --test web/tests/ui.test.cjs
+          node --check web/static/appearance.js
+          node --test web/tests/*.test.cjs
       - name: Test several PCs against InfluxDB
         env:
           INFLUX_URL: http://127.0.0.1:8086

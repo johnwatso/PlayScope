@@ -60,6 +60,29 @@ test('charts have one y axis, and a legend only when there is more than one seri
   assert.equal(run('Array.isArray(chartOption([line("a",[],0)]).yAxis)'), false);
   assert.deepEqual(json('[chartOption([line("a",[],0)]).legend.show, chartOption([line("a",[],0),line("b",[],1)]).legend.show]'), [false, true]);
 });
+test('theme changes update mounted chart colours without replacing data or zoom', () => {
+  const result = json(`(() => {
+    const original = INK;
+    let patch;
+    const before = { series: [line("FPS", [100, 120], 0), bar("Low", [80, 90], 1)] };
+    charts = [{ getOption: () => before, setOption: (v) => { patch = v; } }];
+    globalThis.document = { documentElement: {} };
+    globalThis.getComputedStyle = () => ({ getPropertyValue: (k) => ({
+      "--s1": "blue", "--s2": "orange", "--muted": "grey", "--line": "silver", "--text": "black", "--raised": "white"
+    })[k] || "green" });
+    updateAppearance();
+    const result = { line: patch.series[0].lineStyle.color, bar: patch.series[1].itemStyle.color,
+      tooltip: patch.tooltip.backgroundColor, keys: Object.keys(patch), seriesKeys: Object.keys(patch.series[0]) };
+    charts = []; INK = original;
+    delete globalThis.document; delete globalThis.getComputedStyle;
+    return result;
+  })()`);
+  assert.equal(result.line, 'blue');
+  assert.equal(result.bar, 'orange');
+  assert.equal(result.tooltip, 'white');
+  assert.ok(!result.keys.includes('dataZoom'));
+  assert.ok(!result.seriesKeys.includes('data'));
+});
 test('servers worth attention come first and missing ping is not a penalty', () => {
   assert.ok(run('serverConcern({count:5,assessment:{priority:3},flag_reasons:[]}) > serverConcern({count:900,assessment:{priority:1},flag_reasons:["x"]})'));
 });

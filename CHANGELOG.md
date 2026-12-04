@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎨 Dashboard themes
+
+- Choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose accent, at the bottom of the dashboard. Choices are remembered in this browser. Charts change with the theme, including while watching live, and keep their colours independent of the accent.
+
 ### 🕹️ In-game overlay
 
 - The Windows app's overlay now shows whenever a game is running, also in menus, lobbies and offline games. Before, it only showed during a recorded match.

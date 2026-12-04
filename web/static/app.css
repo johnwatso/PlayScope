@@ -8,6 +8,18 @@
   --r: 6px; --r-lg: 10px;
   color-scheme: dark;
 }
+/* Chart colours keep their meaning independently of the chosen accent. */
+:root[data-theme="light"] {
+  --bg: #f5f6f8; --panel: #ffffff; --raised: #e9edf3; --line: #cbd2dc;
+  --text: #202631; --muted: #535f70; --link: #165eac;
+  --good: #167448; --warn: #936000; --bad: #bb303b;
+  --s1: #176bc1; --s2: #bc4d12; --s3: #007e67; --s4: #936600;
+  color-scheme: light;
+}
+:root[data-accent="purple"] { --link: #c2a7ff; }
+:root[data-accent="rose"] { --link: #f6a4c3; }
+:root[data-theme="light"][data-accent="purple"] { --link: #7040b5; }
+:root[data-theme="light"][data-accent="rose"] { --link: #a72e60; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: var(--md)/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -35,7 +47,7 @@ nav { display: flex; align-self: stretch; gap: 2px; }
 nav a { display: flex; align-items: center; gap: 7px; padding: 0 11px; color: var(--muted); border-block: 2px solid transparent; }
 nav a:hover { color: var(--text); }
 nav a.on .icon { color: var(--good); }
-nav a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
+nav a[aria-current] { color: var(--text); border-bottom-color: var(--link); }
 .who { margin-left: auto; display: flex; align-items: center; gap: 14px; white-space: nowrap; }
 .status { font-size: var(--sm); color: var(--muted); }
 .status.live::before, .rating::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: currentColor; }
@@ -160,3 +172,6 @@ details[open] > summary { margin-bottom: 12px; }
   tr[data-href]:hover td { background: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.appearance { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.appearance label { display: flex; align-items: center; gap: 8px; }
