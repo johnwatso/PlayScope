@@ -20,6 +20,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Buttons and switches in the Windows app are PlayScope's green instead of blue.
 - Point at the FPS line during a match to see the FPS and how many seconds ago it was. Before, it showed a number that meant nothing.
 - The match cards and recent matches move or fade in when they appear, unless animations are turned off in Windows.
+- The Windows app uses a newer version of Raven, the library that draws its windows (0.3.1). They look the same, and the program is about 1 MB larger.
 
 ### 🐛 Bug fixes
 

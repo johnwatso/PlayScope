@@ -211,6 +211,11 @@ typedef struct rvn_context_t {
 	double delta_time;
 	RFrameCallback frame_callback;
 	void* frame_user;
+	/** The lifecycle of the application (Rset_app_event_callback). */
+	RAppEventCallback app_event_callback;
+	void* app_event_user;
+	/** Between R_APP_DID_PAUSE and R_APP_WILL_RESUME: the windows are laid out but not drawn. */
+	int app_paused;
 
 	/* loss of the device (render/device.c) */
 	RDeviceResetCallback device_reset_callback;
@@ -257,12 +262,20 @@ typedef struct rvn_context_t {
 	float animation_speed;
 	/** When positive, every frame advances the animations by this many seconds, whatever the clock says. */
 	double animation_time_step;
+	/** Rtest_set_deterministic: the carets do not blink. */
+	int test_deterministic;
 
 	/** The theme in use. Widgets given a theme of their own point to one of `themes` instead. */
 	rvn_theme_t theme;
 	char* theme_name;
 	/** The look of the application (Rlook_set), as given: it may be a NATIVE one. */
 	RLook look;
+	/**
+	 * The metrics given with Rtheme_set_metric since the look or the theme
+	 * was last chosen (bit i: metric i): a switch between light and dark
+	 * made by Rtheme_follow_system keeps them.
+	 */
+	uint32_t theme_metric_mask;
 	/** Fonts of the platforms, opened on first use (widget/look.c): text, icons. */
 	Rid platform_font;
 	Rid platform_icon_font;
@@ -284,6 +297,8 @@ typedef struct rvn_context_t {
 	rvn_mutex_t style_mutex;
 	/** The built-in wallpapers, created on first use: dark, light. */
 	Rid wallpapers[2];
+	/** The built-in icons (Ricon_get), created on first use: one per icon, or NULL before the first. */
+	Rid* icons;
 	Rid default_font;
 	Rid mono_font;
 	char* clipboard;
@@ -304,18 +319,43 @@ extern rvn_context_t g_rvn;
  */
 int rvn_api_check(const char* function);
 
+#if defined(RAVEN_PLATFORM_EMSCRIPTEN)
+/*
+ * The loop of the browser (Rweb_start) sleeps while nothing is to be done:
+ * something may have changed outside of a frame (a call of the application
+ * from JavaScript, a browser callback), so a frame is asked for. Cheap when
+ * one is already coming (platform/emscripten/emscripten_services.c).
+ */
+void rvn_web_loop_poke(void);
+#endif
+
 #define RVN_API_GUARD(result) do { if (!rvn_api_check(__func__)) return result; } while (0)
 #define RVN_API_GUARD_VOID() do { if (!rvn_api_check(__func__)) return; } while (0)
 
 /** Calls the function bound to an action name (or the default handler). */
 void rvn_fire_action(Rid sender, const char* action);
+/** The function bound to an action name (Raction_bind). R_FALSE when none is. */
+int rvn_action_lookup(const char* name, RActionCallback* callback, void** user_data);
+/** Releases the scripts (script/script_raven.c). */
+void rvn_script_shutdown(void);
 
 /** Seconds until the next timer fires, or a negative value when there is none. */
 double rvn_timers_next_delay(void);
+/** R_TRUE while tasks posted with Rtask_post wait for the next frame. */
+int rvn_tasks_pending(void);
+/**
+ * How long Rwait_events may sleep, `timeout_seconds` (negative: no limit)
+ * shortened by what is due: 0 when tasks, a redraw or a quit wait, when a
+ * window wants a frame (or will once the compositor allows it), until the
+ * next timer otherwise.
+ */
+double rvn_wait_timeout(double timeout_seconds);
 
 /** Brackets code that calls application callbacks (see dispatch_depth). */
 void rvn_dispatch_begin(void);
 void rvn_dispatch_end(void);
+/** Frees the widgets and windows deleted during the dispatch; safe to reach again from what it runs. */
+void rvn_collect_dead(void);
 
 /** Tasks, timers, frame callback, then layout and paint of the windows that changed (one frame). */
 void rvn_update(void);
@@ -323,6 +363,9 @@ void rvn_update(void);
 int rvn_frame_pacing(void);
 /** Whether the renderer presents with the driver's vertical synchronization: not when the window system paces frames itself. */
 int rvn_present_vsync(void);
+
+/** The application changed state (RVN_PEVENT_APP, Rinject_app_event): what Raven does, then the callback. UI thread. */
+void rvn_app_event(RAppEvent event);
 
 /** Wakes the event loop so that a frame is produced soon. Thread-safe. */
 void rvn_wake(void);

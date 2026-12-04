@@ -103,7 +103,7 @@ static void show_time(void) {
 
 static void on_action(Rid sender, const char* action, void* user_data) {
 	(void)user_data;
-	if (strcmp(action, "theme.toggle") == 0) {
+	if (strcmp(action, "glass.toggle") == 0) {
 		Rtheme_apply(Rcheckbox_is_checked(sender) ? R_THEME_GLASS_DARK : R_THEME_GLASS_LIGHT);
 	} else if (strcmp(action, "player.toggle") == 0) {
 		app.playing = !app.playing;
@@ -180,11 +180,6 @@ int main(int argc, char** argv) {
 
 	/* the loop belongs to the application: Raven draws one frame per call,
 	 * and Rwait_frame sleeps until there is something to draw */
-	if (!example_automated(app.window)) {
-		while (Rwait_frame(-1.0)) {
-		}
-	}
-
-	Rshutdown();
+	example_run(app.window, NULL, NULL);
 	return 0;
 }

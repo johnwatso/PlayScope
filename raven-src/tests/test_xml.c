@@ -595,6 +595,9 @@ static void test_documents(void) {
 	CHECK(error.line == 2 && error.column > 1 && strstr(error.message, "does not match") != NULL);
 	CHECK(Rxml_document_parse("<A/>", 4, &error) != R_INVALID_ID);
 	CHECK(error.line == 0 && error.message[0] == '\0');
+	/* a 0 byte: a mistake where it is (XML has no character 0; read on, it cut the text it was in) */
+	CHECK(Rxml_document_parse("<A>x\0y</A>", 10, &error) == R_INVALID_ID);
+	CHECK(error.line == 1 && error.column == 5 && strstr(error.message, "0 byte") != NULL);
 
 	/* building: the widgets and the nodes know each other */
 	{
@@ -729,6 +732,7 @@ static const char* schema_sample(const RXmlAttributeInfo* info, char* buffer, si
 			/* texts with a form of their own */
 			if (strcmp(info->name, "Date") == 0 || strcmp(info->name, "Min") == 0 || strcmp(info->name, "Max") == 0) return "2026-11-03";
 			if (strcmp(info->name, "Time") == 0) return "09:30";
+			if (strcmp(info->name, "TimeZone") == 0) return "UTC";
 			return "x";
 	}
 }
@@ -785,8 +789,8 @@ static void test_schema(void) {
 				continue;
 			}
 			value = schema_sample(&info, buffer, sizeof(buffer));
-			/* (the formats of the labels of a Plot are printf formats of one number) */
-			if (strlen(info.name) > 6 && strcmp(info.name + strlen(info.name) - 6, "Format") == 0 && strcmp(name, "Plot") == 0) value = "%g";
+			/* (the formats of the labels of a Plot and of the values of a Chart are printf formats of one number) */
+			if (strlen(info.name) >= 6 && strcmp(info.name + strlen(info.name) - 6, "Format") == 0 && (strcmp(name, "Plot") == 0 || strcmp(name, "Chart") == 0)) value = "%g";
 			/* (some take a share below 1, some two numbers, some four) */
 			if (!Rwidget_set_attribute(widget, info.name, value) &&
 				!(info.type == R_XML_NUMBER && Rwidget_set_attribute(widget, info.name, "0.5")) &&
@@ -820,7 +824,7 @@ static void test_schema(void) {
 		int length = snprintf(xml, sizeof(xml), "<Window");
 		Rid window;
 		int count = Rxml_get_attribute_count("Window");
-		CHECK(count >= 20 && count < 30);
+		CHECK(count >= 20 && count < 32);
 		for (index = 0; index < count; index++) {
 			int touch;
 			CHECK(Rxml_get_attribute_info("window", index, &info));

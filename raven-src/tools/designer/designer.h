@@ -15,7 +15,7 @@
  *   fonts.c           the fonts of the designer (fonts/), embedded: font_*.c
  *   strings.c         the Translations panel (CSV tables) and the language of the preview
  *   welcome.c         the start page (recent folders) and the preferences
- *   splash.c          the splash screen (splash.xml, images/SplashScreen.png), embedded
+ *   splash.c          the splash screen (splash.xml, images/SplashScreenNew.png), embedded
  *   accessibility.c   View > Accessibility
  *   os.c              folders and files
  */
@@ -43,6 +43,8 @@ int  ds_file_exists(const char* path);
 int  ds_make_dirs(const char* path);
 /** Seconds since 1970 of the last change of a file, 0 when missing. */
 double ds_file_time(const char* path);
+/* The size of a file in bytes, -1 when it cannot be read. */
+long long ds_file_size(const char* path);
 /** The folder of the program itself, with no slash at the end. */
 const char* ds_exe_dir(void);
 /** "a/b" + "c" -> "a/b/c" (malloc). */

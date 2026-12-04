@@ -7,6 +7,9 @@
 #include "renderer.h"
 #include "../core/context.h"
 #include "../core/fs.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/fetch.h>
+#endif
 
 void rvn_tasks_run(void); /* core/context.c */
 
@@ -53,6 +56,7 @@ static void rvn_texture_keep_source(rvn_texture_t* texture, const char* path, co
 }
 
 static void rvn_texture_free(rvn_texture_t* texture) {
+	rvn_anim_free(texture->anim);
 	rvn_free(texture->source_path);
 	rvn_free(texture->source_data);
 	rvn_free(texture->kept_pixels);
@@ -102,6 +106,24 @@ Rid rvn_texture_create_raw(int width, int height, RTextureFormat format, RFilter
 	return texture->id;
 }
 
+void rvn_texture_replace_pixels(Rid id, uint8_t* pixels) {
+	rvn_texture_t* texture = rvn_texture_get(id);
+	if (!texture || !texture->created) {
+		rvn_free(pixels);
+		return;
+	}
+	rvn_texture_keep_pixels(texture, texture->width, texture->height, pixels);
+	rvn_renderer_update_texture(id, 0, 0, (uint32_t)texture->width, (uint32_t)texture->height, pixels);
+}
+
+void rvn_texture_release(Rid id) {
+	rvn_texture_t* texture = rvn_texture_get(id);
+	if (!texture) return;
+	if (texture->created) rvn_renderer_destroy_texture(id);
+	rvn_pool_remove(&g_rvn.textures, id);
+	rvn_texture_free(texture);
+}
+
 void rvn_textures_shutdown(void) {
 	uint32_t i;
 	for (i = 0; i < g_rvn.textures.used; i++) {
@@ -121,6 +143,7 @@ void rvn_texture_restore(rvn_texture_t* texture) {
 	uint8_t* pixels = NULL;
 	int width = texture->width, height = texture->height;
 	texture->created = R_FALSE;
+	texture->restores++;
 	if (texture->external || width <= 0 || height <= 0) return;
 	if (texture->kept_pixels) {
 		size_t size = (size_t)width * (size_t)height * 4;
@@ -129,11 +152,11 @@ void rvn_texture_restore(rvn_texture_t* texture) {
 	} else if (texture->source_data || texture->source_path) {
 		int w = 0, h = 0;
 		if (texture->source_data) {
-			pixels = rvn_image_decode_at(texture->source_data, texture->source_size, texture->density, &w, &h, NULL);
+			pixels = rvn_image_decode_at(texture->source_data, texture->source_size, texture->density, &w, &h, NULL, NULL);
 		} else if (!rvn_is_http_url(texture->source_path)) {
 			size_t size = 0;
 			char* data = rvn_read_file(texture->source_path, &size);
-			if (data) pixels = rvn_image_decode_at((const uint8_t*)data, size, texture->density, &w, &h, NULL);
+			if (data) pixels = rvn_image_decode_at((const uint8_t*)data, size, texture->density, &w, &h, NULL, NULL);
 			rvn_free(data);
 		}
 		/* (the file changed size meanwhile: what was shown keeps its size, transparent) */
@@ -161,8 +184,14 @@ typedef struct rvn_texture_job_t {
 	/** The scale an SVG is drawn at (0: RVN_SVG_DENSITY); R_TRUE when the file is an SVG. */
 	float svg_scale;
 	int svg;
+	/** R_TRUE: an SVG painted only in currentColor (rvn_texture_t.current_color). */
+	int current_color;
 	/** Drawing an SVG again at another scale (rvn_textures_update_svg), not making the texture. */
 	int redraw;
+	/** The URL could not be downloaded (already reported). */
+	int not_downloaded;
+	/** An animated GIF or APNG (not for a redraw). */
+	rvn_anim_t* anim;
 } rvn_texture_job_t;
 
 /* UI thread: the decoded pixels become the texture, unless it was deleted meanwhile. */
@@ -181,14 +210,19 @@ static void rvn_texture_job_finish(void* arg) {
 	} else if (texture && job->pixels) {
 		texture->density = job->density;
 		texture->svg_auto = job->svg;
+		texture->current_color = job->current_color;
+		rvn_anim_free(texture->anim);
+		texture->anim = job->anim;
+		job->anim = NULL;
 		rvn_texture_upload(texture, job->width, job->height, job->pixels);
 		job->pixels = NULL;
 		rvn_invalidate_all_windows();
 	} else if (texture) {
 		rvn_atomic_store(&texture->ready, 1);
-		rvn_error(R_ERROR_INVALID_FILE_FORMAT, R_SEVERITY_ERROR, "asynchronous texture: cannot decode %s",
+		if (!job->not_downloaded) rvn_error(R_ERROR_INVALID_FILE_FORMAT, R_SEVERITY_ERROR, "asynchronous texture: cannot decode %s",
 			job->path ? job->path : "the image");
 	}
+	rvn_anim_free(job->anim);
 	rvn_free(job->pixels);
 	rvn_free(job->path);
 	rvn_free(job);
@@ -201,20 +235,108 @@ static void rvn_texture_job_run(void* arg) {
 		if (rvn_is_http_url(job->path)) {
 			size_t downloaded_size = 0;
 			uint8_t* downloaded = NULL;
-			if (rvn_fs_download_url(job->path, &downloaded, &downloaded_size)) {
+			/* (the platform's download on iOS and Android; a failure is reported there) */
+			if (rvn_service_download(job->path, &downloaded, &downloaded_size)) {
 				job->data = downloaded;
 				job->size = downloaded_size;
+			} else {
+				job->not_downloaded = R_TRUE;
 			}
 		} else job->data = (uint8_t*)rvn_read_file(job->path, &job->size);
 	}
 	if (job->data) {
 		job->svg = rvn_svg_detect(job->data, job->size);
-		job->pixels = rvn_image_decode_at(job->data, job->size, job->svg_scale, &job->width, &job->height, &job->density);
+		job->pixels = rvn_image_decode_anim(job->data, job->size, job->svg_scale, &job->width, &job->height, &job->density,
+			&job->current_color, job->redraw ? NULL : &job->anim);
 	}
 	rvn_free(job->data);
 	job->data = NULL;
 	Rtask_post(rvn_texture_job_finish, job);
 }
+
+#if defined(__EMSCRIPTEN__)
+typedef struct rvn_web_image_request_t {
+    emscripten_fetch_t* fetch;
+    rvn_texture_job_t* job;
+    struct rvn_web_image_request_t* next;
+} rvn_web_image_request_t;
+static rvn_web_image_request_t* g_image_requests;
+
+static void rvn_web_image_complete(emscripten_fetch_t* fetch, int success) {
+    rvn_web_image_request_t* request = fetch->userData;
+    rvn_web_image_request_t** link = &g_image_requests;
+    rvn_texture_job_t* job = request->job;
+    while (*link && *link != request) link = &(*link)->next;
+    if (*link) *link = request->next;
+    if (success && fetch->status >= 200 && fetch->status < 300 &&
+        fetch->numBytes > 0 && fetch->numBytes <= 33554432) {
+        rvn_texture_t* texture = rvn_texture_get(job->id);
+        job->svg = rvn_svg_detect((const uint8_t*)fetch->data,
+                                  (size_t)fetch->numBytes);
+        job->pixels = rvn_image_decode_anim((const uint8_t*)fetch->data,
+            (size_t)fetch->numBytes, job->svg_scale,
+            &job->width, &job->height, &job->density, &job->current_color, &job->anim);
+        if (texture && job->pixels) {
+            /* Recovery and SVG rescaling must not need synchronous networking. */
+            rvn_free(texture->source_path); texture->source_path = NULL;
+            rvn_free(texture->source_data);
+            texture->source_size = (size_t)fetch->numBytes;
+            texture->source_data = rvn_alloc(texture->source_size);
+            memcpy(texture->source_data, fetch->data, texture->source_size);
+        }
+    }
+    emscripten_fetch_close(fetch);
+    rvn_free(request);
+    rvn_texture_job_finish(job);
+#if defined(RAVEN_PLATFORM_EMSCRIPTEN)
+    /* (a browser callback, between frames: the loop may be asleep) */
+    rvn_web_loop_poke();
+#endif
+}
+
+static void rvn_web_image_done(emscripten_fetch_t* fetch) {
+    rvn_web_image_complete(fetch, R_TRUE);
+}
+static void rvn_web_image_progress(emscripten_fetch_t* fetch) {
+    const uint64_t limit = 33554432;
+    if (fetch->totalBytes > limit || fetch->dataOffset > limit ||
+        fetch->numBytes > limit - fetch->dataOffset)
+        rvn_web_image_complete(fetch, R_FALSE);
+}
+
+void rvn_web_images_shutdown(void) {
+    while (g_image_requests) {
+        rvn_web_image_request_t* request = g_image_requests;
+        g_image_requests = request->next;
+        emscripten_fetch_close(request->fetch);
+        rvn_free(request->job->path);
+        rvn_free(request->job);
+        rvn_free(request);
+    }
+}
+
+static void rvn_web_image_start(rvn_texture_job_t* job) {
+    emscripten_fetch_attr_t attrs;
+    rvn_web_image_request_t* request = rvn_calloc(sizeof(*request));
+    request->job = job;
+    request->next = g_image_requests;
+    g_image_requests = request;
+    emscripten_fetch_attr_init(&attrs);
+    strcpy(attrs.requestMethod, "GET");
+    attrs.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
+    attrs.timeoutMSecs = 20000;
+    attrs.onsuccess = rvn_web_image_done;
+    attrs.onerror = rvn_web_image_done;
+    attrs.onprogress = rvn_web_image_progress;
+    attrs.userData = request;
+    request->fetch = emscripten_fetch(&attrs, job->path);
+    if (!request->fetch) {
+        g_image_requests = request->next;
+        rvn_free(request);
+        rvn_texture_job_finish(job);
+    }
+}
+#endif
 
 static Rid rvn_texture_create_async(const char* data, size_t size, const char* path) {
 	rvn_texture_t* texture = rvn_texture_register();
@@ -232,8 +354,12 @@ static Rid rvn_texture_create_async(const char* data, size_t size, const char* p
 		memcpy(job->data, data, size);
 		job->size = size;
 	}
-	rvn_jobs_submit(NULL, rvn_texture_job_run, job);
-	return texture->id;
+#if defined(__EMSCRIPTEN__)
+    if (path && rvn_is_http_url(path)) rvn_web_image_start(job);
+    else
+#endif
+    rvn_jobs_submit(NULL, rvn_texture_job_run, job);
+    return texture->id;
 }
 
 /* ---------------------------------------------------------------------------
@@ -252,7 +378,9 @@ static void rvn_texture_set_svg_auto(rvn_texture_t* texture, const char* path, c
 static Rid rvn_texture_create_decoded(const char* data, size_t data_size, float svg_scale, const char* function) {
 	int width = 0, height = 0;
 	float density = 1.0f;
-	uint8_t* pixels = rvn_image_decode_at((const uint8_t*)data, data_size, svg_scale, &width, &height, &density);
+	int current_color = R_FALSE;
+	rvn_anim_t* anim = NULL;
+	uint8_t* pixels = rvn_image_decode_anim((const uint8_t*)data, data_size, svg_scale, &width, &height, &density, &current_color, &anim);
 	if (!pixels) {
 		rvn_error(R_ERROR_INVALID_FILE_FORMAT, R_SEVERITY_ERROR, "%s: cannot decode the image", function);
 		return R_INVALID_ID;
@@ -261,6 +389,9 @@ static Rid rvn_texture_create_decoded(const char* data, size_t data_size, float 
 		Rid id = rvn_texture_create_raw(width, height, R_TEXTURE_RGBA8, R_FILTER_MIPMAP, pixels);
 		rvn_texture_t* texture = rvn_texture_get(id);
 		if (texture) texture->density = density;
+		if (texture) texture->current_color = current_color;
+		if (texture) texture->anim = anim;
+		else rvn_anim_free(anim);
 		if (texture && svg_scale <= 0.0f && rvn_svg_detect((const uint8_t*)data, data_size)) rvn_texture_set_svg_auto(texture, NULL, data, data_size);
 		else if (texture && !texture->kept_pixels) rvn_texture_keep_source(texture, NULL, data, data_size);
 		return id;
@@ -296,7 +427,7 @@ Rid Rtexture_create_async(const char* data, size_t data_size) {
 }
 
 
-Rid rvn_texture_create_from_url_async(const char* url) {
+Rid Rtexture_create_from_url_async(const char* url) {
 	RVN_API_GUARD(R_INVALID_ID);
 	if (!url || !rvn_is_http_url(url)) {
 		rvn_error(R_ERROR_INVALID_VALUE, R_SEVERITY_ERROR, "Rtexture_create_from_url_async: URL must use http:// or https://");
@@ -311,14 +442,15 @@ Rid Rtexture_create_from_file(const char* path) {
 	int width = 0, height = 0;
 	float density = 1.0f;
 	uint8_t* pixels;
-	int svg;
+	rvn_anim_t* anim = NULL;
+	int svg, current_color = R_FALSE;
 	RVN_API_GUARD(R_INVALID_ID);
 	data = rvn_read_file(path, &size);
 	if (!data) {
 		rvn_error(R_ERROR_FILE_NOT_FOUND, R_SEVERITY_ERROR, "Rtexture_create_from_file: cannot read '%s'", path ? path : "");
 		return R_INVALID_ID;
 	}
-	pixels = rvn_image_decode_at((const uint8_t*)data, size, 0.0f, &width, &height, &density);
+	pixels = rvn_image_decode_anim((const uint8_t*)data, size, 0.0f, &width, &height, &density, &current_color, &anim);
 	svg = rvn_svg_detect((const uint8_t*)data, size);
 	rvn_free(data);
 	if (!pixels) {
@@ -329,6 +461,9 @@ Rid Rtexture_create_from_file(const char* path) {
 		Rid id = rvn_texture_create_raw(width, height, R_TEXTURE_RGBA8, R_FILTER_MIPMAP, pixels);
 		rvn_texture_t* texture = rvn_texture_get(id);
 		if (texture) texture->density = density;
+		if (texture) texture->current_color = current_color;
+		if (texture) texture->anim = anim;
+		else rvn_anim_free(anim);
 		if (texture && svg) rvn_texture_set_svg_auto(texture, path, NULL, 0);
 		else if (texture && !texture->kept_pixels) rvn_texture_keep_source(texture, path, NULL, 0);
 		return id;
@@ -381,6 +516,10 @@ void Rtexture_update(Rid id, const uint8_t* rgba, int width, int height) {
 	memcpy(copy, rgba, size);
 	texture->density = 1.0f;
 	texture->svg_auto = R_FALSE;
+	texture->current_color = R_FALSE;
+	/* (no longer the animation of a file) */
+	rvn_anim_free(texture->anim);
+	texture->anim = NULL;
 	/* the pixels come from the application now: the file is no longer what it shows */
 	rvn_free(texture->source_path);
 	rvn_free(texture->source_data);
@@ -411,8 +550,14 @@ void Rtexture_wait(Rid id) {
 		/* the result is delivered by a task posted to this thread */
 		rvn_tasks_run();
 		texture = rvn_texture_get(id);
-		if (!texture || rvn_atomic_load(&texture->ready)) return;
-		rvn_sleep_ms(1);
+        if (!texture || rvn_atomic_load(&texture->ready)) return;
+#if defined(__EMSCRIPTEN__)
+        rvn_error(R_ERROR_INVALID_OPERATION, R_SEVERITY_ERROR,
+                  "Rtexture_wait cannot block the browser: poll Rtexture_is_ready");
+        return;
+#else
+        rvn_sleep_ms(1);
+#endif
 	}
 }
 
@@ -431,6 +576,19 @@ void Rtexture_destroy(Rid id) {
 	rvn_pool_remove(&g_rvn.textures, id);
 	rvn_texture_free(texture);
 	rvn_invalidate_all_windows();
+}
+
+int rvn_texture_is_current_color(Rid id) {
+	rvn_texture_t* texture = rvn_texture_get(id);
+	return texture ? texture->current_color : R_FALSE;
+}
+
+rvn_color_t rvn_icon_tint(Rid texture, int tint, rvn_color_t foreground, rvn_color_t plain) {
+	return tint || rvn_texture_is_current_color(texture) ? foreground : plain;
+}
+
+int Rtexture_uses_current_color(Rid id) {
+	return g_rvn.initialized ? rvn_texture_is_current_color(id) : R_FALSE;
 }
 
 int Rtexture_is_valid(Rid id) {
@@ -469,6 +627,49 @@ uint8_t* Rimage_decode(const void* data, size_t data_size, int* width, int* heig
 	return pixels;
 }
 
+int Rimage_decode_info(const void* data, size_t data_size, int* width, int* height, int* frame_count, int* loop_count) {
+	rvn_anim_t* anim = rvn_anim_open((const uint8_t*)data, data_size, R_FALSE);
+	int w = 0, h = 0, frames = 0, loops = 1;
+	if (anim) {
+		w = anim->width;
+		h = anim->height;
+		frames = anim->frame_count;
+		loops = frames > 1 ? anim->loop_count : 1;
+		rvn_anim_free(anim);
+	} else {
+		uint8_t* pixels = rvn_image_decode((const uint8_t*)data, data_size, &w, &h);
+		if (pixels) frames = 1;
+		rvn_free(pixels);
+	}
+	if (width) *width = frames ? w : 0;
+	if (height) *height = frames ? h : 0;
+	if (frame_count) *frame_count = frames;
+	if (loop_count) *loop_count = frames ? loops : 0;
+	return frames > 0;
+}
+
+uint8_t* Rimage_decode_frame(const void* data, size_t data_size, int frame, int* width, int* height, double* delay) {
+	rvn_anim_t* anim = rvn_anim_open((const uint8_t*)data, data_size, R_FALSE);
+	uint8_t* pixels = NULL;
+	int w = 0, h = 0;
+	double seconds = 0.0;
+	if (anim) {
+		if (frame >= 0 && frame < anim->frame_count) {
+			pixels = rvn_anim_decode_frame(anim, frame);
+			w = anim->width;
+			h = anim->height;
+			seconds = anim->frame_count > 1 ? (double)anim->frames[frame].delay_ms / 1000.0 : 0.0;
+		}
+		rvn_anim_free(anim);
+	} else if (frame == 0) {
+		pixels = rvn_image_decode((const uint8_t*)data, data_size, &w, &h);
+	}
+	if (width) *width = pixels ? w : 0;
+	if (height) *height = pixels ? h : 0;
+	if (delay) *delay = pixels ? seconds : 0.0;
+	return pixels;
+}
+
 /* ---------------------------------------------------------------------------
  *  SVGs drawn at the size they are shown
  * ------------------------------------------------------------------------- */
@@ -486,10 +687,11 @@ void rvn_textures_update_svg(void) {
 	for (i = 0; i < g_rvn.textures.used; i++) {
 		rvn_texture_t* texture = (rvn_texture_t*)rvn_pool_at(&g_rvn.textures, i);
 		float density, wanted, target, logical;
+		int32_t bits;
 		rvn_texture_job_t* job;
 		if (!texture || !texture->svg_auto) continue;
-		wanted = texture->svg_wanted;
-		texture->svg_wanted = 0.0f;
+		bits = (int32_t)rvn_atomic_exchange(&texture->svg_wanted, 0);
+		memcpy(&wanted, &bits, sizeof(wanted));
 		/* (not shown this frame, or already being drawn again) */
 		if (wanted <= 0.0f || texture->svg_pending || !texture->created) continue;
 		density = texture->density > 0.0f ? texture->density : 1.0f;

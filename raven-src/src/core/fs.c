@@ -5,6 +5,12 @@
 
 #include "fs.h"
 
+/* iOS forbids fork, Android has neither xdg-open nor curl: their platforms open URLs and download (platform/services.c).
+ * A fuzzing build (RAVEN_BUILD_FUZZERS) neither: a document made up by the fuzzer must not reach the network. */
+#if defined(__ANDROID__) || defined(RAVEN_PLATFORM_UIKIT) || defined(RAVEN_FUZZING)
+#define RVN_FS_NO_PROCESSES 1
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -332,7 +338,7 @@ int rvn_write_file(const char* path, const void* data, size_t size) {
 	return ok;
 }
 
-int Ropen_url(const char* url) {
+int rvn_os_open_url(const char* url) {
 	WCHAR* wide;
 	HINSTANCE result;
 	if (!url || !url[0]) return R_FALSE;
@@ -470,9 +476,25 @@ int rvn_write_file(const char* path, const void* data, size_t size) {
 	return ok;
 }
 
-int Ropen_url(const char* url) {
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+int rvn_os_open_url(const char* url) {
+    if (!url || !url[0]) return R_FALSE;
+    return EM_ASM_INT({
+        try {
+            const url = new URL(UTF8ToString($0), location.href);
+            if (!['https:', 'http:', 'mailto:'].includes(url.protocol)) return 0;
+            window.open(url.href, '_blank', 'noopener,noreferrer'); return 1;
+        } catch (_) { return 0; }
+    }, url);
+}
+#else
+int rvn_os_open_url(const char* url) {
 	pid_t child;
 	if (!url || !url[0]) return R_FALSE;
+#if defined(RVN_FS_NO_PROCESSES)
+	return R_FALSE;
+#endif
 	child = fork();
 	if (child < 0) return R_FALSE;
 	if (child == 0) {
@@ -494,6 +516,8 @@ int Ropen_url(const char* url) {
 		return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	}
 }
+
+#endif
 
 void rvn_fs_places(rvn_place_t** places, uint32_t* count) {
 	char* home = rvn_path_home();
@@ -593,6 +617,13 @@ done:
 	rvn_free(wide_url); rvn_free(host); rvn_free(object); rvn_free(bytes);
 	return ok;
 }
+#elif defined(__EMSCRIPTEN__)
+int rvn_fs_download_url(const char* url, uint8_t** data, size_t* size) {
+    RVN_UNUSED(url);
+    if (data) *data = NULL;
+    if (size) *size = 0;
+    return R_FALSE; /* Browser users use the asynchronous fetch adapter. */
+}
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -609,6 +640,9 @@ int rvn_fs_download_url(const char* url, uint8_t** data, size_t* size) {
 	if (data) *data = NULL;
 	if (size) *size = 0;
 	if (!url || !data || !size || !rvn_is_http_url(url)) return R_FALSE;
+#if defined(RVN_FS_NO_PROCESSES)
+	return R_FALSE;
+#endif
 	if (pipe(pipes) != 0) return R_FALSE;
 	child = fork();
 	if (child < 0) { close(pipes[0]); close(pipes[1]); return R_FALSE; }

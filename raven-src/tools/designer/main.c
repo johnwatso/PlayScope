@@ -316,6 +316,9 @@ static const struct { const char* tag; const char* xml; } TEMPLATES[] = {
 	{ "Canvas", "<Canvas Height=\"120\"><Button Text=\"Here\" Slot.Position=\"20,20\" Slot.Size=\"80,28\"/></Canvas>" },
 	{ "Switcher", "<Switcher><Label Text=\"First\"/><Label Text=\"Second\"/></Switcher>" },
 	{ "TabView", "<TabView Height=\"140\"><Label Text=\"First tab\" Slot.Title=\"One\"/><Label Text=\"Second tab\" Slot.Title=\"Two\"/></TabView>" },
+	{ "Carousel", "<Carousel Height=\"180\"><Label Text=\"First page\" Slot.HAlign=\"Center\" Slot.VAlign=\"Center\"/>"
+		"<Label Text=\"Second page\" Slot.HAlign=\"Center\" Slot.VAlign=\"Center\"/>"
+		"<Label Text=\"Third page\" Slot.HAlign=\"Center\" Slot.VAlign=\"Center\"/></Carousel>" },
 	{ "Expander", "<Expander Title=\"More\" Expanded=\"true\"><Label Text=\"Details\"/></Expander>" },
 	{ "Label", "<Label Text=\"Label\"/>" },
 	{ "Button", "<Button Text=\"Button\"/>" },
@@ -334,6 +337,8 @@ static const struct { const char* tag; const char* xml; } TEMPLATES[] = {
 	{ "Viewport", "<Viewport Width=\"160\" Height=\"100\"/>" },
 	{ "Custom", "<Custom Width=\"80\" Height=\"40\"/>" },
 	{ "TextEditor", "<TextEditor Height=\"110\" Placeholder=\"Notes\"/>" },
+	{ "MermaidView", "<MermaidView Height=\"160\" Text=\"flowchart LR&#10;  A[Start] --&gt; B{Ready?}&#10;  B --&gt;|yes| C([Go])&#10;  B --&gt;|no| A\"/>" },
+	{ "DiffView", "<DiffView Height=\"160\" Mode=\"Split\" LeftName=\"Before\" RightName=\"After\" Left=\"int count = 1;&#10;int total = 0;&#10;\" Right=\"int count = 2;&#10;int total = 0;&#10;\"/>" },
 	{ "HeaderBar", "<HeaderBar Title=\"Title\"/>" },
 	{ "FileBrowser", "<FileBrowser Height=\"300\"/>" },
 	{ "DockArea", "<DockArea Height=\"220\"><Label Text=\"Center\" Slot.Title=\"Main\"/><Label Text=\"Side\" Slot.Title=\"Side\" Slot.Dock=\"Left\" Slot.DockSize=\"0.3\"/></DockArea>" },
@@ -351,8 +356,15 @@ static const struct { const char* tag; const char* xml; } TEMPLATES[] = {
 	{ "Breadcrumb", "<Breadcrumb Items=\"Home|Documents|Report\"/>" },
 	{ "Rating", "<Rating Value=\"3\"/>" },
 	{ "Pagination", "<Pagination PageCount=\"12\" Page=\"4\"/>" },
+	{ "Chart", "<Chart Kind=\"Donut\" Height=\"200\" Title=\"Chart\"><Slice Label=\"One\" Value=\"3\"/>"
+		"<Slice Label=\"Two\" Value=\"2\"/><Slice Label=\"Three\" Value=\"1\"/></Chart>" },
+	{ "Slice", "<Slice Label=\"Slice\" Value=\"1\"/>" },
+	{ "Band", "<Band From=\"0\" To=\"50\"/>" },
 	{ "Plot", "<Plot Height=\"220\" Title=\"Plot\" XLabel=\"x\" YLabel=\"y\"><Series Name=\"Line\" Y=\"1 3 2 5 4 6\"/>"
 		"<Scatter Name=\"Points\" Points=\"0,2 1,1.5 2,3.5 3,3 4,5.5 5,5\" Marker=\"Diamond\"/></Plot>" },
+	{ "PdfView", "<PdfView Height=\"260\" Fit=\"Width\"/>" },
+	{ "SystemWebView", "<SystemWebView Height=\"220\" Html=\"&lt;h1&gt;Hello&lt;/h1&gt;&lt;p&gt;A page shown by the web engine of the system.&lt;/p&gt;\"/>" },
+	{ "MapView", "<MapView Height=\"260\" Latitude=\"48.85\" Longitude=\"2.35\" Zoom=\"4\"><Marker Latitude=\"48.85\" Longitude=\"2.35\" Label=\"Paris\"/></MapView>" },
 	{ "Series", "<Series Name=\"Series\" Y=\"1 2 3\"/>" },
 	{ "DragLine", "<DragLine Axis=\"X\" Value=\"1\" Label=\"x\"/>" },
 	{ "Column", "<Column Header=\"Column\" Width=\"100\"/>" },
@@ -374,7 +386,7 @@ static const struct { const char* tag; const char* attributes; const char* about
 	{ "Track", "Name|Color|Height|Locked|Muted", "A track of a Timeline: it holds Clip and Key elements." },
 	{ "Clip", "Start|Length|End|Label|Color|Selected", "Something that lasts, on a track of a Timeline." },
 	{ "Key", "Time|Label|Color", "A moment, on a track of a Timeline." },
-	{ "Marker", "Time|Label|Color", "A flag on the ruler of a Timeline." },
+	{ "Marker", "Time|Latitude|Longitude|Label|Color", "A flag on the ruler of a Timeline (Time), or a pin on a MapView (Latitude, Longitude)." },
 	{ "Node", "Name|Title|X|Y|Color|Selected", "A node of a NodeGraph: Input and Output elements, and a widget for its inside." },
 	{ "Input", "Name|Label|Type", "A pin on the left of a Node." },
 	{ "Output", "Name|Label|Type", "A pin on the right of a Node." },
@@ -5131,7 +5143,8 @@ int main(int argc, char** argv) {
 	int frames = -1, i, ok = R_TRUE;
 
 	memset(&desc, 0, sizeof(desc));
-	desc.backend = R_BACKEND_VULKAN;
+	/* the renderer of the platform: Metal on macOS, Vulkan elsewhere */
+	desc.backend = R_BACKEND_DEFAULT;
 	desc.app_name = "Raven Designer";
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--null") == 0) {
@@ -5156,7 +5169,7 @@ int main(int argc, char** argv) {
 	if (!(frames >= 0 || script)) crash_report_install(ds_config_dir(), "raven_designer");
 	Rerror_set_callback(on_error);
 	if (!Rinit_ex(&desc)) {
-		fprintf(stderr, "raven_designer: cannot start Raven (is a Vulkan driver installed?)\n");
+		fprintf(stderr, "raven_designer: cannot start Raven (is a graphics driver installed?)\n");
 		return 1;
 	}
 
@@ -5172,6 +5185,8 @@ int main(int argc, char** argv) {
 	Rset_layout_direction(R_DIRECTION_LTR);
 	/* the preview shows the interface, it does not run it: OnClicked="app.quit" must not quit the designer */
 	Raction_set_builtins(R_FALSE);
+	/* (nor its scripts: their functions would be bound in the designer itself) */
+	Rscript_set_enabled(R_FALSE);
 	/* the fonts of the designer (embedded) */
 	fonts_init();
 	/* the window of the designer appears when it is built: the splash has been alone on the screen for SPLASH_MIN_MS by then */

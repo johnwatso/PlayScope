@@ -16,6 +16,8 @@
  *   PAN      the content under it follows it (rvn_widget_class_t::pan),
  *            and coasts when it is flicked.
  *   GESTURE  a second finger came: both pinch and pan.
+ *   TEXT     it holds a handle of the selection, the caret, or the word it
+ *            long-pressed (widget/text_touch.c, on phones).
  *   DONE     nothing more happens until every finger is lifted.
  */
 
@@ -37,6 +39,7 @@ enum {
 	RVN_TS_MOUSE,
 	RVN_TS_PAN,
 	RVN_TS_GESTURE,
+	RVN_TS_TEXT,
 	RVN_TS_DONE
 };
 
@@ -61,6 +64,8 @@ struct rvn_touch_state_t {
 	int primary;
 	/** The press stopped content that was coasting: its tap does nothing. */
 	int stopped_coast;
+	/** The press is on the caret of iOS: if it moves it drags the caret (widget/text_touch.c). */
+	int text_grab;
 	Rid long_press_timer;
 	double long_press_due;
 	/* PAN */
@@ -118,6 +123,8 @@ struct rvn_touch_state_t {
 	RTouchSettings settings;
 	/** The pointer last used was a finger. */
 	int touch_active;
+	/** The left button of the mouse is going down for a finger (rvn_touch_finger_pressing). */
+	int finger_pressing;
 	/** Time added to the clock by Rwindow_advance_touch (tests). */
 	double advance;
 };
@@ -125,8 +132,17 @@ struct rvn_touch_state_t {
 static RTouchSettings g_touch_settings;
 static int g_touch_settings_set;
 
+/* A finger needs about 44 points (Apple) or 48 dp (Material) under it; a mouse needs nothing more than the theme gives. */
+static float rvn_touch_default_min_size(void) {
+	RWindowSystem system = g_rvn.platform ? g_rvn.platform->system : R_WINDOW_SYSTEM_NONE;
+	if (system == R_WINDOW_SYSTEM_UIKIT) return 44.0f;
+	if (system == R_WINDOW_SYSTEM_ANDROID) return 48.0f;
+	return 0.0f;
+}
+
 static void rvn_touch_defaults(RTouchSettings* settings) {
 	memset(settings, 0, sizeof(*settings));
+	settings->min_touch_size = rvn_touch_default_min_size();
 	settings->mouse_emulation = R_TRUE;
 	settings->slop = 8.0f;
 	settings->long_press = 0.5f;
@@ -149,6 +165,7 @@ static void rvn_touch_sanitize(RTouchSettings* settings) {
 	if (!(settings->pressure_curve > 0.0f)) settings->pressure_curve = 1.0f;
 	settings->pressure_threshold = rvn_clampf(settings->pressure_threshold, 0.0f, 1.0f);
 	if (!(settings->swipe_distance > 0.0f)) settings->swipe_distance = 120.0f;
+	if (!(settings->min_touch_size >= 0.0f)) settings->min_touch_size = 0.0f;
 }
 
 static const RTouchSettings* rvn_touch_global(void) {
@@ -162,6 +179,8 @@ static const RTouchSettings* rvn_touch_global(void) {
 static rvn_touch_state_t* rvn_touch_state(rvn_window_t* window) {
 	if (!window->touch) {
 		window->touch = (rvn_touch_state_t*)rvn_calloc(sizeof(rvn_touch_state_t));
+        /* No pen has been seen. Browser monotonic clocks start near zero. */
+        window->touch->pen_seen = -1.0e30;
 		window->touch->primary = -1;
 		window->touch->ga = window->touch->gb = -1;
 		window->touch->long_press_timer = R_INVALID_ID;
@@ -172,6 +191,17 @@ static rvn_touch_state_t* rvn_touch_state(rvn_window_t* window) {
 static const RTouchSettings* rvn_touch_settings(const rvn_window_t* window) {
 	if (window->touch && window->touch->has_settings) return &window->touch->settings;
 	return rvn_touch_global();
+}
+
+float rvn_touch_min_size(const rvn_window_t* window) {
+	if (window && window->touch && window->touch->has_settings) return window->touch->settings.min_touch_size;
+	/* (read while painting, from several threads: nothing is written here) */
+	return g_touch_settings_set ? g_touch_settings.min_touch_size : rvn_touch_default_min_size();
+}
+
+/* The sizes of the widgets follow min_touch_size: everything is measured again. */
+static void rvn_touch_sizes_changed(float before, float after) {
+	if (before != after) rvn_invalidate_all_windows();
 }
 
 static double rvn_touch_now(const rvn_touch_state_t* state) {
@@ -343,7 +373,9 @@ static void rvn_touch_begin_mouse(rvn_window_t* window, rvn_touch_state_t* state
 	state->state = RVN_TS_MOUSE;
 	rvn_touch_stop_long_press(state);
 	rvn_window_emulate_move(window, finger->start_x, finger->start_y);
+	state->finger_pressing = R_TRUE;
 	rvn_window_emulate_button(window, R_MOUSE_LEFT, R_TRUE);
+	if (window->touch == state) state->finger_pressing = R_FALSE;
 	if (finger->x != finger->start_x || finger->y != finger->start_y) rvn_window_emulate_move(window, finger->x, finger->y);
 }
 
@@ -361,6 +393,13 @@ static void rvn_touch_long_press(rvn_window_t* window) {
 	rvn_touch_stop_long_press(state);
 	finger = rvn_touch_primary(state);
 	if (state->state != RVN_TS_PENDING || !finger) return;
+	state->text_grab = R_FALSE;
+	/* on a phone, text: its word is selected, and the finger drags its end */
+	if (rvn_text_touch_long_press(window, finger->target, finger->x, finger->y)) {
+		if (window->touch == state && rvn_touch_primary(state) == finger) state->state = RVN_TS_TEXT;
+		return;
+	}
+	if (window->dead || window->touch != state) return;
 	state->state = RVN_TS_DONE;
 	/* a right click where the finger rests: the context menu */
 	rvn_window_emulate_move(window, finger->x, finger->y);
@@ -393,6 +432,16 @@ static void rvn_touch_primary_down(rvn_window_t* window, rvn_touch_state_t* stat
 	state->last_x = finger->x;
 	state->last_y = finger->y;
 	state->last_move = rvn_touch_now(state);
+	state->text_grab = R_FALSE;
+	if (!finger->owned && rvn_text_touch_enabled()) {
+		/* a handle of the selection (on phones), or the caret of iOS */
+		int taken = rvn_text_touch_press(window, finger->x, finger->y);
+		if (taken == 1) {
+			state->state = RVN_TS_TEXT;
+			return;
+		}
+		state->text_grab = taken == 2;
+	}
 	if (finger->owned || !finger->target || mode == R_TOUCH_MODE_NONE || !settings->mouse_emulation) {
 		/* (a finger that nothing turns into a mouse may still scroll) */
 		kind = finger->owned || !finger->target || mode == R_TOUCH_MODE_NONE ? RVN_PAN_NONE
@@ -423,6 +472,15 @@ static void rvn_touch_primary_move(rvn_window_t* window, rvn_touch_state_t* stat
 		int kind;
 		if (moved_x * moved_x + moved_y * moved_y <= settings->slop * settings->slop) return;
 		rvn_touch_stop_long_press(state);
+		if (state->text_grab) {
+			/* the finger on the caret of iOS takes it along */
+			state->text_grab = R_FALSE;
+			if (rvn_text_touch_grab(window)) {
+				state->state = RVN_TS_TEXT;
+				rvn_text_touch_drag(window, finger->x, finger->y);
+				return;
+			}
+		}
 		mode = finger->target ? rvn_touch_mode_at(finger->target) : R_TOUCH_MODE_AUTO;
 		kind = finger->target ? rvn_touch_find_pan(finger->target, finger->start_x, finger->start_y, mode, &pan) : RVN_PAN_NONE;
 		if (kind == RVN_PAN_FOUND) {
@@ -436,6 +494,8 @@ static void rvn_touch_primary_move(rvn_window_t* window, rvn_touch_state_t* stat
 			if (moved || mode == R_TOUCH_MODE_SCROLL || finger->owned || !settings->mouse_emulation) {
 				state->state = RVN_TS_PAN;
 				state->pan = moved ? moved : pan;
+				/* (the edit menu of a selection hides while the content scrolls) */
+				rvn_text_touch_scrolling(window, R_TRUE);
 				state->last_x = finger->x;
 				state->last_y = finger->y;
 				state->last_move = now;
@@ -451,6 +511,10 @@ static void rvn_touch_primary_move(rvn_window_t* window, rvn_touch_state_t* stat
 	}
 	if (state->state == RVN_TS_MOUSE) {
 		rvn_window_emulate_move(window, finger->x, finger->y);
+		return;
+	}
+	if (state->state == RVN_TS_TEXT) {
+		rvn_text_touch_drag(window, finger->x, finger->y);
 		return;
 	}
 	if (state->state == RVN_TS_PAN) {
@@ -483,11 +547,19 @@ static void rvn_touch_primary_up(rvn_window_t* window, rvn_touch_state_t* state,
 		case RVN_TS_PENDING:
 			/* a tap: a click; but a tap that stopped flicked content only stops it */
 			if (cancelled || state->stopped_coast || finger->owned || !settings->mouse_emulation || !finger->target) break;
+			/* (on a phone, what the click does to text decides its handles and its menu) */
+			rvn_text_touch_before_tap(window);
 			rvn_window_emulate_move(window, finger->x, finger->y);
+			state->finger_pressing = R_TRUE;
 			rvn_window_emulate_button(window, R_MOUSE_LEFT, R_TRUE);
+			if (window->touch == state) state->finger_pressing = R_FALSE;
 			rvn_window_emulate_button(window, R_MOUSE_LEFT, R_FALSE);
 			/* no hover stays behind a finger */
 			rvn_window_emulate_leave(window);
+			if (!window->dead) rvn_text_touch_after_tap(window, finger->target);
+			break;
+		case RVN_TS_TEXT:
+			rvn_text_touch_release(window, finger->x, finger->y, cancelled);
 			break;
 		case RVN_TS_MOUSE:
 			if (cancelled) {
@@ -501,7 +573,17 @@ static void rvn_touch_primary_up(rvn_window_t* window, rvn_touch_state_t* state,
 		case RVN_TS_PAN: {
 			double now = rvn_touch_now(state);
 			float speed = sqrtf(state->vx * state->vx + state->vy * state->vy);
-			if (!cancelled && settings->inertia && state->pan && now - state->last_move < RVN_TOUCH_REST && speed > RVN_TOUCH_COAST_MIN) {
+			int flicked = !cancelled && now - state->last_move < RVN_TOUCH_REST && speed > RVN_TOUCH_COAST_MIN;
+			/* SHORTCUT: the edit menu comes back when the finger leaves, even when the content still coasts */
+			rvn_text_touch_scrolling(window, R_FALSE);
+			/* a widget that settles by itself (pages that snap) takes the speed instead of coasting */
+			if (state->pan && state->pan->cls->pan_end && !(state->pan->flags & RVN_WF_DEAD)) {
+				rvn_widget_t* pan = state->pan;
+				state->pan = NULL;
+				if (pan->cls->pan_end(pan, flicked ? state->vx : 0.0f, flicked ? state->vy : 0.0f) || window->dead) break;
+				state->pan = pan;
+			}
+			if (flicked && settings->inertia && state->pan) {
 				state->coast = state->pan;
 				state->coast_vx = state->vx;
 				state->coast_vy = state->vy;
@@ -641,6 +723,14 @@ static void rvn_gesture_end(rvn_window_t* window, rvn_touch_state_t* state, int 
 	state->g_cancelled = cancelled;
 	rvn_gesture_apply(window, state, R_GESTURE_END, cx, cy, dist, angle);
 	state->g_cancelled = R_FALSE;
+	/* what the two fingers panned settles (pages that snap) */
+	if (!window->dead && !state->gesture_owned && state->gesture_widget && state->gesture_widget->cls->pan_end &&
+		!(state->gesture_widget->flags & RVN_WF_DEAD)) {
+		rvn_widget_t* panned = state->gesture_widget;
+		state->gesture_widget = NULL;
+		panned->cls->pan_end(panned, 0.0f, 0.0f);
+		if (window->dead) return;
+	}
 	state->ga = state->gb = -1;
 	state->gesture_target = state->gesture_widget = NULL;
 	state->gesture_owned = R_FALSE;
@@ -1243,6 +1333,7 @@ int rvn_touch_window_attribute(RTouchSettings* settings, const char* name, const
 	RVN_TOUCH_NUMBER("Touch.Deceleration", deceleration, 0.01f)
 	RVN_TOUCH_BOOL("Touch.Gestures", gestures)
 	RVN_TOUCH_BOOL("Touch.PalmRejection", palm_rejection)
+	RVN_TOUCH_NUMBER("Touch.MinSize", min_touch_size, 0.0f)
 	RVN_TOUCH_BOOL("Pen.MouseEmulation", pen_mouse_emulation)
 	RVN_TOUCH_NUMBER("Pen.PressureCurve", pressure_curve, 0.01f)
 	RVN_TOUCH_BOOL("Trackpad.Gestures", trackpad_gestures)
@@ -1271,7 +1362,9 @@ void Rtouch_get_settings(RTouchSettings* settings) {
 }
 
 void Rtouch_set_settings(const RTouchSettings* settings) {
+	float before;
 	if (!rvn_api_check(__func__)) return;
+	before = rvn_touch_global()->min_touch_size;
 	if (settings) {
 		g_touch_settings = *settings;
 		rvn_touch_sanitize(&g_touch_settings);
@@ -1279,18 +1372,22 @@ void Rtouch_set_settings(const RTouchSettings* settings) {
 		rvn_touch_defaults(&g_touch_settings);
 	}
 	g_touch_settings_set = R_TRUE;
+	rvn_touch_sizes_changed(before, g_touch_settings.min_touch_size);
 }
 
 void Rwindow_set_touch_settings(Rid id, const RTouchSettings* settings) {
 	rvn_window_t* window = rvn_window_check(id, __func__);
 	rvn_touch_state_t* state;
+	float before;
 	if (!window) return;
+	before = rvn_touch_min_size(window);
 	state = rvn_touch_state(window);
 	state->has_settings = settings != NULL;
 	if (settings) {
 		state->settings = *settings;
 		rvn_touch_sanitize(&state->settings);
 	}
+	rvn_touch_sizes_changed(before, rvn_touch_min_size(window));
 }
 
 void Rwindow_get_touch_settings(Rid id, RTouchSettings* settings) {
@@ -1337,11 +1434,22 @@ int Rwidget_get_pen_mouse(Rid id) {
 	return widget && !(widget->touch && widget->touch->no_pen_mouse);
 }
 
+/*
+ * A widget that wants the fingers takes them on the whole of its rect: a
+ * panel (VBox, Overlay...) lets the mouse through where it has no child, it
+ * would never see a finger there. (As Rwidget_set_window_drag does.)
+ */
+static void rvn_touch_hit_whole(rvn_widget_t* widget) {
+	if (widget->touch->touch_callback || widget->touch->gesture_callback) widget->flags &= ~RVN_WF_NO_HIT;
+	else if (widget->cls->flags & RVN_CF_NO_HIT) widget->flags |= RVN_WF_NO_HIT;
+}
+
 void Rwidget_set_touch_callback(Rid id, RTouchCallback callback, void* user_data) {
 	rvn_widget_t* widget = rvn_widget_check(id, (RWidgetType)0, __func__);
 	if (!widget) return;
 	rvn_widget_touch(widget)->touch_callback = callback;
 	widget->touch->touch_user = user_data;
+	rvn_touch_hit_whole(widget);
 }
 
 void Rwidget_set_pen_callback(Rid id, RPenCallback callback, void* user_data) {
@@ -1356,6 +1464,7 @@ void Rwidget_set_gesture_callback(Rid id, RGestureCallback callback, void* user_
 	if (!widget) return;
 	rvn_widget_touch(widget)->gesture_callback = callback;
 	widget->touch->gesture_user = user_data;
+	rvn_touch_hit_whole(widget);
 }
 
 int Rwindow_get_touch_count(Rid id) {
@@ -1366,6 +1475,10 @@ int Rwindow_get_touch_count(Rid id) {
 int Rwindow_is_pen_in_range(Rid id) {
 	rvn_window_t* window = rvn_window_check(id, __func__);
 	return window && window->touch && window->touch->pen_in_range;
+}
+
+int rvn_touch_finger_pressing(const rvn_window_t* window) {
+	return window && window->touch && window->touch->finger_pressing;
 }
 
 int Rwindow_is_touch_active(Rid id) {
