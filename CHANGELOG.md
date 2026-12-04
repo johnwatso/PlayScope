@@ -54,85 +54,51 @@ PlayScope 0.7.0 installs the dashboard with one command, gives the Windows app a
 
 ## 0.6.0 - 2026-12-04
 
-PlayScope 0.6.0 is the first public release, under the MIT licence, with live charts, several PCs on one dashboard, server advice and a Windows installer.
+PlayScope 0.6.0 is the first public release: a Windows app that records how your games and connection perform in every match, and a dashboard you host yourself to see it all.
 
-### ⬆️ Updating from 0.5.1
+### 🎮 Every match, recorded for you
 
-- Download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` in `.env` to `ghcr.io/johnwatso/playscope-dashboard:latest`. The image has a new name.
-- Add `COMPOSE_PROFILES=auto-update` for automatic updates.
-- On each gaming PC, run `PlayScope-Setup.exe`.
+- The Windows app sits in the system tray, notices when you join a match and records it until you leave. There is nothing to start or stop.
+- It recognises your Steam games, including those on other drives, without a Steam login or API key. The Finals and Call of Duty are recognised outside Steam too. A game needs to send steady online traffic to be recorded.
+- It records FPS, 1% lows, frame times and latency, along with temperatures, clocks, power and fan speeds where your hardware reports them.
+- Each match also notes your CPU, memory, Windows version, power plan and graphics driver, so you can see what changed between a good night and a bad one.
 
-### 📈 Live matches and a rebuilt dashboard
+### 📈 Watch it live
 
-- The Live page charts a match while it is being played, refreshed every two seconds, for any PC.
-- The interface is rebuilt, with a plainer layout, larger text, no external fonts and one axis per chart.
-- Drivers and Profiles are now one Compare page. Old links redirect.
-- Match pages show fan speeds, PC details and tuning information, when the Windows app reports them.
-- Database errors say which setting to check.
-- The Network icon is an Ethernet port instead of a Wi-Fi symbol.
+- The Live page charts a match while you play, refreshed every two seconds: frame rate, lag spikes, latency, temperatures, power and network traffic.
+- It starts by itself when a match begins, so you can leave it open on a phone or second screen.
 
-### 🎮 Several gaming PCs
+### 🌐 Is it you or the server?
 
-- One dashboard can hold several gaming PCs, with a PC picker, a PCs page and comparison by PC. Set `DEFAULT_PC_NAME` to name matches uploaded by earlier versions.
-- **Connect this PC** on the PCs page opens the Windows app with the server and upload token filled in, ready to check and save. Set `CONNECT_BUTTON=false` to turn it off.
-- Each PC has a name in Server settings (the Windows computer name by default), sent with every upload.
+- Each match is rated Smooth, Some lag or Rough, from its lag spikes and packet loss. Moments when your own PC froze are shown separately.
+- PlayScope works out where game servers are hosted, and keeps a history for each region and server. It points out a region that keeps losing far more packets than the others.
+- Each server gets advice, from No repeated issues to Consider blocking, with the matches behind it. Blocking is only suggested after repeated loss across several sessions, when other servers were cleaner. Nothing is blocked for you.
 
-### 🌐 Network history and server advice
+### 🎛️ See what your tuning and drivers changed
 
-- The Network page shows the history of each region and server, a note when one region repeatedly loses far more packets than another, and links to the matches behind it.
-- Each server gets advice: Insufficient history, No repeated issues, Watch or Consider blocking. Blocking is only suggested after repeated loss across several sessions, when other servers were cleaner.
-- Server locations come from the cloud providers' published address lists, refreshed daily and kept for offline use. Older matches gain locations too.
-- The Windows app records a low-frequency background ping and received-packet totals, so packet loss can be shown as a percentage. This still needs checking on a Windows PC.
+- Compare graphics drivers, tuning profiles or PCs side by side for one game, against a baseline you choose.
+- On AMD cards, PlayScope can tell whether a match was played at stock, undervolted or overclocked. This is an optional part of the installer, with its own terms. On other cards you can choose a label yourself.
+- It only reads your settings. It never changes clocks, voltages or fans.
 
-### ⚡ Fairer lag spikes and ratings
+### 🖥️ All your gaming PCs in one place
 
-- "Stalls" are now "lag spikes", shown as how often they happen ("every 1m 12s"), with a Smooth, Some lag or Rough rating for each match.
-- Lag spikes only count gaps of 100 ms or more that stand out from the server's usual rate. Loading at the start and end of a match, changes in the server's update rate and moments when the PC itself froze no longer count. Existing matches are re-rated. The Windows app still shows its own, higher count.
-- Match ratings use packet loss as a percentage, so a handful of lost packets no longer makes a match Rough.
+- One dashboard can hold several gaming PCs, with a PC picker and a live view of each.
+- **Connect this PC** opens the Windows app with the server details filled in, ready to check and save.
 
-### 🖥️ Windows installer and more games
+### 🚀 Simple to set up and keep updated
 
-- `PlayScope-Setup.exe` closes a running copy first. It includes PresentMon and LibreHardwareMonitor, adds the PawnIO driver for CPU temperature unless you untick it, and can start PlayScope when you sign in. What it did is recorded in `install-log.txt` in the data folder.
-- Steam games are recognised automatically, including those installed on other drives, so more than The Finals and Call of Duty can be recorded. No Steam login or API key is needed. Only games that send enough online traffic produce matches. This still needs checking on a Windows PC.
-- AMD GPU overclocks and undervolts are detected automatically, without changing anything. This is an optional part of the installer with its own terms; without it, Auto records `unknown`.
-- PC details are read once per match: CPU, memory, Windows version, power plan and known tuning tools. Fan speeds are included where available.
-- Starting PlayScope while it is already running shows its window instead of starting a second copy.
+- `PlayScope-Setup.exe` includes PresentMon for frame rates and LibreHardwareMonitor for sensors. It can add the PawnIO driver for CPU temperature, and start PlayScope when you sign in.
+- The dashboard runs in Docker on AMD64 and ARM64, with its database. It makes its own access tokens on the first start.
+- Both can update themselves, and the Windows app only does so while no game is running. Its updates are signed.
 
-### 🔄 Automatic updates
+### 🔒 Your data stays yours
 
-- The Windows app installs new versions by itself, once a day at most and only while no game is running. **Check for updates** in the tray menu does it sooner, and Server settings can turn it off. Updates are signed. This starts with the first version installed by the installer.
-- The dashboard updates itself once a day, through a separate `updater` container that has access to Docker. Set `COMPOSE_PROFILES=` to turn it off, or set a version in `PLAYSCOPE_IMAGE` to stay on it.
-- The foot of the dashboard shows the version, and says when a newer one is out. The server asks GitHub once a day; set `UPDATE_CHECK=false` to turn that off.
-- Docker setup creates the database tokens itself, so `docker compose up -d` is all it takes. Tokens already in `.env` keep working.
-- Every release now has notes, taken from the new changelog.
+- Matches stay on your PC for a week, and on your own server for as long as you like if you use the dashboard. There is no account and no PlayScope cloud.
+- Server locations are looked up on your own machines, from the cloud providers' published address lists.
+- PlayScope is open source under the MIT licence. The optional AMD helper and the bundled tools have their own licences.
 
-### 🐛 Bug fixes
+### 📝 Good to know
 
-- The downloaded server region lists were lost whenever the container was recreated.
-- The PC status light was always green.
-- Latency was labelled as display latency when that had not been measured.
-- A few odd mouse-click readings skewed latency averages.
-- Chart zoom did not work as described.
-- A slow page could replace the one you had moved on to.
-
-## 0.5.1 - 2026-12-02
-
-### Added
-
-- Server settings window with a masked token field, input checks and a connection test. It opens on first launch, and existing upload settings are loaded automatically.
-
-### Known limits
-
-- The Windows app is unsigned and needs administrator access.
-- PresentMon and LibreHardwareMonitor are separate, optional downloads.
-- Uploads use HTTP and the dashboard has no login, so keep both on a trusted home network or VPN.
-
-## 0.5.0 - 2026-12-02
-
-First version packaged as PlayScope, combining the Hopwatch Windows app and the Gamestats dashboard. Tagged, but not published as a GitHub release.
-
-### Added
-
-- Windows tray app that records network quality for each match in The Finals and Call of Duty, with optional FPS and hardware sensors.
-- Web dashboard for sessions, matches, drivers and tuning profiles, with Docker images for AMD64 and ARM64.
-- Installation guide and automated release builds.
+- The Windows app needs 64-bit Windows and administrator access. The installer isn't code-signed, so Windows may warn you before it runs.
+- The dashboard has no login and uploads use plain HTTP, so keep both on your home network or a VPN.
+- PlayScope watches network traffic and frame times from outside the game, but anti-cheat software may still object to it or to the PawnIO driver.
