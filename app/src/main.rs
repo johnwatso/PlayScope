@@ -433,10 +433,8 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     live.loss_pct = if m.lost > 0 { m.lost as f64 * 100.0 / (m.rx_packets + m.lost) as f64 } else { 0.0 };
                     if m.lost > lost { live.event = format!("Last: {} packets lost at {t}", m.lost - lost) }
                     else if m.stalls > stalls { live.event = format!("Last: {gap} ms lag spike at {t}") }
-                    if let Some(fps) = ps.fps {
-                        live.chart.push(fps);
-                        if live.chart.len() > ui::CHART_SECONDS { live.chart.remove(0); }
-                    }
+                    live.chart.push(ps.fps);
+                    if live.chart.len() > ui::CHART_SECONDS { live.chart.remove(0); }
                 }
                 // Back in the lobby: the game still talks to its backend, so "no traffic" never comes.
                 if streak.1 < 3 && match_seen.elapsed() > Duration::from_secs(15) {

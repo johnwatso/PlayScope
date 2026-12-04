@@ -15,8 +15,15 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The Windows app's **Settings** has a **Start when I sign in** switch. Before, changing your mind meant running the installer again or using Task Scheduler.
 - **Check for updates** is in **Settings** as well as the tray menu.
 
+### 🎨 Windows app design
+
+- Buttons and switches in the Windows app are PlayScope's green instead of blue.
+- Point at the FPS line during a match to see the FPS and how many seconds ago it was. Before, it showed a number that meant nothing.
+- The match cards and recent matches move or fade in when they appear, unless animations are turned off in Windows.
+
 ### 🐛 Bug fixes
 
+- Seconds without an FPS reading leave a gap in the Windows app's chart, instead of being left out.
 - The Windows app has its own icon in the taskbar, Start menu and Explorer, instead of Windows' plain one.
 
 ## 0.7.1 - 2026-12-04

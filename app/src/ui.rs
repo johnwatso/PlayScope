@@ -40,7 +40,7 @@ pub struct Live {
     pub spikes: u64,
     pub loss_pct: f64,
     pub event: String,
-    pub chart: Vec<f64>, // frames a second, oldest first, at most CHART_SECONDS
+    pub chart: Vec<Option<f64>>, // frames in each second, oldest first, at most CHART_SECONDS
 }
 
 #[derive(Clone, PartialEq)]
@@ -48,18 +48,21 @@ pub struct Row { pub game: String, pub when: String, pub fps: String, pub networ
 
 const MUTED: &str = "#A6ADB9";
 
+/// Windows 11's dark look, with PlayScope's green (GREEN) for buttons and switches instead of blue.
+const THEME: &str = r##"<Theme Name="PlayScope" Look="WindowsDark" Accent="#3DD68C"/>"##;
+
 fn tile(name: &str, label: &str) -> String {
     format!(r##"<VBox Spacing="0" Slot.Fill="1"><Label Name="{name}" Text="–" TextSize="24"/><Label Text="{label}" TextSize="12" Color="{MUTED}"/></VBox>"##)
 }
 
 fn main_xml() -> String {
     let rows: String = (0..ROWS).map(|i| format!(r##"
-      <HBox Name="row{i}" Spacing="8" Visibility="Collapsed">
+      <HBox Name="row{i}" Spacing="8" Visibility="Collapsed" Appear="Fade" AppearDelay="{delay:.2}">
         <VBox Spacing="1" Slot.Fill="1"><Label Name="row{i}.game" Text="" TextSize="14"/><Label Name="row{i}.when" Text="" TextSize="12" Color="{MUTED}"/></VBox>
         <VBox Spacing="1"><Label Name="row{i}.fps" Text="" TextSize="14" Slot.HAlign="Right"/><Label Name="row{i}.network" Text="" TextSize="12" Slot.HAlign="Right"/></VBox>
-      </HBox>"##)).collect();
+      </HBox>"##, delay = i as f64 * 0.04)).collect();
     format!(r##"
-<Window Title="PlayScope" Width="440" Height="640" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope" Width="440" Height="640" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="16" Slot.Padding="20">
     <HBox Spacing="12">
       <Border Name="dot" CornerRadius="5" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
@@ -70,20 +73,20 @@ fn main_xml() -> String {
       <Label Name="time" Text="" TextSize="20" Slot.VAlign="Center"/>
     </HBox>
     <VBox Name="live" Spacing="10" Visibility="Collapsed">
-      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16">
+      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16" Appear="FlyUp">
         <VBox Spacing="12">
           <HBox Spacing="8">{fps}{low}{gpu}{cpu}</HBox>
           <Plot Name="chart" Height="112" Visibility="Collapsed" Legend="Hidden"/>
         </VBox>
       </Border>
-      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16">
+      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16" Appear="FlyUp" AppearDelay="0.08">
         <VBox Spacing="10">
           <HBox Spacing="8">{ping}{spikes}{loss}</HBox>
           <Label Name="event" Text="" TextSize="12" Color="{MUTED}"/>
         </VBox>
       </Border>
     </VBox>
-    <Border Name="setup" CornerRadius="8" Background="#FFFFFF0D" Padding="16" Visibility="Collapsed">
+    <Border Name="setup" CornerRadius="8" Background="#FFFFFF0D" Padding="16" Visibility="Collapsed" Appear="FlyUp">
       <VBox Spacing="12">
         <Label Text="Connect your dashboard" TextSize="16"/>
         <Label Text="It keeps every match, and compares drivers, tuning and PCs. This PC only keeps the last 7 days." TextSize="13" Wrap="true"/>
@@ -114,7 +117,7 @@ fn main_xml() -> String {
 
 const SETTINGS_SIZE: (i32, i32, i32) = (480, 632, 932); // width, height, height with the connection details open
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope settings" Width="480" Height="632" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
+<Window Title="PlayScope settings" Width="480" Height="632" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
     <Label Text="Dashboard" TextSize="16"/>
     <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
@@ -240,17 +243,27 @@ pub struct Main { pub window: Rid, shown: Option<View> }
 
 impl Main {
     pub fn create() -> Self {
+        unsafe {
+            Rtheme_load_from_memory(cstr(THEME).as_ptr(), 0);
+            // Raven only does this by itself for the theme of the whole application.
+            let mut system: RAccessibilitySettings = std::mem::zeroed();
+            Raccessibility_get_system_settings(&mut system);
+            Raccessibility_set_reduce_motion(system.reduce_motion);
+        }
         let window = window_from_xml(&main_xml());
         unsafe {
             let chart = widget_find(window, "chart");
-            let line = Rplot_add_series(chart, cstr("FPS").as_ptr());
+            let line = Rplot_add_series(chart, cstr("").as_ptr()); // a name would be in front of "42 s ago, 187"
             Rplot_set_series_color(chart, line, GREEN.0, GREEN.1, GREEN.2, 1.0);
             Rplot_set_series_line(chart, line, R_PLOT_LINE_SOLID, 1.5);
             Rplot_set_series_fill(chart, line, 0.15);
             Rplot_set_axis_visible(chart, R_PLOT_X, 0);
             Rplot_set_axis_grid(chart, R_PLOT_X, 0);
             Rplot_set_axis_format(chart, R_PLOT_Y, cstr("%.0f").as_ptr());
-            // It only shows the last two minutes: nothing to pan, zoom or point at.
+            // X is how long ago, so now is on the right.
+            Rplot_set_axis_inverted(chart, R_PLOT_X, 1);
+            Rplot_set_axis_format(chart, R_PLOT_X, cstr("%.0f s ago").as_ptr());
+            // It only shows the last two minutes: nothing to pan or zoom. Pointing at the line shows that second.
             Rplot_set_axis_locked(chart, R_PLOT_X, 1);
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
@@ -282,11 +295,12 @@ impl Main {
                 color("loss", if l.loss_pct >= 1.0 { RED } else if l.loss_pct >= 0.1 { AMBER } else { WHITE });
                 set_label(find("event"), &l.event);
                 let chart = find("chart");
-                show(chart, l.chart.len() > 1);
-                let x: Vec<f64> = (0..l.chart.len()).map(|i| (i + CHART_SECONDS - l.chart.len().min(CHART_SECONDS)) as f64).collect();
-                Rplot_set_series_data(chart, 0, x.as_ptr(), l.chart.as_ptr(), l.chart.len() as i32);
+                show(chart, l.chart.iter().flatten().count() > 1);
+                let x: Vec<f64> = (0..l.chart.len()).map(|ago| ago as f64).collect();
+                let y: Vec<f64> = l.chart.iter().rev().map(|fps| fps.unwrap_or(f64::NAN)).collect(); // NaN leaves a gap
+                Rplot_set_series_data(chart, 0, x.as_ptr(), y.as_ptr(), y.len() as i32);
                 Rplot_set_axis_range(chart, R_PLOT_X, 0.0, (CHART_SECONDS - 1) as f64);
-                Rplot_set_axis_range(chart, R_PLOT_Y, 0.0, (l.chart.iter().cloned().fold(0.0, f64::max) * 1.15).max(30.0));
+                Rplot_set_axis_range(chart, R_PLOT_Y, 0.0, (l.chart.iter().flatten().cloned().fold(0.0, f64::max) * 1.15).max(30.0));
             }
             let setup = view.setup && view.live.is_none();
             show(find("setup"), setup);
