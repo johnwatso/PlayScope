@@ -67,7 +67,7 @@ docker compose pull && docker compose up -d
 ```
 
 - **Turning it off:** the updater needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access. To remove it, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
-- **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.6` gets fixes to 0.6 only, and `:0.6.0` never changes. To go back, set the older number and run `docker compose up -d`.
+- **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.7` gets fixes to 0.7 only, and `:0.7.0` never changes. To go back, set the older number and run `docker compose up -d`.
 - **When the release notes mention Compose or settings changes,** run the [install command](#installing) again, or download the new `compose.yaml` and run `docker compose up -d`.
 - **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run either command. Back up before changing it, and don't move to 3.
 - **From 0.5.1 or earlier:** download the new `compose.yaml`, and remove `PLAYSCOPE_IMAGE` from `.env`. Keep the rest of your `.env`.

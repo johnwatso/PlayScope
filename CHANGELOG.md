@@ -6,6 +6,8 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-04
+
 Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is in `compose.yaml`. To get it, run the README's install command on the server. It finds your dashboard and keeps your matches and `.env`. If you download `compose.yaml` by hand instead and had turned automatic updates off, add `AUTO_UPDATE=0` to `.env` first.
 
 ### Dashboard
