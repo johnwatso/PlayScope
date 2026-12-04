@@ -119,10 +119,9 @@ installed down -v
 # It updates a real 0.6.0, set up by that version's guide with automatic updates off, and keeps everything.
 folder="$work/old"
 mkdir "$folder"
-release=https://github.com/johnwatso/PlayScope/releases/download/v0.6.0
-curl -fsSL --retry 3 "$release/compose.yaml" -o "$folder/compose.yaml"
-curl -fsSL --retry 3 "$release/env.example" | sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' \
-  -e 's/^INFLUX_ADMIN_PASSWORD=.*/INFLUX_ADMIN_PASSWORD=old-password/' -e 's/^INFLUX_ADMIN_TOKEN=.*/INFLUX_ADMIN_TOKEN=old-token/' > "$folder/.env"
+cp scripts/playscope-0.6.0/compose.yaml "$folder/compose.yaml" # as it was released
+sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' \
+  -e 's/^INFLUX_ADMIN_PASSWORD=.*/INFLUX_ADMIN_PASSWORD=old-password/' -e 's/^INFLUX_ADMIN_TOKEN=.*/INFLUX_ADMIN_TOKEN=old-token/' scripts/playscope-0.6.0/env.example > "$folder/.env"
 (cd "$folder" && docker compose up -d)
 ready
 before=$(curl -fsS http://127.0.0.1:3060/api/connect)

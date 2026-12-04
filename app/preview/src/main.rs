@@ -78,7 +78,7 @@ fn main() {
                 Rwindow_inject_mouse_move(main.window, 1.0, 1.0);
             }
         }
-        let settings = create_settings("0.7.1");
+        let settings = create_settings("0.8.0");
         for (name, value) in [("pc", "Living room"), ("url", "http://192.168.1.10:8086"), ("org", "home"), ("bucket", "hopwatch"), ("token", "example-token")] {
             Rtext_input_set_text(widget_find(settings, name), cstr(value).as_ptr());
         }
