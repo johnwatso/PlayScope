@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs playscope.exe, PresentMon and LibreHardwareMonitor into dist/PlayScope-Setup.exe.
-# Run scripts/build-windows.sh first. Needs makensis (Debian: nsis, Homebrew: makensis).
+# Run scripts/build-windows.sh and scripts/build-amd.sh first. Needs makensis (Debian: nsis, Homebrew: makensis).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
@@ -33,7 +33,8 @@ test -f "$payload/lhm/LibreHardwareMonitorLib.dll"
 unzip -qoj "$cache/winsparkle.zip" WinSparkle-0.9.4/x64/Release/WinSparkle.dll -d "$payload"
 unzip -qojp "$cache/winsparkle.zip" WinSparkle-0.9.4/COPYING WinSparkle-0.9.4/COPYING.expat > "$payload/licenses/WinSparkle-LICENSE.txt"
 cp "$cache"/*.txt installer/THIRD-PARTY.txt "$payload/licenses/"
-cp app/vendor/adlx/LICENSE.pdf "$payload/licenses/AMD-ADLX-LICENSE.pdf"
+cp amd/build/playscope-amd.exe "$payload/"
+cp LICENSE "$payload/licenses/PlayScope-LICENSE.txt"
 cp raven-src/LICENSE "$payload/licenses/Raven-LICENSE"
 cp raven-src/NOTICE raven-src/THIRD_PARTY.md "$payload/licenses/"
 (cd raven-src && find third_party -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) -print0) | while IFS= read -r -d '' file; do

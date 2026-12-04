@@ -1,0 +1,32 @@
+PlayScope AMD helper: end user licence agreement
+
+This agreement covers only playscope-amd.exe (the "Helper"), an optional part of PlayScope that reads your AMD graphics card's tuning settings. The rest of PlayScope has its own licence and does not need the Helper.
+
+The Helper contains code licensed by Advanced Micro Devices, Inc. ("AMD") from its ADLX SDK. This agreement is between you and the author of PlayScope (the "Licensor"). AMD is a third party beneficiary and may enforce it. If you do not agree, do not install the Helper.
+
+1. Licence. You may install and use the Helper, free of charge, only with AMD graphics products. The licence is limited, non-exclusive, non-transferable and revocable. The Helper is subject to a restricted licence and may be used only for this purpose.
+
+2. Restrictions. You may not:
+   a) copy the Helper, except for a reasonable backup, or pass it on to anyone else;
+   b) modify it or make works based on it;
+   c) reverse engineer, decompile or disassemble it, except where the law allows this regardless of this agreement;
+   d) remove any copyright, trademark or patent notice from it; or
+   e) use it to develop or support patent claims.
+
+3. Ownership. The Helper belongs to the Licensor and its licensors, including AMD. You receive only the rights stated here.
+
+4. Confidentiality. Protect any non-public information about AMD's SDK that you obtain through the Helper with reasonable care.
+
+5. No warranty. THE HELPER IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED OR STATUTORY, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, OR THAT IT WILL RUN WITHOUT INTERRUPTION OR ERROR. YOU USE IT AT YOUR OWN RISK. Where the law does not allow these exclusions, they may not apply to you.
+
+6. Limit of liability. THE LICENSOR AND ITS LICENSORS, INCLUDING AMD, ARE NOT LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, PUNITIVE OR CONSEQUENTIAL DAMAGES ARISING FROM THE HELPER OR THIS AGREEMENT, EVEN IF TOLD THEY WERE POSSIBLE. THEIR TOTAL LIABILITY FOR ALL CLAIMS WILL NOT EXCEED US$100. You agree to indemnify the Licensor and its licensors, including AMD, against claims and costs, including reasonable legal fees, that result from your use of the Helper or your breach of this agreement.
+
+7. Export. You must comply with all export and import laws that apply, including those of the United States, and may not supply the Helper to any person, place or use those laws prohibit.
+
+8. United States Government users receive the Helper as commercial computer software, with only the rights given to everyone else here.
+
+9. Updates. This agreement covers the Helper as first installed and every update to it that you later install or use.
+
+10. Ending. This agreement ends if you break it or delete the Helper. You must then delete every copy. Sections 2 to 8 continue to apply.
+
+11. Law. For matters involving AMD's rights, this agreement is governed by the laws of the State of Texas.

@@ -32,16 +32,6 @@ pub fn profile(configured: &str, info: &HashMap<String, String>) -> String {
     else { configured.replace([',', '"'], " ") }
 }
 
-/// Runs before UI/ETW initialization; the parent captures stdout and imposes a deadline.
-#[cfg(windows)]
-pub fn probe() {
-    extern "C" { fn playscope_amd_snapshot(buf: *mut u8, cap: usize); }
-    let mut buf = [0u8; 8192];
-    unsafe { playscope_amd_snapshot(buf.as_mut_ptr(), buf.len()); }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    println!("{}", String::from_utf8_lossy(&buf[..end]));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

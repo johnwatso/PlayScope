@@ -561,7 +561,7 @@ const SETTINGS_XML: &str = r##"
       <Button Text="Overclock" OnClicked="tag.overclock"/>
       <Button Text="OC + UV" OnClicked="tag.combined"/>
     </HBox>
-    <Label Text="Auto reads AMD GPU settings at match start. Unsupported detection shows unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
+    <Label Text="Auto needs the AMD part of the installer and an AMD card. Otherwise it records unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
     <Checkbox Name="updates" Text="Check for updates once a day, when no game is running"/>
     <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
     <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
@@ -766,7 +766,6 @@ unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
 fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } }
 
 fn main() {
-    if std::env::args().any(|arg| arg == "--probe-amd-tuning") { tuning::probe(); return; }
     let link = std::env::args().nth(1).filter(|a| a.starts_with("playscope:")).unwrap_or_default();
     if !first_copy() { leave_request(&link); return }
     let _ = std::fs::remove_file(request_path());

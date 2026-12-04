@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SHIPPED = ("app/", "installer/", "web/", "Dockerfile", "compose.yaml", ".env.example")
+SHIPPED = ("app/", "amd/", "installer/", "web/", "Dockerfile", "compose.yaml", ".env.example")
 NOT_SHIPPED = ("app/tests/", "web/tests/")
 VERSIONED = {
     "app/Cargo.toml": 'version = "{}"',

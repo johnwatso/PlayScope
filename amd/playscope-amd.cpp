@@ -1,4 +1,6 @@
-// Read-only AMD driver snapshot, isolated by the caller in a short-lived child process.
+// Reads AMD GPU tuning settings and prints them as one line. Changes nothing.
+// PlayScope runs this at match start if it is installed. It is a separate program because AMD's SDK has its own terms:
+// see EULA.txt. This source file is PlayScope's own; scripts/build-amd.sh fetches AMD's headers.
 #include <windows.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -110,10 +112,7 @@ static void snapshot(IADLXSystem* system, Output& out) {
     }
 }
 
-extern "C" void playscope_amd_snapshot(char* buf, size_t cap) {
-    if (!cap) return;
-    buf[0] = 0;
-    Output out{buf, cap};
+static void read(Output& out) {
     out.add("info\ttuning_status=AMD ADLX unavailable");
     // Use only the installed system driver, never DLLs beside the app or in the working directory.
     HMODULE dll = LoadLibraryExW(ADLX_DLL_NAMEW, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -126,4 +125,11 @@ extern "C" void playscope_amd_snapshot(char* buf, size_t cap) {
         terminate();
     }
     FreeLibrary(dll);
+}
+
+int main() {
+    static char buf[8192];
+    Output out{buf, sizeof buf};
+    read(out);
+    puts(buf);
 }

@@ -26,6 +26,11 @@ VIAddVersionKey LegalCopyright ""
 !define MUI_FINISHPAGE_RUN "$INSTDIR\playscope.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start PlayScope (it appears in the system tray)"
 !insertmacro MUI_PAGE_COMPONENTS
+; AMD's terms, shown only when the AMD helper is ticked.
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipAmdTerms
+!define MUI_PAGE_HEADER_TEXT "AMD helper"
+!define MUI_PAGE_HEADER_SUBTEXT "These terms cover only the optional AMD helper."
+!insertmacro MUI_PAGE_LICENSE "../amd/EULA.txt"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -93,6 +98,14 @@ Section "Sensors (LibreHardwareMonitor)" SecSensors
   SetOutPath "$INSTDIR"
 SectionEnd
 
+Section /o "AMD tuning detection" SecAmd
+  SetOutPath "$INSTDIR"
+  File "${PAYLOAD}/playscope-amd.exe"
+  SetOutPath "$INSTDIR\licenses"
+  File "/oname=AMD-helper-EULA.txt" "../amd/EULA.txt"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
 Section /o "CPU sensor driver (PawnIO)" SecDriver
   DetailPrint "Installing the PawnIO driver..."
   !insertmacro Setup driver
@@ -115,9 +128,16 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Match history and network performance."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFps} "Adds FPS, 1% lows and frame times."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecSensors} "Adds temperatures, clocks, power and fan speeds."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecAmd} "For AMD graphics cards. Labels each match as stock, undervolted or overclocked. Has its own licence terms."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "Needed for CPU temperature and power. Downloads a kernel driver from its official GitHub release. Some anti-cheat software may object to it."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "Starts PlayScope in the system tray, without a Windows prompt each time."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Function SkipAmdTerms
+  ${IfNot} ${SectionIsSelected} ${SecAmd}
+    Abort
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -140,11 +160,20 @@ Function .onInit
     ${IfNot} ${FileExists} "$INSTDIR\lhm\LibreHardwareMonitorLib.dll"
       !insertmacro UnselectSection ${SecSensors}
     ${EndIf}
+    ; The terms accepted for the AMD helper cover its updates.
+    ${If} ${FileExists} "$INSTDIR\playscope-amd.exe"
+      !insertmacro SelectSection ${SecAmd}
+    ${EndIf}
     ; The sign-in task already points here, or was turned down or switched off.
     !insertmacro UnselectSection ${SecStart}
   ${EndIf}
-  ; For unattended installs: /DRIVER also installs PawnIO.
+  ; For unattended installs: /DRIVER also installs PawnIO, and /AMD accepts amd/EULA.txt and installs the AMD helper.
   ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/AMD" $2
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SecAmd}
+  ${EndIf}
   ClearErrors
   ${GetOptions} $1 "/DRIVER" $2
   ${IfNot} ${Errors}
@@ -178,6 +207,7 @@ Section "Uninstall"
   Delete "$INSTDIR\playscope.exe"
   Delete "$INSTDIR\WinSparkle.dll"
   Delete "$INSTDIR\PresentMon.exe"
+  Delete "$INSTDIR\playscope-amd.exe"
   RMDir /r "$INSTDIR\lhm"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"

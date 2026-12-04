@@ -21,16 +21,17 @@ PlayScope tracks gaming and network performance. A Windows tray app detects your
    | --- | --- | --- |
    | Frame rate (PresentMon) | FPS, 1% lows, frame times | Yes |
    | Sensors (LibreHardwareMonitor) | GPU temperature, clocks, power and fans | Yes |
+   | AMD tuning detection | Labels matches as stock, undervolted or overclocked on AMD cards | No |
    | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | No |
    | Start when I sign in | Starts in the system tray, without a Windows prompt each time | Yes |
 
-   PresentMon and LibreHardwareMonitor are inside the installer. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs. Some anti-cheat software may object to it, so it is your choice.
+   PresentMon and LibreHardwareMonitor are inside the installer. AMD tuning detection is a small separate program with its own [terms](amd/EULA.txt), which the installer shows if you tick it. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs. Some anti-cheat software may object to it, so it is your choice.
 3. PlayScope appears in the system tray and opens **Server settings** the first time. If you only want local monitoring, leave **Upload gaming and network performance** off and choose **Save settings**. To use a dashboard, see step 3 below.
 4. Start a Steam-installed game, The Finals or Call of Duty and join a match. Open the tray window to see the server and recent match statistics.
 
-PlayScope checks for a new version once a day, when no game is running, and asks before installing it. You can also choose **Check for updates** from the tray icon, or turn the daily check off in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data. It works once the repository is public.
+PlayScope checks for a new version once a day, when no game is running, and asks before installing it. You can also choose **Check for updates** from the tray icon, or turn the daily check off in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
 
-To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO.
+To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept, and PawnIO is listed separately because other tools may use it. For an unattended install, run `PlayScope-Setup.exe /S`, adding `/DRIVER` to include PawnIO, or `/AMD` to accept [the AMD helper's terms](amd/EULA.txt) and include it.
 
 Data stays in `C:\ProgramData\Hopwatch` for compatibility with earlier versions:
 
@@ -75,11 +76,7 @@ Edit `.env` before starting:
 - Set `INFLUX_ADMIN_TOKEN` to a long random value (for example, the output of `openssl rand -hex 32`).
 - For access from another PC, set `INFLUX_BIND_ADDRESS` and `WEB_BIND_ADDRESS` to the server's LAN IP. They default to `127.0.0.1` for local access. Allow the gaming PC through the server firewall on TCP 8086; allow dashboard clients on TCP 3060.
 
-**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope`, and the `latest` tag is the newest release. For a private package, log in with a GitHub account that has access and a personal access token (classic) with `read:packages`, following [GitHub's registry authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry):
-
-```sh
-docker login ghcr.io -u YOUR_GITHUB_USERNAME
-```
+**Choose an image source.** The registry image is `ghcr.io/johnwatso/playscope`, and the `latest` tag is the newest release. No sign-in is needed.
 
 You can also load the release's standalone **Linux AMD64** image without registry access:
 
@@ -136,8 +133,6 @@ The server listens on all interfaces; use your firewall to control access. Keep 
 ### Access and privacy
 
 The dashboard has no built-in login. Use it on a trusted LAN, or put it behind an authenticated HTTPS reverse proxy. Anyone who can open it can also see the write-only upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to stop that and enter the settings on each PC by hand. The Windows uploader currently supports plain HTTP only: keep the Influx write endpoint on a trusted LAN or VPN. Do not expose port 8086 directly to the internet. The web page loads nothing from other sites.
-
-The repository and release are currently private. Other people need GitHub repository access to download them, and package access to pull a private registry image. Publishing this release does not make the project public.
 
 ## 3. Connect the Windows app to the dashboard
 
@@ -213,7 +208,7 @@ On **Games**, charts space matches evenly by default. **By date** restores propo
 
 The Windows app owns tuning labels. **Auto** (the default for new settings) reads AMD ADLX once at match start in a separate process with a ten-second deadline. It detects active automatic GPU/VRAM overclock and GPU undervolt modes. When the driver exposes current and factory-default manual values, lower configured voltage means undervolt and higher maximum GPU/VRAM frequency means overclock. Both can be recorded together. The factory-settings check can confirm `stock`; otherwise the app reports a named preset, `custom tuning`, or `unknown` rather than guessing. The label describes GPU tuning, not CPU tuning, stability, or a measured performance benefit. Existing explicit labels remain manual until you select Auto and save.
 
-AMD detection is built into `playscope.exe` and does not require LibreHardwareMonitor or a separate helper download. It loads the installed AMD ADLX driver from the Windows system directory. Unsupported drivers, non-AMD GPUs, or multiple AMD discrete GPUs produce `unknown`. Older drivers may expose automatic modes but lack manual default values. Configured voltage/frequency values can be offsets on newer GPUs. Raw available settings, defaults, selected GPU and detection status appear in match diagnostics. Change tuning before starting a match; settings are a start-of-match snapshot and changes during a match are not tracked.
+AMD detection is a separate program, `playscope-amd.exe`, because AMD's SDK has its own terms. Tick **AMD tuning detection** in the installer to add it; without it, Auto records `unknown`. It does not need LibreHardwareMonitor. It loads the installed AMD ADLX driver from the Windows system directory. Unsupported drivers, non-AMD GPUs, or multiple AMD discrete GPUs produce `unknown`. Older drivers may expose automatic modes but lack manual default values. Configured voltage/frequency values can be offsets on newer GPUs. Raw available settings, defaults, selected GPU and detection status appear in match diagnostics. Change tuning before starting a match; settings are a start-of-match snapshot and changes during a match are not tracked.
 
 Manual tags (`stock`, `undervolt`, `overclock`, `overclock + undervolt`, or custom text) remain available in the app. The dashboard has no label editing API, editing key, password form or label database. Previous web overrides are ignored; recorded collector labels are shown for historical matches. An old `web-data` volume can be kept as a backup but is no longer used. The collector still needs its write-only InfluxDB token for telemetry uploads, and the dashboard uses its existing read-only token.
 
@@ -258,9 +253,10 @@ The Windows executable is cross-compiled on Linux/macOS using Rust, CMake, and M
 # macOS: brew install mingw-w64 cmake
 rustup target add x86_64-pc-windows-gnu
 scripts/build-windows.sh
+scripts/build-amd.sh   # optional AMD helper: downloads AMD's ADLX headers, under AMD's licence
 ```
 
-Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`. To pack it into `dist/PlayScope-Setup.exe`, install NSIS (Debian: `nsis`, Homebrew: `makensis`) and run `scripts/build-installer.sh`, which downloads PresentMon and LibreHardwareMonitor and checks them against fixed checksums. Use a fresh checkout if old CMake build caches contain paths from before the project rename.
+Output: `app/target/x86_64-pc-windows-gnu/release/playscope.exe`. To pack it into `dist/PlayScope-Setup.exe`, build the AMD helper too, install NSIS (Debian: `nsis`, Homebrew: `makensis`) and run `scripts/build-installer.sh`, which downloads PresentMon and LibreHardwareMonitor and checks them against fixed checksums. Use a fresh checkout if old CMake build caches contain paths from before the project rename.
 
 Collector logic tests can run on any Rust host:
 
@@ -280,3 +276,11 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md). Changes to the app, dashboar
 ## Compatibility and project history
 
 PlayScope was previously called Hopwatch (Windows client), Gamestats (dashboard), and PingPing (project folder). Existing data paths, CSV filenames, ETW sessions, the `hopwatch` bucket, and `hopwatch_match` / `hopwatch_second` measurement names remain compatible. Existing deployments are upgraded explicitly; creating a release does not change their containers, hostnames, or scheduled tasks.
+
+## Licence
+
+PlayScope is under the [MIT licence](LICENSE), with these exceptions:
+
+- `raven-src/` is [Raven](raven-src/NOTICE), under the Apache License 2.0, with its own third-party parts.
+- `playscope-amd.exe`, the optional AMD helper in releases, is built with AMD's ADLX SDK and has [its own agreement](amd/EULA.txt). Its source in `amd/` is MIT. AMD's SDK is not in this repository.
+- The installer includes [other programs](installer/THIRD-PARTY.txt) under their own licences.

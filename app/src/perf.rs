@@ -291,9 +291,10 @@ impl Session {
             })
         };
         let sh = shared.clone();
-        let amd = std::env::current_exe().ok().and_then(|exe| spawn_lines(Command::new(exe).arg("--probe-amd-tuning"), move |line| {
+        let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
+        let amd = amd_exe.exists().then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| {
             if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
-        }));
+        })).flatten();
         Session { pm, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0 }
     }

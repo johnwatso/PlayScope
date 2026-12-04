@@ -75,6 +75,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake nsis
           rustup target add x86_64-pc-windows-gnu
       - run: scripts/build-windows.sh
+      - run: scripts/build-amd.sh
       - run: scripts/build-installer.sh
       - uses: actions/upload-artifact@v4
         with:

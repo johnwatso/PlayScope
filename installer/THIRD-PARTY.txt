@@ -1,4 +1,9 @@
-The PlayScope installer includes these programs, unmodified:
+PlayScope itself is under the MIT licence (PlayScope-LICENSE.txt). It uses Raven (Raven-LICENSE and the files beside it).
+
+The optional AMD helper, playscope-amd.exe, is not under the MIT licence. It is built with AMD's ADLX SDK and has its own
+agreement (AMD-helper-EULA.txt, installed with it).
+
+The PlayScope installer also includes these programs, unmodified:
 
 PresentMon 2.6.0, by Intel. MIT licence (PresentMon-LICENSE.txt).
 https://github.com/GameTechDev/PresentMon/tree/v2.6.0

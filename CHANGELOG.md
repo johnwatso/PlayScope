@@ -6,6 +6,12 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-04
+
+PlayScope is now public, under the MIT licence.
+
+Updating from 0.5.1: download the new `compose.yaml`, and set `PLAYSCOPE_IMAGE` in `.env` to `ghcr.io/johnwatso/playscope:latest`. On each gaming PC, run `PlayScope-Setup.exe`.
+
 ### Dashboard
 
 #### Added
@@ -50,7 +56,7 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 - Starting PlayScope while it is already running shows its window instead of starting a second copy.
 - Steam games are recognised automatically, including those installed on other drives, so more than The Finals and Call of Duty can be recorded. No Steam login or API key is needed. Only games that send enough online traffic produce matches. This still needs checking on a Windows PC.
 - A name for each PC in Server settings (the Windows computer name by default), sent with every upload.
-- Automatic, read-only detection of AMD GPU overclocks and undervolts.
+- Automatic, read-only detection of AMD GPU overclocks and undervolts. This is an optional part of the installer with its own terms; without it, Auto records `unknown`.
 - Read-only PC details once per match: CPU, memory, Windows version, power plan and known tuning tools. Fan speeds are included where available.
 - A low-frequency background ping and received-packet totals, so packet loss can be shown as a percentage. This still needs checking on a Windows PC.
 

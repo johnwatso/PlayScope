@@ -13,6 +13,10 @@ function Install($options) {
 # As on a PC that still has the app from before the rename.
 $null = Register-ScheduledTask -TaskName Hopwatch -Action (New-ScheduledTaskAction -Execute cmd.exe)
 Install '/S /DRIVER'
+Check 'AMD helper left out unless its terms are accepted' (-not (Test-Path "$dir\playscope-amd.exe"))
+Install '/S /AMD'
+Check 'AMD helper runs, and says so when there is no AMD driver' ((& "$dir\playscope-amd.exe") -match "^info`ttuning_status=")
+Check 'AMD terms installed with it' (Test-Path "$dir\licenses\AMD-helper-EULA.txt")
 Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
 foreach ($f in 'playscope.exe', 'PresentMon.exe', 'WinSparkle.dll', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
   Check "$f installed" (Test-Path (Join-Path $dir $f))
@@ -57,6 +61,7 @@ Check 'stand-in app is running' ($null -ne $child -and -not $app.HasExited)
 Install '/S'
 Check 'running copy closed' ($app.HasExited)
 Check 'its helper closed' ($null -eq (Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue))
+Check 'AMD helper kept when updating' (Test-Path "$dir\playscope-amd.exe")
 Check 'sign-in task kept' ($null -ne (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
 Remove-Item "$dir\PresentMon.exe"
 Install '/S'
@@ -69,7 +74,7 @@ Set-Content "$history\matches.csv" 'kept'
 # _?= makes the uninstaller run in place, so it can be waited for. It can't delete itself that way.
 $p = Start-Process "$dir\uninstall.exe" -ArgumentList "/S _?=$dir" -Wait -PassThru
 Check 'uninstaller finished' ($p.ExitCode -eq 0)
-Check 'program removed' (-not (Test-Path "$dir\playscope.exe") -and -not (Test-Path "$dir\lhm"))
+Check 'program removed' (-not (Test-Path "$dir\playscope.exe") -and -not (Test-Path "$dir\playscope-amd.exe") -and -not (Test-Path "$dir\lhm"))
 Check 'sign-in task removed' ($null -eq (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
 Check 'registry entries removed' (-not (Test-Path $key) -and -not (Test-Path 'HKLM:\SOFTWARE\Classes\playscope'))
 Check 'match history kept' (Test-Path "$history\matches.csv")
