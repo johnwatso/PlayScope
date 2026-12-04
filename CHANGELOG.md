@@ -8,7 +8,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 🎨 Dashboard themes
 
-- Choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose accent, at the bottom of the dashboard. Choices are remembered in this browser. Charts change with the theme, including while watching live, and keep their colours independent of the accent.
+- Choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose accent, at the bottom of the dashboard. Choices are remembered in this browser. Hidden chart legends stay readable in both themes. Charts change with the theme, including while watching live, and keep their colours independent of the accent.
 
 ### 🕹️ In-game overlay
 

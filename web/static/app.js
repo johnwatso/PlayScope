@@ -173,26 +173,31 @@ const matchLink = (m) => href("match", m.id);
 
 // ---------- charts ----------
 let charts = [];
-let INK = { series: ["#338ced", "#e76624", "#00a888", "#d28e05"], muted: "#a0a7b4", line: "#2a2f39", text: "#e8eaee", raised: "#20242c" };
+let INK = { series: ["#338ced", "#e76624", "#00a888", "#d28e05"], muted: "#a0a7b4", inactive: "#87909f", line: "#2a2f39", text: "#e8eaee", raised: "#20242c" };
 function readInk() {
   const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), line: v("--line"), text: v("--text"), raised: v("--raised") };
+  INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), inactive: v("--inactive"), line: v("--line"), text: v("--text"), raised: v("--raised") };
 }
 /** Recolour mounted charts without fetching data or resetting the selected zoom. */
 function updateAppearance() {
   const previous = INK;
   readInk();
   charts.forEach((c) => {
-    const series = c.getOption().series.map((s) => {
+    const option = c.getOption();
+    const series = option.series.map((s) => {
       const slot = previous.series.indexOf(s.itemStyle?.color);
       const color = INK.series[slot] ?? INK.muted;
       return { itemStyle: { color }, ...(s.type === "line" ? { lineStyle: { color } } : {}) };
     });
     const base = chartOption([]);
-    c.setOption({ textStyle: base.textStyle, legend: { textStyle: base.legend.textStyle },
+    c.setOption({ textStyle: base.textStyle, legend: { textStyle: base.legend.textStyle, inactiveColor: INK.inactive },
       tooltip: { backgroundColor: INK.raised, borderColor: INK.line, textStyle: base.tooltip.textStyle, axisPointer: base.tooltip.axisPointer },
       xAxis: { axisLabel: base.xAxis.axisLabel, axisLine: base.xAxis.axisLine },
-      yAxis: { axisLabel: base.yAxis.axisLabel, splitLine: base.yAxis.splitLine }, series });
+      yAxis: { axisLabel: base.yAxis.axisLabel, splitLine: base.yAxis.splitLine }, series,
+      ...(option.toolbox?.some((t) => t.feature?.dataZoom) ? {
+        toolbox: { feature: { dataZoom: { brushStyle: { color: INK.line } } } },
+      } : {}),
+    });
   });
 }
 const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
@@ -204,7 +209,7 @@ function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, ...re
   return {
     animation: false, textStyle: { fontFamily: "system-ui, sans-serif", color: INK.muted },
     grid: { left: 4, right: 12, top: legend ? 34 : 10, bottom: 4, containLabel: true },
-    legend: { show: legend, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
+    legend: { show: legend, inactiveColor: INK.inactive, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
     tooltip: { trigger: "axis", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12 }, axisPointer: { lineStyle: { color: INK.muted } },
       valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–") },
     xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },

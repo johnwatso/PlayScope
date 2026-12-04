@@ -64,15 +64,15 @@ test('theme changes update mounted chart colours without replacing data or zoom'
   const result = json(`(() => {
     const original = INK;
     let patch;
-    const before = { series: [line("FPS", [100, 120], 0), bar("Low", [80, 90], 1)] };
+    const before = { toolbox: [{ feature: { dataZoom: {} } }], series: [line("FPS", [100, 120], 0), bar("Low", [80, 90], 1)] };
     charts = [{ getOption: () => before, setOption: (v) => { patch = v; } }];
     globalThis.document = { documentElement: {} };
     globalThis.getComputedStyle = () => ({ getPropertyValue: (k) => ({
-      "--s1": "blue", "--s2": "orange", "--muted": "grey", "--line": "silver", "--text": "black", "--raised": "white"
+      "--s1": "blue", "--s2": "orange", "--muted": "grey", "--inactive": "slategrey", "--line": "silver", "--text": "black", "--raised": "white"
     })[k] || "green" });
     updateAppearance();
     const result = { line: patch.series[0].lineStyle.color, bar: patch.series[1].itemStyle.color,
-      tooltip: patch.tooltip.backgroundColor, keys: Object.keys(patch), seriesKeys: Object.keys(patch.series[0]) };
+      tooltip: patch.tooltip.backgroundColor, inactive: patch.legend.inactiveColor, brush: patch.toolbox.feature.dataZoom.brushStyle.color, keys: Object.keys(patch), seriesKeys: Object.keys(patch.series[0]) };
     charts = []; INK = original;
     delete globalThis.document; delete globalThis.getComputedStyle;
     return result;
@@ -80,6 +80,8 @@ test('theme changes update mounted chart colours without replacing data or zoom'
   assert.equal(result.line, 'blue');
   assert.equal(result.bar, 'orange');
   assert.equal(result.tooltip, 'white');
+  assert.equal(result.inactive, 'slategrey');
+  assert.equal(result.brush, 'silver');
   assert.ok(!result.keys.includes('dataZoom'));
   assert.ok(!result.seriesKeys.includes('data'));
 });

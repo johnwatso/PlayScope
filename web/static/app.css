@@ -1,7 +1,7 @@
 /* One system: six text sizes, two surfaces, two radii. Colour marks data or status, nothing else. */
 :root {
   --bg: #0f1115; --panel: #16191f; --raised: #20242c; --line: #2a2f39;
-  --text: #e8eaee; --muted: #a0a7b4; --link: #8cbcf5;
+  --text: #e8eaee; --muted: #a0a7b4; --inactive: #87909f; --link: #8cbcf5;
   --good: #4cc38a; --warn: #e0a53a; --bad: #f07575;
   --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; /* chart series, in order; app.js reads these */
   --xs: 12px; --sm: 13px; --md: 14px; --lg: 16px; --xl: 22px; --num: 26px;
@@ -11,7 +11,7 @@
 /* Chart colours keep their meaning independently of the chosen accent. */
 :root[data-theme="light"] {
   --bg: #f5f6f8; --panel: #ffffff; --raised: #e9edf3; --line: #cbd2dc;
-  --text: #202631; --muted: #535f70; --link: #165eac;
+  --text: #202631; --muted: #535f70; --inactive: #657184; --link: #165eac;
   --good: #167448; --warn: #936000; --bad: #bb303b;
   --s1: #176bc1; --s2: #bc4d12; --s3: #007e67; --s4: #936600;
   color-scheme: light;
