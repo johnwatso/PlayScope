@@ -123,6 +123,33 @@ pub fn recent(matches_csv: &str, cutoff: &str) -> Vec<Recent> {
     out
 }
 
+/// Matches with a longer break than this between them belong to different sessions.
+const SESSION_BREAK_MINUTES: f64 = 120.0;
+
+/// The latest session: the newest matches, up to the first long break. `clock` turns a start into minutes.
+pub fn session(recent: &[Recent], clock: impl Fn(&str) -> Option<f64>) -> &[Recent] {
+    let joined = recent.windows(2).take_while(|pair| match (clock(&pair[0].start), clock(&pair[1].start)) {
+        (Some(later), Some(earlier)) => later - (earlier + pair[1].minutes) <= SESSION_BREAK_MINUTES,
+        _ => false,
+    }).count();
+    &recent[..recent.len().min(joined + 1)]
+}
+
+/// Each game's matches, the game played last first.
+pub fn by_game(recent: &[Recent]) -> Vec<(&str, Vec<&Recent>)> {
+    let mut out: Vec<(&str, Vec<&Recent>)> = Vec::new();
+    for m in recent {
+        match out.iter_mut().find(|(game, _)| *game == m.game) { Some((_, list)) => list.push(m), None => out.push((&m.game, vec![m])) }
+    }
+    out
+}
+
+/// Longer matches count for more. None if no match has a frame rate.
+pub fn average_fps<'a>(matches: impl IntoIterator<Item = &'a Recent>) -> Option<f64> {
+    let (sum, minutes) = matches.into_iter().filter_map(|m| Some((m.fps?, m.minutes.max(0.1)))).fold((0.0, 0.0), |(s, t), (fps, min)| (s + fps * min, t + min));
+    (minutes > 0.0).then(|| sum / minutes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +234,23 @@ mod tests {
         let t = "time,x\n2026-11-14 10:00:00,old\n2026-11-15 09:00:00,edge\n2026-11-21 16:00:00,new\n";
         assert_eq!(prune(t, "2026-11-15 09:00:00"), "time,x\n2026-11-15 09:00:00,edge\n2026-11-21 16:00:00,new\n");
         assert_eq!(prune("2026-11-01 10:00:00  log line\n", "2026-11-15 00:00:00"), ""); // headerless log
+    }
+
+    #[test]
+    fn sessions_games_and_averages() {
+        let m = |start: &str, game: &str, minutes: f64, fps: Option<f64>| Recent { start: start.into(), game: game.into(), minutes, stalls: 0, lost: 0, fps };
+        let clock = |s: &str| s.parse::<f64>().ok();
+        // 60 minutes' break, then 120 (still the same session), then 121.
+        let list = [m("1000", "A", 10.0, Some(100.0)), m("920", "B", 20.0, None), m("790", "A", 10.0, Some(200.0)), m("659", "A", 10.0, Some(50.0))];
+        assert_eq!(session(&list, clock).len(), 3);
+        assert_eq!(session(&list[..1], clock).len(), 1);
+        assert!(session(&[], clock).is_empty());
+        assert_eq!(session(&[m("bad", "A", 1.0, None), m("1", "A", 1.0, None)], clock).len(), 1);
+        let games = by_game(&list);
+        assert_eq!(games.iter().map(|(g, l)| (*g, l.len())).collect::<Vec<_>>(), [("A", 3), ("B", 1)]);
+        assert_eq!(average_fps(&list[..3]), Some(150.0));
+        assert_eq!(average_fps([&m("1", "A", 30.0, Some(100.0)), &m("2", "A", 10.0, Some(200.0))]), Some(125.0));
+        assert_eq!(average_fps(&list[1..2]), None);
     }
 
     #[test]

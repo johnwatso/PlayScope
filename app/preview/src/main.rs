@@ -34,13 +34,20 @@ fn main() {
         row("Modern Warfare 4", "Yesterday 22:10 · 9 min", "164 fps", 1), row("Modern Warfare 4", "Yesterday 21:55 · 11 min", "168 fps", 0),
         row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0)];
     let idle = View { dot: GREY, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
-        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, setup: false, idle: true, history: false };
+        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
     let chart = (0..CHART_SECONDS).map(|i| Some(185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 })).collect();
     let playing = View { dot: GREEN, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
         live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart }), idle: false,
         ..idle.clone() };
     let full: Vec<Row> = recent.iter().cycle().take(ROWS).cloned().collect();
-    let history = View { history: true, recent: full, ..idle.clone() };
+    // Pictures of games aren't PlayScope's to publish, so they are only used from a second folder, if given: finals.jpg and cod.jpg.
+    let art = |file: &str| std::env::args().nth(2).map(|d| std::path::Path::new(&d).join(file)).filter(|p| p.is_file());
+    let game = |name: &str, summary: &str, fps, art, count: usize| Game { name: name.into(), summary: summary.into(), fps, art,
+        matches: (0..count).map(|i| (i % 5 != 3, format!("Today 20:{i:02} · 12 min · 187 fps · No lag spikes"))).collect() };
+    let history = View { history: true, recent: full, week: "48 matches in 7 days · 9 h 12 min".into(),
+        recap: Some(Recap { when: "Last session · Today".into(), summary: "4 matches, 46 min".into(), fps: Some(178.0), spikes: 4, smooth: 2 }),
+        shelf: vec![game("The Finals", "36 matches · 7 h 20 min", Some(189.0), art("finals.jpg"), SQUARES), game("Modern Warfare 4", "9 matches · 1 h 24 min", Some(166.0), art("cod.jpg"), 9),
+            game("A Game With A Very Long Name Indeed", "3 matches · 28 min", None, None, 3)], ..idle.clone() };
     let waiting = View { dot: AMBER, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
     let first = View { recent: vec![], week: String::new(), upload: (GREY, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
     let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
@@ -55,6 +62,12 @@ fn main() {
                 capture(main.window, &format!("{dir}/playing-appearing.tga"));
             }
             save(main.window, &format!("{dir}/{name}.tga"));
+            if name == "recent-matches" {
+                Rwindow_inject_mouse_move(main.window, 200.0, 300.0);
+                for _ in 0..40 { Rwindow_inject_mouse_wheel(main.window, 0.0, -3.0); Rwait_frame(0.02); }
+                save(main.window, &format!("{dir}/recent-matches-scrolled.tga"));
+                Rwindow_inject_mouse_move(main.window, 1.0, 1.0);
+            }
             if name == "playing" {
                 let (mut x, mut y, mut w, mut h, mut px, mut py) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 let chart = widget_find(main.window, "chart");

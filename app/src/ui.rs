@@ -12,6 +12,9 @@ pub type Rgb = (f32, f32, f32);
 /// How many recent matches fit: in their own pane, under the header, and with a match or the setup card there too.
 pub const ROWS: usize = 10;
 const ROWS_HEADER: usize = 7;
+/// How many games fit on the shelf, and the matches shown as squares for each.
+pub const GAMES: usize = 6;
+pub const SQUARES: usize = 34; // two rows
 const ROWS_PLAYING: usize = 2;
 const ROWS_SETUP: usize = 4;
 pub const CHART_SECONDS: usize = 120;
@@ -23,6 +26,8 @@ pub struct View {
     pub subtitle: String,
     pub live: Option<Live>,
     pub recent: Vec<Row>, // newest first
+    pub recap: Option<Recap>, // with the recent matches open
+    pub shelf: Vec<Game>,     // the same
     pub week: String,
     pub upload: (Rgb, String),
     pub dashboard: bool, // there is one to open
@@ -49,6 +54,25 @@ pub struct Live {
 #[derive(Clone, PartialEq)]
 pub struct Row { pub game: String, pub when: String, pub fps: String, pub network: String, pub network_color: Rgb }
 
+/// The latest session.
+#[derive(Clone, PartialEq)]
+pub struct Recap { pub when: String, pub summary: String, pub fps: Option<f64>, pub spikes: u64, pub smooth: usize }
+
+/// A game and its matches in the last 7 days.
+#[derive(Clone, PartialEq)]
+pub struct Game {
+    pub name: String,
+    pub summary: String,
+    pub fps: Option<f64>,
+    pub art: Option<std::path::PathBuf>,
+    pub matches: Vec<(bool, String)>, // oldest first, at most SQUARES: without lag spikes, and what it says when pointed at
+}
+
+/// Behind the initials of a game without a picture.
+const TILES: [Rgb; 5] = [(0.36, 0.16, 0.10), (0.15, 0.22, 0.29), (0.24, 0.20, 0.54), (0.03, 0.31, 0.25), (0.44, 0.17, 0.07)];
+
+fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect::<String>().to_uppercase() }
+
 const MUTED: &str = "#A6ADB9";
 
 /// Windows 11's dark look, with PlayScope's green (GREEN) for buttons and switches instead of blue.
@@ -64,6 +88,23 @@ fn main_xml() -> String {
         <VBox Spacing="1" Slot.Fill="1"><Label Name="row{i}.game" Text="" TextSize="14"/><Label Name="row{i}.when" Text="" TextSize="12" Color="{MUTED}"/></VBox>
         <VBox Spacing="1"><Label Name="row{i}.fps" Text="" TextSize="14" Slot.HAlign="Right"/><Label Name="row{i}.network" Text="" TextSize="12" Slot.HAlign="Right"/></VBox>
       </HBox>"##, delay = i as f64 * 0.04)).collect();
+    let squares = |game: usize| (0..SQUARES).map(|i| format!(r##"<Border Name="game{game}.{i}" CornerRadius="3" Visibility="Collapsed"><Spacer Width="12" Height="12"/></Border>"##)).collect::<String>();
+    let shelf: String = (0..GAMES).map(|i| format!(r##"
+      <Border Name="game{i}" CornerRadius="8" Background="#FFFFFF0D" Padding="12" Visibility="Collapsed" Appear="FlyUp" AppearDelay="{delay:.2}">
+        <HBox Spacing="14">
+          <Overlay Slot.VAlign="Top">
+            <Border Name="game{i}.tile" CornerRadius="6"><Spacer Width="72" Height="108"/></Border>
+            <Label Name="game{i}.initials" Text="" TextSize="24" Slot.HAlign="Center" Slot.VAlign="Center"/>
+            <Image Name="game{i}.art" Width="72" Height="108" CornerRadius="6" Stretch="Fill"/>
+          </Overlay>
+          <VBox Spacing="2" Slot.Fill="1">
+            <Label Name="game{i}.name" Text="" TextSize="16"/>
+            <Label Name="game{i}.summary" Text="" TextSize="12" Color="{MUTED}"/>
+            <HBox Spacing="6"><Label Name="game{i}.fps" Text="" TextSize="20"/><Label Name="game{i}.unit" Text="average fps" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/></HBox>
+            <WrapBox Spacing="4" Slot.Padding="0,4,0,0">{squares}</WrapBox>
+          </VBox>
+        </HBox>
+      </Border>"##, delay = 0.06 + i as f64 * 0.06, squares = squares(i))).collect();
     format!(r##"
 <Window Title="PlayScope" Width="440" Height="640" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="16" Slot.Padding="20">
@@ -116,9 +157,21 @@ fn main_xml() -> String {
       <Label Text="Recent matches" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
       <Label Name="week" Text="" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/>
     </HBox>
-    <Border Name="rows" CornerRadius="8" Background="#FFFFFF0D" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
-    <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Color="{MUTED}" Wrap="true"/>
-    <Spacer Name="space" Slot.Fill="1"/>
+    <ScrollBox Name="list" Slot.Fill="1">
+      <VBox Spacing="10">
+        <Border Name="recap" CornerRadius="8" Background="#3DD68C24" Padding="16" Visibility="Collapsed" Appear="FlyUp">
+          <VBox Spacing="2">
+            <Label Name="recap.when" Text="" TextSize="12" Color="#7FE3B4"/>
+            <Label Name="recap.summary" Text="" TextSize="22"/>
+            <HBox Spacing="8" Slot.Padding="0,8,0,0">{recap_fps}{recap_spikes}{recap_smooth}</HBox>
+          </VBox>
+        </Border>
+        {shelf}
+        <Label Name="latest" Text="Latest matches" TextSize="14" Slot.Padding="0,6,0,0" Visibility="Collapsed"/>
+        <Border Name="rows" CornerRadius="8" Background="#FFFFFF0D" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
+        <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Color="{MUTED}" Wrap="true"/>
+      </VBox>
+    </ScrollBox>
     <HBox Spacing="8">
       <Border Name="upload.dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
       <Label Name="upload" Text="" TextSize="12" Color="{MUTED}" Slot.Fill="1" Slot.VAlign="Center"/>
@@ -127,7 +180,8 @@ fn main_xml() -> String {
     </HBox>
   </VBox>
 </Window>"##, fps = tile("fps", "FPS"), low = tile("low", "1% low"), gpu = tile("gpu", "GPU"), cpu = tile("cpu", "CPU"),
-        ping = tile("ping", "Ping"), spikes = tile("spikes", "Lag spikes"), loss = tile("loss", "Packet loss"))
+        ping = tile("ping", "Ping"), spikes = tile("spikes", "Lag spikes"), loss = tile("loss", "Packet loss"),
+        recap_fps = tile("recap.fps", "Average FPS"), recap_spikes = tile("recap.spikes", "Lag spikes"), recap_smooth = tile("recap.smooth", "Smooth matches"))
 }
 
 const SETTINGS_SIZE: (i32, i32, i32) = (480, 632, 932); // width, height, height with the connection details open
@@ -255,7 +309,7 @@ pub fn clock(seconds: u64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-pub struct Main { pub window: Rid, shown: Option<View> }
+pub struct Main { pub window: Rid, shown: Option<View>, art: std::collections::HashMap<std::path::PathBuf, Rid> }
 
 impl Main {
     pub fn create() -> Self {
@@ -284,7 +338,7 @@ impl Main {
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
         }
-        Main { window, shown: None }
+        Main { window, shown: None, art: Default::default() }
     }
 
     pub fn update(&mut self, view: View) {
@@ -297,7 +351,7 @@ impl Main {
             let home = view.idle && !view.history;
             show(find("header"), !view.idle);
             show(find("home"), home);
-            show(find("space"), !home);
+            show(find("list"), !home);
             set_label(find("home.title"), &view.title);
             set_label(find("home.subtitle"), &view.subtitle);
             set_label(find("home.week"), &view.week);
@@ -328,6 +382,43 @@ impl Main {
                 Rplot_set_axis_range(chart, R_PLOT_X, 0.0, (CHART_SECONDS - 1) as f64);
                 Rplot_set_axis_range(chart, R_PLOT_Y, 0.0, (l.chart.iter().flatten().cloned().fold(0.0, f64::max) * 1.15).max(30.0));
             }
+            show(find("recap"), view.recap.is_some());
+            if let Some(r) = &view.recap {
+                set_label(find("recap.when"), &r.when);
+                set_label(find("recap.summary"), &r.summary);
+                number("recap.fps", r.fps, "");
+                set_label(find("recap.spikes"), &r.spikes.to_string());
+                color("recap.spikes", if r.spikes > 0 { AMBER } else { WHITE });
+                set_label(find("recap.smooth"), &r.smooth.to_string());
+            }
+            for i in 0..GAMES {
+                let part = |name: &str| find(&format!("game{i}{name}"));
+                let game = view.shelf.get(i);
+                show(part(""), game.is_some());
+                let Some(game) = game else { continue };
+                set_label(part(".name"), &shorten(&game.name, 28));
+                set_label(part(".summary"), &game.summary);
+                show(part(".fps"), game.fps.is_some());
+                show(part(".unit"), game.fps.is_some());
+                set_label(part(".fps"), &game.fps.map_or(String::new(), |f| format!("{f:.0}")));
+                let art = game.art.as_ref().map_or(R_INVALID_ID, |path| *self.art.entry(path.clone())
+                    .or_insert_with(|| Rtexture_create_from_file(cstr(&path.to_string_lossy()).as_ptr())));
+                show(part(".art"), art != R_INVALID_ID);
+                if art != R_INVALID_ID { Rimage_set_texture(part(".art"), art) }
+                set_label(part(".initials"), &initials(&game.name));
+                let (r, g, b) = TILES[game.name.bytes().map(usize::from).sum::<usize>() % TILES.len()];
+                Rborder_set_background(part(".tile"), r, g, b, 1.0);
+                for n in 0..SQUARES {
+                    let square = part(&format!(".{n}"));
+                    show(square, n < game.matches.len());
+                    if let Some((smooth, text)) = game.matches.get(n) {
+                        let (r, g, b) = if *smooth { GREEN } else { AMBER };
+                        Rborder_set_background(square, r, g, b, 1.0);
+                        Rwidget_set_tooltip(square, cstr(text).as_ptr());
+                    }
+                }
+            }
+            show(find("latest"), view.history && !view.recent.is_empty());
             let setup = view.setup && view.live.is_none() && !view.history;
             show(find("setup"), setup);
             let fits = if home { 0 } else if view.history { ROWS } else if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS_HEADER };

@@ -15,7 +15,7 @@ scripts/build-installer.sh   # dist/PlayScope-Setup.exe
 
 The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
 
-`scripts/preview-ui.sh FOLDER` draws the app's windows on a Mac with made-up data and saves them as pictures. `docs/window.png` is one of them.
+`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data and saves them as pictures. `docs/window.png` is one of them.
 
 `raven-src/` is [Raven](https://github.com/oscar-soirey/Raven) 0.3.1 (tag `v0.3.1`), unchanged except that the 5 MB `tools/designer/images/SplashScreenNew.psd` is left out. To update it, replace the whole folder with a newer tag, run `cargo update -p raven-gui` in `app/` and `app/preview/`, and compare the pictures from `preview-ui.sh` before and after.
 

@@ -478,8 +478,37 @@ fn minutes(m: f64) -> String {
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
 }
 
+fn spikes(n: u64) -> String { match n { 0 => "No lag spikes".into(), 1 => "1 lag spike".into(), n => format!("{n} lag spikes") } }
+fn matches(n: usize) -> String { if n == 1 { "1 match".into() } else { format!("{n} matches") } }
+
+/// The latest session, and each game with its picture from Steam.
+fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
+    let time = |start: &str| chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S").ok();
+    let session = week::session(recent, |start| time(start).map(|t| t.and_utc().timestamp() as f64 / 60.0));
+    let total = |list: &mut dyn Iterator<Item = &week::Recent>| minutes(list.map(|m| m.minutes).sum());
+    let recap = session.last().map(|first| ui::Recap {
+        when: when(&first.start).split(' ').next().map(|day| format!("Last session · {day}")).unwrap_or_default(),
+        summary: format!("{}, {}", matches(session.len()), total(&mut session.iter())),
+        fps: week::average_fps(session),
+        spikes: session.iter().map(|m| m.stalls).sum(),
+        smooth: session.iter().filter(|m| m.stalls == 0).count(),
+    });
+    let mut steam = steam::Catalog::default();
+    steam.refresh();
+    let shelf = week::by_game(recent).into_iter().take(ui::GAMES).map(|(game, list)| ui::Game {
+        name: game.into(),
+        summary: format!("{} · {}", matches(list.len()), total(&mut list.iter().copied())),
+        fps: week::average_fps(list.iter().copied()),
+        art: steam.artwork(game),
+        matches: list.iter().take(ui::SQUARES).rev().map(|m| (m.stalls == 0,
+            format!("{} · {}{} · {}", when(&m.start), minutes(m.minutes), m.fps.map_or(String::new(), |f| format!(" · {f:.0} fps")), spikes(m.stalls)))).collect(),
+    }).collect();
+    (recap, shelf)
+}
+
 fn view(s: &Status, dashboard: bool, setup: bool, history: bool) -> ui::View {
     let idle = !s.error && s.game.is_none();
+    let (recap, shelf) = if history && idle { history_view(&s.recent) } else { Default::default() };
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
         (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
         (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
@@ -495,13 +524,13 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: bool) -> ui::View {
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
     ui::View {
-        dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup, idle, history: history && idle,
+        recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup, idle, history: history && idle,
         week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
         recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
             game: m.game.clone(),
             when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
             fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
-            network: match m.stalls { 0 => "No lag spikes".into(), 1 => "1 lag spike".into(), n => format!("{n} lag spikes") },
+            network: spikes(m.stalls),
             network_color: if m.stalls > 0 { ui::AMBER } else { ui::GREY },
         }).collect(),
     }

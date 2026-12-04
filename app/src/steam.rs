@@ -101,7 +101,7 @@ fn libraries(root: &Path, contents: &str) -> Vec<PathBuf> {
 }
 
 #[derive(Debug)]
-struct Game { directory: String, name: String }
+struct Game { directory: String, name: String, app: String }
 
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase()
@@ -118,12 +118,14 @@ fn manifest(library: &Path, contents: &str) -> Option<Game> {
     // The existing CSV readers use comma-separated fields without quoting.
     let name = name.replace([',', '"', '\r', '\n'], " ").trim().to_string();
     if name.is_empty() { return None }
-    Some(Game { directory: normalized(&library.join("steamapps").join("common").join(install)), name })
+    let app = text(state, "appid").unwrap_or_default();
+    Some(Game { app, directory: normalized(&library.join("steamapps").join("common").join(install)), name })
 }
 
 #[derive(Default)]
 pub struct Catalog {
     games: Vec<Game>,
+    roots: Vec<PathBuf>,
     refreshed: Option<Instant>,
 }
 
@@ -152,6 +154,28 @@ impl Catalog {
         // Prefer the most specific directory in case installs are nested.
         games.sort_by_key(|g| std::cmp::Reverse(g.directory.len()));
         self.games = games;
+        self.roots = roots.to_vec();
+    }
+
+    /// The tall picture Steam keeps of a game for its library, if it has one. Nothing is downloaded.
+    pub fn artwork(&self, game: &str) -> Option<PathBuf> {
+        let app = match game {
+            // PlayScope's own names for these.
+            "The Finals" => "2073850",
+            "Modern Warfare 4" => "1938090", // the Call of Duty app, which starts it
+            _ => self.games.iter().find(|g| g.name == game)?.app.as_str(),
+        };
+        if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) { return None }
+        self.roots.iter().find_map(|root| {
+            let cache = root.join("appcache/librarycache");
+            let folder = cache.join(app);
+            let inside = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir());
+            // Steam has moved and renamed these over the years.
+            std::iter::once(folder.clone()).chain(inside)
+                .flat_map(|dir| [dir.join("library_capsule.jpg"), dir.join("library_600x900.jpg")])
+                .chain(Some(cache.join(format!("{app}_library_600x900.jpg"))))
+                .find(|file| file.is_file())
+        })
     }
 
     pub fn game_for_path(&self, exe: &Path) -> Option<&str> {
@@ -255,6 +279,23 @@ mod tests {
             "\"appstate\" { \"Name\" \"遊戲, \\\"Deluxe\\\"\nEdition\" \"InstallDir\" \"遊戲\" }").unwrap();
         assert_eq!(game.name, "遊戲   Deluxe  Edition");
         assert_eq!(parse("// comment at EOF").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn finds_artwork_where_steam_keeps_it() {
+        let root = std::env::temp_dir().join(format!("playscope-art-{}", std::process::id()));
+        let cache = root.join("appcache/librarycache");
+        std::fs::create_dir_all(cache.join("2073850/bde08")).unwrap();
+        std::fs::create_dir_all(cache.join("730")).unwrap();
+        let game = |name: &str, app: &str| Game { directory: String::new(), name: name.into(), app: app.into() };
+        let catalog = Catalog { games: vec![game("Counter-Strike 2", "730"), game("Old", "10"), game("Bad", "../730")], roots: vec![root.clone()], refreshed: None };
+        assert_eq!(catalog.artwork("The Finals"), None);
+        for (name, file) in [("The Finals", "2073850/bde08/library_capsule.jpg"), ("Counter-Strike 2", "730/library_600x900.jpg"), ("Old", "10_library_600x900.jpg")] {
+            std::fs::write(cache.join(file), "x").unwrap();
+            assert_eq!(catalog.artwork(name), Some(cache.join(file)));
+        }
+        assert_eq!((catalog.artwork("Bad"), catalog.artwork("Not installed")), (None, None));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
