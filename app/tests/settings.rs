@@ -48,4 +48,26 @@ mod connection_tests {
             server.join().unwrap();
         }
     }
+    #[test]
+    fn notices_a_bad_server_before_the_first_match_and_settings_that_work() {
+        let dir=std::env::temp_dir().join(format!("playscope-push-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save=|c: &push::Config| std::fs::write(dir.join("push.ini"),format!("url=http://127.0.0.1:{}\norg=test org\nbucket=hopwatch\ntoken=test-token\n",c.port)).unwrap();
+        let (refuses,first)=response(401);
+        save(&refuses);
+        let pusher=push::Pusher::start(dir.clone(),|_| {});
+        let wait=|good: &dyn Fn(&push::State)->bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); good(&pusher.state.lock().unwrap()) });
+        assert!(wait(&|s| s.enabled && s.refused()));
+        first.join().unwrap();
+        // Saving new settings tries them at once, without waiting for the usual 30 seconds.
+        let (accepts,second)=response(204);
+        save(&accepts);
+        assert!(wait(&|s| s.enabled && s.error.is_empty()));
+        second.join().unwrap();
+        // Nothing is listening on this port any more.
+        let closed=std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        save(&push::Config { port: closed, ..accepts });
+        assert!(wait(&|s| s.error.starts_with("Can't reach") && !s.refused()));
+        let _=std::fs::remove_dir_all(&dir);
+    }
 }

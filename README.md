@@ -25,7 +25,7 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 
 1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
-3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**.
+3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, and it says whether it connected.
 
 Now play an online match. Steam games are recognised automatically. Repeat on each gaming PC, giving each its own name.
 

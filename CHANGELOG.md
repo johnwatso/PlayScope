@@ -6,6 +6,12 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+### Windows app
+
+#### Fixed
+
+- It said "Connected" before it had tried the server, so a blocked port or wrong token went unnoticed until after a match. It now checks when it starts and when you save, and says what is wrong.
+
 ## 0.7.0 - 2026-12-04
 
 Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is in `compose.yaml`. To get it, run the README's install command on the server. It finds your dashboard and keeps your matches and `.env`. If you download `compose.yaml` by hand instead and had turned automatic updates off, add `AUTO_UPDATE=0` to `.env` first.

@@ -484,6 +484,7 @@ fn view(s: &Status, dashboard: bool, setup: bool) -> ui::View {
         (false, ..) => (ui::GREY, "Saved on this PC".into()),
         (_, true, 0) => (ui::GREEN, "Connected".into()),
         (_, true, _) => (ui::GREEN, "Sending…".into()),
+        _ if s.push.refused() => (ui::RED, "Server refused, see Settings".into()),
         _ => (ui::RED, "Can't reach server".into()),
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
@@ -534,7 +535,8 @@ fn save_settings() {
     match form.save(&data_dir().join("push.ini")) {
         Ok(()) => {
             ui::show_setup(SETTINGS_WINDOW.load(Ordering::Relaxed), !form.enabled);
-            settings_message("Saved.")
+            settings_message("Saved.");
+            if form.enabled { test_settings(true) }
         }
         Err(error) => {
             ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
@@ -543,7 +545,8 @@ fn save_settings() {
     }
 }
 
-fn test_settings() {
+/// Tries the server with what is in the form, and says how it went.
+fn test_settings(saved: bool) {
     let receiver = SETTINGS_TEST.get_or_init(Default::default);
     if receiver.lock().unwrap().is_some() { return }
     let form = settings_form();
@@ -557,7 +560,9 @@ fn test_settings() {
     settings_message("Testing server access…");
     std::thread::spawn(move || {
         let result = match push::test_connection(&config) {
+            Ok(()) if saved => "Saved. This PC is connected. Play a match and it appears on your dashboard.".into(),
             Ok(()) => format!("{} works. Choose Save to use it.", form.url.trim()),
+            Err(error) if saved => format!("Saved, but not connected. {error}"),
             Err(error) => error,
         };
         let _ = tx.send(result);
@@ -769,7 +774,7 @@ fn main() {
         action_bind("settings.open", |_, _| show_settings());
         action_bind("dashboard.open", |_, _| open_dashboard());
         action_bind("settings.save", |_, _| save_settings());
-        action_bind("settings.test", |_, _| test_settings());
+        action_bind("settings.test", |_, _| test_settings(false));
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
         action_bind("setup.skip", |_, _| skip_setup());
         if needs_setup() { Rwindow_show(window) }

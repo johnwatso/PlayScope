@@ -47,8 +47,8 @@ To do it yourself, open **Settings** from the tray menu:
 
 1. Turn on **Send matches to my dashboard** and set **Name of this PC**. Every PC needs a different name.
 2. Open **Connection details** and enter the InfluxDB address, organization, bucket and write-only token. The address is usually port 8086, not the dashboard's.
-3. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match.
-4. Choose **Save**. This takes effect within seconds.
+3. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match. So does each start of the app.
+4. Choose **Save**. It takes effect within seconds and says whether the server answered.
 
 Matches recorded before you connect are not uploaded.
 
@@ -110,7 +110,8 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
 - **No FPS or sensors:** check that their parts are installed, look in `hopwatch-log.txt` and `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
-- **Uploads failing:** the PlayScope window says if it can't reach the server, and keeps matches until it can. Check the address, firewall, organization, bucket and token. Uploads resume once the settings are right.
+- **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows port 8086.
+- **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
 
 ## Without the installer
 

@@ -97,7 +97,7 @@ pub fn test_connection(config: &Config) -> Result<(), String> {
         } else if error.starts_with("HTTP 404") {
             "Server or bucket not found. Check the InfluxDB URL, organization, and bucket.".into()
         } else {
-            format!("Connection failed: {error}")
+            format!("Can't reach {}:{} ({error}). Check that the server is on and its firewall allows port {}.", config.host, config.port, config.port)
         }
     })
 }
@@ -105,6 +105,11 @@ pub fn test_connection(config: &Config) -> Result<(), String> {
 /// What the window shows, e.g. "Live push: on" / "Live push: 1,234 rows queued (server unreachable)".
 #[derive(Clone, Default, PartialEq)]
 pub struct State { pub enabled: bool, pub queued: u64, pub error: String }
+
+impl State {
+    /// The server answered, but said no: a wrong token, organization or bucket.
+    pub fn refused(&self) -> bool { ["HTTP 4", "Authorization failed", "Server or bucket"].iter().any(|e| self.error.starts_with(e)) }
+}
 
 pub struct Pusher { tx: Sender<String>, pub state: Arc<Mutex<State>> }
 
@@ -126,6 +131,8 @@ fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
     let mut pending: Vec<String> = Vec::new();
     let mut last_err = String::new();
     let mut next_try = Instant::now();
+    let mut seen: Option<Config> = None;
+    let mut works = false; // these settings have reached the server since the last failure
     let mut last_flush = Instant::now();
     loop {
         // Rows arrive every second during a match, so flush on a 2 s clock, not on a quiet gap.
@@ -140,8 +147,14 @@ fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
         let Some(cfg) = cfg else {
             pending.clear(); // push is off: nothing to keep
             *state.lock().unwrap() = State::default();
+            seen = None;
             continue;
         };
+        if seen.as_ref() != Some(&cfg) {
+            seen = Some(cfg.clone());
+            works = false;
+            next_try = Instant::now();
+        }
         // Tag before sending or parking on disk. Rows already in the queue were tagged when they were parked.
         for l in &mut pending { *l = with_pc(l, &cfg.pc) }
         let mut err = String::new();
@@ -166,7 +179,10 @@ fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
                     Err((true, e)) => err = e,
                 }
             }
-            if !err.is_empty() { next_try = Instant::now() + Duration::from_secs(30) }
+            // Without this, a wrong token or blocked port would look fine until the first match.
+            if err.is_empty() && !works { err = test_connection(&cfg).err().unwrap_or_default() }
+            works = err.is_empty();
+            if !works { next_try = Instant::now() + Duration::from_secs(30) }
         } else {
             err = last_err.clone(); // still backing off: nothing new to report
         }
