@@ -1,20 +1,46 @@
+# PlayScope dashboard. In a folder of its own, run: docker compose up -d
+# Then open http://YOUR_SERVER_IP:3060. Nothing needs changing. Settings can go in a .env file: see .env.example.
 name: playscope
 services:
+  # Runs once: makes up the database's password and admin token, or takes yours from .env.
+  secrets:
+    image: influxdb:2.7
+    restart: "no"
+    environment:
+      PASSWORD: ${INFLUX_ADMIN_PASSWORD:-}
+      TOKEN: ${INFLUX_ADMIN_TOKEN:-}
+    volumes:
+      - secrets:/secrets
+    entrypoint: ["bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        umask 077
+        keep() {
+          if [ -s "/secrets/$$1" ]; then return; fi # the database keeps the ones it started with
+          printf %s "$${2:-$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}" > "/secrets/$$1.new"
+          mv "/secrets/$$1.new" "/secrets/$$1"
+        }
+        keep password "$$PASSWORD"
+        keep token "$$TOKEN"
   influxdb:
     image: influxdb:2.7
     restart: unless-stopped
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
     ports:
-      - "${INFLUX_BIND_ADDRESS:-127.0.0.1}:8086:8086"
+      - "${INFLUX_BIND_ADDRESS:-0.0.0.0}:8086:8086"
     environment:
       DOCKER_INFLUXDB_INIT_MODE: setup
       DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_ADMIN_USER:-admin}
-      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_ADMIN_PASSWORD:?Set INFLUX_ADMIN_PASSWORD in .env}
+      DOCKER_INFLUXDB_INIT_PASSWORD_FILE: /secrets/password
       DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-home}
       DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-hopwatch}
-      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_ADMIN_TOKEN:?Set INFLUX_ADMIN_TOKEN in .env}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN_FILE: /secrets/token
     volumes:
       - influx-data:/var/lib/influxdb2
       - influx-config:/etc/influxdb2
+      - secrets:/secrets:ro
     healthcheck:
       test: ["CMD", "influx", "ping"]
       interval: 5s
@@ -30,15 +56,16 @@ services:
         condition: service_healthy
     environment:
       INFLUX_HOST: http://influxdb:8086
-      INFLUX_TOKEN: ${INFLUX_ADMIN_TOKEN:?Set INFLUX_ADMIN_TOKEN in .env}
       INFLUX_ORG: ${INFLUX_ORG:-home}
       BUCKET: ${INFLUX_BUCKET:-hopwatch}
     volumes:
+      - secrets:/secrets:ro
       - tokens:/tokens
     entrypoint: ["bash", "-euo", "pipefail", "-c"]
     command:
       - |
         if [ -s /tokens/read ] && [ -s /tokens/write ]; then exit 0; fi
+        export INFLUX_TOKEN="$$(cat /secrets/token)"
         bucket=$$(influx bucket list --name "$$BUCKET" --hide-headers | cut -f1)
         for kind in read write; do
           influx auth create --$$kind-bucket "$$bucket" --description "PlayScope $$kind" --json | sed -n 's/.*"token": "\(.*\)".*/\1/p' > /tokens/$$kind.new
@@ -52,7 +79,7 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3060}:8080"
+      - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-3060}:8080"
     environment:
       INFLUX_URL: http://influxdb:8086
       INFLUX_ORG: ${INFLUX_ORG:-home}
@@ -64,6 +91,7 @@ services:
       INFLUX_PUBLIC_URL: ${INFLUX_PUBLIC_URL:-}
       CONNECT_BUTTON: ${CONNECT_BUTTON:-true}
       UPDATE_CHECK: ${UPDATE_CHECK:-true}
+      ALLOW_PUBLIC: ${ALLOW_PUBLIC:-false}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
       LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
       DEFAULT_PC_NAME: ${DEFAULT_PC_NAME:-}
@@ -75,11 +103,11 @@ services:
         condition: service_healthy
       tokens:
         condition: service_completed_successfully
-  # Installs new dashboard versions once a day. On while COMPOSE_PROFILES in .env includes auto-update.
+  # Installs new dashboard versions once a day. To do without it, put AUTO_UPDATE=0 in .env.
   # It controls Docker, so it is kept apart from the dashboard: no ports, and nothing but Docker's own tools.
   updater:
     image: docker:cli
-    profiles: [auto-update]
+    scale: ${AUTO_UPDATE:-1}
     restart: unless-stopped
     depends_on:
       web:
@@ -93,7 +121,8 @@ services:
     command:
       - |
         trap 'exit 0' TERM
-        compose() { docker compose -p "$$PROJECT" -f /project/compose.yaml --env-file /project/.env "$$@"; }
+        cd /project
+        compose() { docker compose -p "$$PROJECT" "$$@"; }
         while :; do
           if compose pull -q web && compose up -d --no-build --no-deps --wait web; then
             docker image prune -f --filter label=org.opencontainers.image.title=PlayScope >/dev/null
@@ -103,6 +132,7 @@ services:
           sleep 86400 & wait $$!
         done
 volumes:
+  secrets:
   influx-data:
   influx-config:
   tokens:

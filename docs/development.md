@@ -23,7 +23,7 @@ The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle a
 docker build -t playscope:local .
 ```
 
-Set `PLAYSCOPE_IMAGE=playscope:local` and `COMPOSE_PROFILES=` in `.env`, then run `docker compose up -d --pull never`.
+Set `PLAYSCOPE_IMAGE=playscope:local` and `AUTO_UPDATE=0` in `.env`, then run `docker compose up -d --pull never`.
 
 ## Tests
 

@@ -18,28 +18,17 @@ The installer adds a driver called PawnIO for CPU temperature. If your anti-chea
 
 ## Set up the dashboard (optional)
 
-You need an always-on computer with Docker, such as a home server. In an empty folder on it, run:
+You need an always-on computer with Docker, such as a home server. On it, run:
 
 ```sh
+mkdir playscope && cd playscope
 curl -fLO https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml
-curl -fLo .env https://github.com/johnwatso/PlayScope/releases/latest/download/env.example
-```
-
-Edit `.env`:
-
-- `INFLUX_ADMIN_PASSWORD`: a password of at least eight characters.
-- `INFLUX_ADMIN_TOKEN`: a long random value, such as the output of `openssl rand -hex 32`.
-- `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS`: the server's address on your network, so that other devices can connect.
-
-Then start it:
-
-```sh
 docker compose up -d
 ```
 
-Open `http://YOUR_SERVER_IP:3060`. If it doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
+Open `http://YOUR_SERVER_IP:3060`. There is nothing to configure: the first start creates the database and its passwords. If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
 
-**Keep it on your home network.** The dashboard has no login. See [access and privacy](docs/dashboard.md#access-and-privacy).
+**Keep it on your home network.** The dashboard has no login, so don't forward its ports on your router or run it on a rented server without protection. See [access and privacy](docs/dashboard.md#access-and-privacy).
 
 ## Connect your PC
 

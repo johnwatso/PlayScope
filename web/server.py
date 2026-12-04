@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import os
 import statistics
@@ -40,6 +41,7 @@ TOKEN = secret("INFLUX_TOKEN")
 WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN") if os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no") else ""
 PUBLIC_URL = os.environ.get("INFLUX_PUBLIC_URL", "").rstrip("/")  # where gaming PCs reach InfluxDB; empty = this host on port 8086
 VERSION = os.environ.get("PLAYSCOPE_VERSION", "")  # set in released images only
+ALLOW_PUBLIC = os.environ.get("ALLOW_PUBLIC", "false").lower() in ("true", "1", "yes")
 UPDATE_CHECK = os.environ.get("UPDATE_CHECK", "true").lower() not in ("false", "0", "no")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
@@ -711,6 +713,13 @@ def connect_info() -> dict:
     return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if WRITE_TOKEN else {}
 
 
+def is_stranger(address: str) -> bool:
+    """Whether a visitor comes straight from the internet. There is no login, so they are turned away. Home networks,
+    VPNs and a reverse proxy on the same network have private addresses. Only a safety net: Docker Desktop and Docker's
+    IPv6 proxy replace the visitor's address with a private one."""
+    return not ALLOW_PUBLIC and ipaddress.ip_address(address.partition("%")[0]).is_global
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet; errors are printed below
         pass
@@ -730,6 +739,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json({"error": "The dashboard is read-only."}, 405)
 
     def do_GET(self):
+        if is_stranger(self.client_address[0]):
+            return self.send(403, b"This PlayScope dashboard only answers its own network. See ALLOW_PUBLIC in its settings.\n", "text/plain")
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:

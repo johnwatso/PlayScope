@@ -6,10 +6,16 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is in `compose.yaml`. To get it, download the new file and run `docker compose up -d`. Keep your `.env`. If you had turned automatic updates off, add `AUTO_UPDATE=0` to it first.
+
 ### Dashboard
 
 #### Changed
 
+- Setting up takes one file and one command, with nothing to edit. The password and tokens are made up on the first start, and `.env` is optional.
+- Other devices on your network can open it without changing any addresses. Set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1` to limit it to the server.
+- It refuses visitors it can see come from public internet addresses, because it has no login. Set `ALLOW_PUBLIC=true` to let them in.
+- `AUTO_UPDATE=0` turns automatic updates off, in place of `COMPOSE_PROFILES`.
 - The dashboard now works out each match's tuning profile (stock, undervolt, overclock or both) from the graphics card settings the Windows app recorded. Labels chosen by hand on earlier matches are kept.
 - Match pages show the power limit and memory timing, when the Windows app reports them.
 

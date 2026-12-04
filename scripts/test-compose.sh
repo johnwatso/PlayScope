@@ -11,12 +11,10 @@ for _ in $(seq 30); do curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1 && br
 docker tag "$source_image" "$image"
 docker push -q "$image"
 work=$(mktemp -d)
-cp compose.yaml "$work/"
-sed -e "s|^PLAYSCOPE_IMAGE=.*|PLAYSCOPE_IMAGE=$image|" \
-    -e "s|^INFLUX_ADMIN_PASSWORD=.*|INFLUX_ADMIN_PASSWORD=$(openssl rand -hex 24)|" \
-    -e "s|^INFLUX_ADMIN_TOKEN=.*|INFLUX_ADMIN_TOKEN=$(openssl rand -hex 32)|" .env.example > "$work/.env"
+sed "s|ghcr.io/johnwatso/playscope-dashboard:latest|$image|" compose.yaml > "$work/compose.yaml" # and no .env
+grep -q "$image" "$work/compose.yaml"
 compose() { docker compose --project-name playscope-test --project-directory "$work" -f "$work/compose.yaml" "$@"; }
-trap 'compose logs tokens web updater | tail -60; compose down -v; docker rm -f playscope-test-registry >/dev/null' EXIT
+trap 'compose logs secrets tokens web updater | tail -60; compose down -v; docker rm -f playscope-test-registry >/dev/null' EXIT
 
 ready() {
   for _ in $(seq 60); do
@@ -71,4 +69,21 @@ test "$(web_image)" != "$old"
 ready
 test "$database" = "$(compose ps -q influxdb)"
 test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
+
+# Settings can be added later: this one removes the updater and leaves everything else as it was.
+test -n "$(compose ps -q updater)"
+password=$(compose exec -T influxdb cat /secrets/password)
+printf 'AUTO_UPDATE=0\nINFLUX_ADMIN_PASSWORD=too-late\n' > "$work/.env"
+compose up -d
+ready
+test "$password" = "$(compose exec -T influxdb cat /secrets/password)"
+test -z "$(compose ps -q updater)"
+test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
+
+# Starting afresh with a password and token of your own, as in 0.6.0.
+compose down -v
+printf 'AUTO_UPDATE=0\nINFLUX_ADMIN_PASSWORD=my-own-password\nINFLUX_ADMIN_TOKEN=my-own-token\n' > "$work/.env"
+compose up -d
+ready
+curl -fsS -H 'Authorization: Token my-own-token' http://127.0.0.1:8086/api/v2/buckets | grep -q hopwatch
 echo "Docker setup works and updates itself."

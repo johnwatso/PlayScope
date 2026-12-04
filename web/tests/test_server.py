@@ -52,6 +52,32 @@ class ComparisonTests(unittest.TestCase):
         trend = server.grouped(self.matches, "game")[0]["trend"]
         self.assertEqual(trend[0], [1000, 200, None, 1600])
 
+class StrangerTests(unittest.TestCase):
+    def test_only_private_addresses_are_let_in_unless_allowed(self):
+        from unittest.mock import patch
+        for home in ("127.0.0.1", "192.168.1.5", "10.0.0.2", "172.18.0.1", "100.100.1.1", "fe80::1%eth0", "fd00::1"):
+            self.assertFalse(server.is_stranger(home), home)
+        for public in ("8.8.8.8", "2606:4700::1111"):
+            self.assertTrue(server.is_stranger(public), public)
+            with patch.object(server, "ALLOW_PUBLIC", True):
+                self.assertFalse(server.is_stranger(public))
+
+    def test_a_stranger_gets_nothing(self):
+        import threading, urllib.request, urllib.error
+        from unittest.mock import patch
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        try:
+            with patch.object(server, "is_stranger", return_value=True):
+                for path in ("/", "/api/connect"):
+                    with self.assertRaises(urllib.error.HTTPError) as e:
+                        urllib.request.urlopen(f"http://127.0.0.1:{http.server_port}{path}")
+                    self.assertEqual(e.exception.code, 403)
+        finally:
+            http.shutdown()
+            http.server_close()
+
+
 class CollectorLabelTests(unittest.TestCase):
     def test_matches_preserve_collector_profile(self):
         from unittest.mock import patch
