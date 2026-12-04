@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.8.3 - 2026-12-05
+
+PlayScope 0.8.3 lets you open your games and recent matches in the Windows app while a game is running.
+
 ### 🖥️ Windows app
 
 - **See all** opens your games and recent matches while a game is running. **Back** returns to the match. Before, they could only be opened with no game running.
