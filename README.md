@@ -1,26 +1,14 @@
 # PlayScope
 
-PlayScope records how your games and connection perform. A small Windows app notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. An optional web dashboard shows your history, a live view, and comparisons between drivers, tuning profiles and PCs.
-
-<img src="docs/window.png" width="440" alt="The PlayScope window during a match: FPS, temperatures, ping, lag spikes and recent matches">
-
-## Install the Windows app
-
-You need 64-bit Windows and a graphics driver that supports Vulkan.
-
-1. Download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
-2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
-3. PlayScope opens its settings. To use it without a dashboard, choose **Save**. Otherwise, carry on below.
-
-Play an online match, then click the PlayScope icon in the system tray to see it. Steam games are recognised automatically.
-
-The installer adds a driver called PawnIO for CPU temperature. If your anti-cheat software objects to it, untick it.
-
-## Set up the dashboard (optional)
+PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs.
 
 <img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
 
-You need an always-on computer with Docker, such as a home server. On it, run:
+You need an always-on computer with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
+
+## 1. Set up the dashboard
+
+On the server, run:
 
 ```sh
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
@@ -30,9 +18,19 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 
 **Keep it on your home network.** The dashboard has no login, so don't forward its ports on your router or run it on a rented server without protection. See [access and privacy](docs/dashboard.md#access-and-privacy).
 
-## Connect your PC
+## 2. Connect your gaming PC
 
-On the gaming PC, open the dashboard, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, then play a match. Repeat on each gaming PC, giving each its own name.
+1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
+2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
+3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**.
+
+Now play an online match. Steam games are recognised automatically. Repeat on each gaming PC, giving each its own name.
+
+<img src="docs/window.png" width="440" alt="The PlayScope window during a match: FPS, temperatures, ping, lag spikes and recent matches">
+
+The app sits in the system tray; click its icon to see the current match. The installer adds a driver called PawnIO for CPU temperature. If your anti-cheat software objects to it, untick it.
+
+The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
 
 ## Updates
 

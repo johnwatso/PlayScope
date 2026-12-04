@@ -473,7 +473,7 @@ fn minutes(m: f64) -> String {
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
 }
 
-fn view(s: &Status, dashboard: bool) -> ui::View {
+fn view(s: &Status, dashboard: bool, setup: bool) -> ui::View {
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
         (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
         (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
@@ -488,7 +488,7 @@ fn view(s: &Status, dashboard: bool) -> ui::View {
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
     ui::View {
-        dot, title, subtitle, live: s.live.clone(), upload, dashboard,
+        dot, title, subtitle, live: s.live.clone(), upload, dashboard, setup,
         week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
         recent: s.recent.iter().take(7).map(|m| ui::Row {
             game: m.game.clone(),
@@ -530,8 +530,12 @@ fn settings_message(message: &str) {
 }
 
 fn save_settings() {
-    match settings_form().save(&data_dir().join("push.ini")) {
-        Ok(()) => settings_message("Saved."),
+    let form = settings_form();
+    match form.save(&data_dir().join("push.ini")) {
+        Ok(()) => {
+            ui::show_setup(SETTINGS_WINDOW.load(Ordering::Relaxed), !form.enabled);
+            settings_message("Saved.")
+        }
         Err(error) => {
             ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
             settings_message(&error)
@@ -579,6 +583,7 @@ fn poll_settings_test() {
 fn fill_settings(form: &settings::Form) {
     *FILLED.lock().unwrap() = (form.url.clone(), form.dashboard.clone());
     let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    ui::show_setup(window, !form.enabled);
     unsafe {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
@@ -700,9 +705,20 @@ unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
     R_FALSE
 }
 
+const SETUP_GUIDE: &str = "https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md";
+
+/// Or the guide to setting one up, if there isn't one.
 /// Explorer opens it as the signed-in user, so the browser doesn't run as administrator like PlayScope does.
 fn open_dashboard() {
-    if let Some(url) = saved_settings().dashboard_url() { let _ = std::process::Command::new("explorer.exe").arg(url).spawn(); }
+    let url = saved_settings().dashboard_url().unwrap_or(SETUP_GUIDE.into());
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+}
+
+/// Nobody has saved any settings: not connected, and not chosen to do without.
+fn needs_setup() -> bool { !data_dir().join("push.ini").exists() }
+fn skip_setup() {
+    if !needs_setup() { return }
+    if let Err(error) = settings::Form::default().save(&data_dir().join("push.ini")) { log_line(&error) }
 }
 unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
@@ -755,12 +771,10 @@ fn main() {
         action_bind("settings.save", |_, _| save_settings());
         action_bind("settings.test", |_, _| test_settings());
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
-        if !data_dir().join("push.ini").exists() {
-            Rwindow_show(window);
-            show_settings();
-        }
+        action_bind("setup.skip", |_, _| skip_setup());
+        if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<Status> = None;
+        let mut shown: Option<(Status, bool)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
@@ -780,12 +794,12 @@ fn main() {
                     updater.install()
                 }
             }
-            let s = status.lock().unwrap().clone();
-            if shown.as_ref() == Some(&s) { continue }
+            let now = (status.lock().unwrap().clone(), needs_setup());
+            if shown.as_ref() == Some(&now) { continue }
             // Reading the file is only worth it when uploads were turned on or off.
-            if shown.as_ref().map_or(true, |old| old.push.enabled != s.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
-            main_window.update(view(&s, dashboard));
-            shown = Some(s);
+            if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
+            main_window.update(view(&now.0, dashboard, now.1));
+            shown = Some(now);
         }
         drop(updater);
         Rshutdown();

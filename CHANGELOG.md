@@ -15,6 +15,7 @@ Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is i
 - One command installs it and prints the address to open, with nothing to edit. Running it again updates it. The password and tokens are made up on the first start, and `.env` is optional.
 - Other devices on your network can open it without changing any addresses. Set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1` to limit it to the server.
 - It refuses visitors it can see come from public internet addresses, because it has no login. Set `ALLOW_PUBLIC=true` to let them in.
+- The PCs page links to the Windows installer, so a gaming PC can be set up from there.
 - `AUTO_UPDATE=0` turns automatic updates off, in place of `COMPOSE_PROFILES`.
 - The dashboard now works out each match's tuning profile (stock, undervolt, overclock or both) from the graphics card settings the Windows app recorded. Labels chosen by hand on earlier matches are kept.
 - Match pages show the power limit and memory timing, when the Windows app reports them.
@@ -31,11 +32,12 @@ Updating the dashboard from 0.6.0: it updates itself, but the simpler setup is i
 - New window, built around how the game is running: FPS and 1% low with a two-minute chart, temperatures, ping, lag spikes, packet loss and your recent matches. The game server's address is now only in the tray menu.
 - New, shorter settings window. The connection details are tucked away, because **Connect this PC** fills them in.
 - **Open dashboard** button, in the window and the tray menu.
+- A new install shows how to connect your dashboard, with a link to setting one up, instead of opening the settings. **Use without one** keeps matches on the PC only.
 - The app records graphics card settings instead of choosing a tuning label, so the label setting is gone. It now also records the power limit and memory timing. This still needs the AMD part of the installer.
 
 ### Project
 
-- The README is now a short setup guide. The details moved to `docs/`.
+- The README is now a short setup guide that starts with the dashboard. The details moved to `docs/`.
 
 ## 0.6.0 - 2026-12-04
 

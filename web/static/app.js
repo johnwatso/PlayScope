@@ -94,8 +94,8 @@ const uploadUrl = (c, host) => c.url || `http://${host}:8086`;
 const connectLink = (c, host, dashboard) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
   const c = state.connect, host = location.hostname;
-  return `<ol><li>Run <b>PlayScope-Setup.exe</b> on the gaming PC.</li>
-  ${c.token ? `<li>On that PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host, location.origin))}">Connect this PC</a></p></li>
+  return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a> and run it.</li>
+  ${c.token ? `<li>On the same PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host, location.origin))}">Connect this PC</a></p></li>
   <li>PlayScope opens with the server filled in. Check the PC name, then save. Each PC needs a different name.</li>`
     : `<li>Open <b>Settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
   <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>`}

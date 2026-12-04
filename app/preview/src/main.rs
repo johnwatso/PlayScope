@@ -30,16 +30,18 @@ fn main() {
         row("Modern Warfare 4", "Yesterday 22:10 · 9 min", "164 fps", 1), row("Modern Warfare 4", "Yesterday 21:55 · 11 min", "168 fps", 0),
         row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0)];
     let idle = View { dot: GREY, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
-        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true };
+        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, setup: false };
     let chart = (0..CHART_SECONDS).map(|i| 185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 }).collect();
     let playing = View { dot: GREEN, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
         live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart }),
         ..idle.clone() };
-    let first = View { recent: vec![], week: String::new(), upload: (GREY, "Saved on this PC".into()), dashboard: false, ..idle.clone() };
+    let first = View { recent: vec![], week: String::new(), upload: (GREY, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
+    let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
+    let alone = View { setup: false, ..first.clone() };
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
         let mut main = Main::create();
-        for (name, view) in [("playing", playing), ("idle", idle), ("first-run", first)] {
+        for (name, view) in [("playing", playing), ("idle", idle), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             save(main.window, &format!("{dir}/{name}.tga"));
         }
@@ -51,6 +53,8 @@ fn main() {
         Rcheckbox_set_checked(widget_find(settings, "updates"), 1);
         set_label(widget_find(settings, "message"), "Filled in from your dashboard. If http://192.168.1.10:8086 is your server, check the name of this PC and choose Save.");
         save(settings, &format!("{dir}/settings.tga"));
+        show_setup(settings, false);
+        save(settings, &format!("{dir}/settings-connected.tga"));
         show_details(settings, true);
         save(settings, &format!("{dir}/settings-details.tga"));
         Rshutdown();

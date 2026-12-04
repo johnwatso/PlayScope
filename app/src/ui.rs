@@ -12,6 +12,7 @@ pub type Rgb = (f32, f32, f32);
 /// How many recent matches fit, with and without a match being played.
 const ROWS: usize = 7;
 const ROWS_PLAYING: usize = 2;
+const ROWS_SETUP: usize = 4;
 pub const CHART_SECONDS: usize = 120;
 
 #[derive(Clone, PartialEq)]
@@ -24,6 +25,7 @@ pub struct View {
     pub week: String,
     pub upload: (Rgb, String),
     pub dashboard: bool, // there is one to open
+    pub setup: bool, // nobody has connected one yet, or chosen to do without
 }
 
 /// The match being played. None shows as a dash.
@@ -81,6 +83,17 @@ fn main_xml() -> String {
         </VBox>
       </Border>
     </VBox>
+    <Border Name="setup" CornerRadius="8" Background="#FFFFFF0D" Padding="16" Visibility="Collapsed">
+      <VBox Spacing="12">
+        <Label Text="Connect your dashboard" TextSize="16"/>
+        <Label Text="It keeps every match, and compares drivers, tuning and PCs. This PC only keeps the last 7 days." TextSize="13" Wrap="true"/>
+        <Label Text="Already have one? Open it in a browser on this PC, go to PCs and choose Connect this PC." TextSize="13" Wrap="true"/>
+        <HBox Spacing="8">
+          <Button Text="Set up a dashboard" Style="Primary" OnClicked="dashboard.open"/>
+          <Button Text="Use without one" OnClicked="setup.skip"/>
+        </HBox>
+      </VBox>
+    </Border>
     <HBox Spacing="8">
       <Label Text="Recent matches" TextSize="14" Slot.Fill="1"/>
       <Label Name="week" Text="" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/>
@@ -104,8 +117,11 @@ const SETTINGS_XML: &str = r##"
 <Window Title="PlayScope settings" Width="480" Height="496" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
     <Label Text="Dashboard" TextSize="16"/>
-    <Label Text="To connect, open your dashboard on this PC, go to PCs and choose Connect this PC. Without one, matches stay on this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
-    <Checkbox Name="enabled" Text="Send matches to my dashboard" Style="Switch"/>
+    <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <HBox Spacing="8">
+      <Checkbox Name="enabled" Text="Send matches to my dashboard" Style="Switch" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Button Name="setup" Text="Set up a dashboard" OnClicked="dashboard.open"/>
+    </HBox>
     <VBox Spacing="4">
       <Label Text="Name of this PC" TextSize="12"/>
       <TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Height="34"/>
@@ -151,6 +167,9 @@ pub fn create_settings() -> Rid {
     unsafe { Rexpander_set_changed_callback(widget_find(window, "details"), Some(resized), std::ptr::null_mut()) }
     window
 }
+
+/// Offers the guide to someone who has no dashboard.
+pub fn show_setup(settings: Rid, shown: bool) { unsafe { show(widget_find(settings, "setup"), shown) } }
 
 pub fn show_details(settings: Rid, open: bool) {
     let (width, closed, opened) = SETTINGS_SIZE;
@@ -221,7 +240,9 @@ impl Main {
                 Rplot_set_axis_range(chart, R_PLOT_X, 0.0, (CHART_SECONDS - 1) as f64);
                 Rplot_set_axis_range(chart, R_PLOT_Y, 0.0, (l.chart.iter().cloned().fold(0.0, f64::max) * 1.15).max(30.0));
             }
-            let fits = if view.live.is_some() { ROWS_PLAYING } else { ROWS };
+            let setup = view.setup && view.live.is_none();
+            show(find("setup"), setup);
+            let fits = if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS };
             for i in 0..ROWS {
                 let row = view.recent.get(i).filter(|_| i < fits);
                 show(find(&format!("row{i}")), row.is_some());

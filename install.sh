@@ -70,7 +70,7 @@ If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again.
   if [ -n "$host" ] && [ "$host" != 127.0.0.1 ]; then
     echo "If another device can't open it, allow ports $port and 8086 through this computer's firewall."
   fi
-  echo "Then, on your gaming PC, go to PCs and choose Connect this PC."
+  echo "Next, open that address on your gaming PC, go to PCs and follow the steps there."
   echo "There is no login, so keep it on your home network."
 }
 

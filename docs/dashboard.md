@@ -1,8 +1,8 @@
 # Dashboard
 
-The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
-
 ## Installing
+
+On an always-on computer with Docker, such as a home server, run:
 
 ```sh
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
@@ -10,6 +10,7 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 
 [The script](../install.sh) checks that Docker is running, downloads `compose.yaml` to a `playscope` folder in your home folder, starts it and prints the address to open. Running it again updates everything, including InfluxDB 2.7 and `compose.yaml`, and keeps your matches and `.env`. If `compose.yaml` changed, the previous one is kept as `compose.yaml.old`.
 
+- To connect a gaming PC, open the dashboard on it, go to **PCs** and follow the steps there.
 - To use another folder, put `PLAYSCOPE_DIR` before `sh`: `... | PLAYSCOPE_DIR=/srv/playscope sh`
 - If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
 
@@ -24,6 +25,10 @@ docker compose up -d
 Then open `http://YOUR_SERVER_IP:3060`.
 
 In Portainer and similar, paste the contents of [`compose.yaml`](https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml) as a new stack. Set `AUTO_UPDATE=0` and update from there instead, because the updater can't read a file that Portainer keeps to itself.
+
+## How it fits together
+
+The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
 ## Settings
 

@@ -1,5 +1,7 @@
 # Windows app
 
+Runs on each gaming PC, records its matches and sends them to [your dashboard](dashboard.md).
+
 ## What the installer includes
 
 | Part | What it adds | Ticked at first |
@@ -30,6 +32,12 @@ PlayScope looks for a new version once a day and installs it when no game is run
 - A launcher or tool inside a game's folder can be recorded as that game.
 
 PlayScope must run as administrator to see network events. It listens to traffic passively and doesn't touch the game.
+
+## Without a dashboard
+
+Choose **Use without one** when PlayScope first opens. The window then shows the current match and the last seven days, and everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
+
+You can connect one at any time, but matches recorded before then are not uploaded.
 
 ## Entering the server settings by hand
 
