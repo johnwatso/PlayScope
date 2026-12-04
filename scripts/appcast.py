@@ -35,11 +35,10 @@ def sign(key, file) -> str:
     return base64.b64encode(openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", file)).decode()
 
 
-def windows_notes(notes: str) -> str:
-    """The Windows app part of a changelog section as HTML, since the dashboard updates separately."""
-    found = re.search(r"^### Windows app\n(.*?)(?=^### |\Z)", notes, re.M | re.S)
+def notes_html(notes: str) -> str:
+    """A changelog section as HTML, for the Windows app's update window."""
     out, in_list = [], False
-    for line in (found.group(1) if found else "").splitlines():
+    for line in notes.splitlines():
         text = re.sub(r"`([^`]+)`", r"<code>\1</code>", re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", html.escape(line.lstrip("#- "), quote=False)))
         text = re.sub(r"\[([^\]]+)\]\((https://[^)\s\"]+)\)", r'<a href="\2">\1</a>', text)
         if line.startswith("- ") != in_list and (line.startswith("- ") or line.strip()):
@@ -49,7 +48,7 @@ def windows_notes(notes: str) -> str:
             out.append(f"<li>{text}</li>")
         elif line.strip():
             out.append(f"<h3>{text}</h3>" if line.startswith("#") else f"<p>{text}</p>")
-    return "\n".join(out + ["</ul>"] * in_list) or "<p>No changes to the Windows app.</p>"
+    return "\n".join(out + ["</ul>"] * in_list)
 
 
 def feed(version: str, url: str, signature: str, length: int, notes: str) -> str:
@@ -78,7 +77,7 @@ def main(args):
     if public_key(key) != expected:
         sys.exit("This key does not match PUBLIC_KEY in app/src/updates.rs. Installed copies would refuse the update.")
     notes = changelog.section((changelog.ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version)
-    print(feed(version, f"{DOWNLOADS}/v{version}/{installer.name}", sign(key, installer), installer.stat().st_size, windows_notes(notes)), end="")
+    print(feed(version, f"{DOWNLOADS}/v{version}/{installer.name}", sign(key, installer), installer.stat().st_size, notes_html(notes)), end="")
 
 
 if __name__ == "__main__":

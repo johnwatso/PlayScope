@@ -31,6 +31,18 @@ def section(text, version):
     return found.group(1).strip() if found else ""
 
 
+def release_notes(notes, version, commit):
+    """A version's notes as they appear on its GitHub release."""
+    repo = "https://github.com/johnwatso/PlayScope"
+    return f"""{re.sub("^###", "##", notes, flags=re.M)}
+
+To install or update, follow the [guide]({repo}/blob/v{version}/README.md). `SHA256SUMS` covers the downloads.
+
+**Version {version}**
+
+[Release commit]({repo}/commit/{commit})"""
+
+
 def main(args):
     if len(args) != 2 or args[0] not in ("check", "release"):
         sys.exit(__doc__)
@@ -50,8 +62,8 @@ def main(args):
     stale = [f for f, want in VERSIONED.items() if want.format(version) not in (ROOT / f).read_text(encoding="utf-8")]
     if stale:
         sys.exit(f"These files do not name version {version}: " + ", ".join(stale))
-    print(notes)
-    print(f"\n---\nTo install or update, follow the [guide](https://github.com/johnwatso/PlayScope/blob/v{version}/README.md). `SHA256SUMS` covers the downloads.")
+    commit = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    print(release_notes(notes, version, commit))
 
 
 if __name__ == "__main__":

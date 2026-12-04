@@ -23,12 +23,16 @@ class Changelog(unittest.TestCase):
         self.assertEqual(changelog.section(text, "1.1.0"), "- b")
         self.assertEqual(changelog.section(text, "1.2"), "")
 
+    def test_release_notes_have_a_footer_and_larger_headings(self):
+        notes = changelog.release_notes("PlayScope 1.2.0 is new.\n\n### 🚀 A\n\n- b ### c", "1.2.0", "abc1234")
+        self.assertTrue(notes.startswith("PlayScope 1.2.0 is new.\n\n## 🚀 A\n\n- b ### c\n\n"))
+        self.assertIn("/blob/v1.2.0/README.md", notes)
+        self.assertTrue(notes.endswith("**Version 1.2.0**\n\n[Release commit](https://github.com/johnwatso/PlayScope/commit/abc1234)"))
 
-    def test_windows_update_window_shows_only_windows_notes(self):
-        notes = "### Dashboard\n\n- web\n\n### Windows app\n\n#### Added\n\n- **New** `a<b`\n- two\n\n#### Fixed\n\n- [x](https://e.com)\n"
-        self.assertEqual(appcast.windows_notes(notes), '<h3>Added</h3>\n<ul>\n<li><b>New</b> <code>a&lt;b</code></li>\n<li>two</li>\n</ul>\n'
-                         '<h3>Fixed</h3>\n<ul>\n<li><a href="https://e.com">x</a></li>\n</ul>')
-        self.assertIn("No changes", appcast.windows_notes("### Dashboard\n\n- web\n"))
+    def test_update_window_notes_are_html(self):
+        notes = "New.\n\n### 🚀 A\n\n- **New** `a<b`\n- two\n\n### 🐛 Bug fixes\n\n- [x](https://e.com)\n"
+        self.assertEqual(appcast.notes_html(notes), '<p>New.</p>\n<h3>🚀 A</h3>\n<ul>\n<li><b>New</b> <code>a&lt;b</code></li>\n<li>two</li>\n</ul>\n'
+                         '<h3>🐛 Bug fixes</h3>\n<ul>\n<li><a href="https://e.com">x</a></li>\n</ul>')
 
 
 if __name__ == "__main__":

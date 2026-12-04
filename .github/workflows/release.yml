@@ -167,7 +167,7 @@ jobs:
           cp README.md dist/README.md
           (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md --verify-tag
   # The README's own command, on a clean computer, from the public links.
   try-it:
     needs: publish
