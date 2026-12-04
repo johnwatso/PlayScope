@@ -54,6 +54,8 @@ Put the folder back, with its .env file if it had one, then run this again."
   fi
 
   docker compose pull </dev/null || fail "Docker couldn't download PlayScope. The reason is above."
+  # The updater may be replacing the dashboard right now, and two at once get in each other's way. It starts again below.
+  docker compose stop -t 30 updater </dev/null || true
   docker compose up -d </dev/null || fail "PlayScope didn't start. The reason is above.
 If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again. For anything else, run: cd \"$dir\" && docker compose logs"
 
