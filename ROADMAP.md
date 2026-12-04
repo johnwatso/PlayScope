@@ -25,12 +25,37 @@ Record games such as Microsoft Flight Simulator and GTA V, for FPS, frame times,
 
 ### More detail for The Finals
 
-Record the map and mode of each match, and possibly the result, then filter and compare by them. Map and mode affect FPS, so this would make driver and tuning comparisons fairer.
+Work with [finals.id](https://finals.id) to add the map and mode to each match, and possibly the result, then filter and compare by them. Map and mode affect FPS, so this would make driver and tuning comparisons fairer.
 
-- First find out whether Embark offers a permitted way to get this with an Embark ID. It may not.
-- Signing in would be optional, and PlayScope should never ask for an Embark password.
-- Reading the game's memory or traffic contents is ruled out, because of anti-cheat.
-- If there is no permitted source, choosing the map and mode by hand after a match is the fallback.
+- First find out what finals.id can share, whether it has an API, and whether its owners are happy for PlayScope to use it.
+- Match its records to PlayScope's by player and start time, and leave the map and mode empty when it isn't clear.
+- Optional, and set up separately for each player. PlayScope should never ask for a game account's password.
+- If it can't provide this, choosing the map and mode by hand after a match is the fallback.
+
+### More stats
+
+Record more about the display and the game's settings, starting with FreeSync.
+
+- Show whether FreeSync is supported, whether it is turned on, and whether it was working during the match. These are three different things, and the last is the hardest to find out.
+- Include G-Sync and other variable refresh rate displays where possible.
+- Record resolution, refresh rate, HDR, V-Sync and frame rate limits, to compare matches fairly.
+- Show how much of a match was spent inside the display's FreeSync range.
+
+### In-game overlay
+
+Show FPS, 1% low, temperatures, ping and packet loss over the game, with a choice of what appears and where. The aim is to need less software, not more.
+
+- Try PlayScope's own overlay first: a see-through window on top of the game, with nothing else to install. It may not show over games in exclusive full screen.
+- RTSS (RivaTuner Statistics Server) is the other option, and works in more games. But it is another program to install, and it hooks into the game to draw, which some anti-cheat software objects to. It would only be for people who choose it.
+- Off by default, and measured to make sure it doesn't cost FPS.
+
+### Game thumbnails
+
+Show each game's artwork on the dashboard, in the match lists, sessions and Live page.
+
+- Steam games can be looked up by their Steam app ID, which the Windows app can already find on the PC but doesn't send.
+- The server would download and keep the pictures, so the web page still loads nothing from other sites. It needs a setting to turn this off.
+- Games without artwork get a plain placeholder, or a picture you choose.
 
 ### Themes
 
@@ -67,6 +92,7 @@ Not planned yet, but they fit with the above.
 
 ## Always
 
-- It stays out of games: no reading their memory, injecting code or altering traffic.
+- PlayScope itself stays out of games: no reading their memory, injecting code or altering traffic.
+- It should need as little extra software as possible.
 - Your data stays on your own machines unless you choose to send it somewhere.
 - The basic setup stays one command and one installer. Everything above is optional.
