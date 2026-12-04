@@ -14,6 +14,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - The Windows app's **Settings** has a **Start when I sign in** switch. Before, changing your mind meant running the installer again or using Task Scheduler.
 
+### 🐛 Bug fixes
+
+- The Windows app has its own icon in the taskbar, Start menu and Explorer, instead of Windows' plain one.
+
 ## 0.7.1 - 2026-12-04
 
 PlayScope 0.7.1 fixes the Windows app saying it was connected when it wasn't.
