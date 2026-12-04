@@ -45,6 +45,7 @@ Both parts update themselves once a day. The Windows app waits until no game is 
 - [Dashboard](docs/dashboard.md): several PCs, updates, backups, running without Docker, and fixes
 - [What the numbers mean](docs/measurements.md): lag spikes, packet loss, regions and server advice
 - [Building PlayScope](docs/development.md)
+- [Roadmap](ROADMAP.md)
 - [Changelog](CHANGELOG.md)
 
 ## Licence
