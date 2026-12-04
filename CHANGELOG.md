@@ -6,11 +6,13 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ## Unreleased
 
+## 0.7.1 - 2026-12-04
+
 ### Windows app
 
 #### Fixed
 
-- It said "Connected" before it had tried the server, so a blocked port or wrong token went unnoticed until after a match. It now checks when it starts and when you save, and says what is wrong.
+- It said "Connected" before it had tried the server, so a blocked port or wrong token went unnoticed until after a match. It now checks when it starts and when you save, and says what is wrong. Settings shows the reason too.
 
 ## 0.7.0 - 2026-12-04
 

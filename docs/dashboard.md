@@ -2,7 +2,7 @@
 
 ## Installing
 
-On an always-on computer with Docker, such as a home server, run:
+In a terminal on an always-on Linux computer or Mac with Docker, such as a home server, run this. It doesn't work in Windows PowerShell, and running the dashboard on Windows hasn't been tested.
 
 ```sh
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh

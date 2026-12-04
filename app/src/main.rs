@@ -654,7 +654,8 @@ fn show_settings() {
         };
         fill_settings(&form);
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
-            settings_message("");
+            // Why uploads aren't working, if they aren't.
+            settings_message(&STATUS.get().map(|s| s.lock().unwrap().push.error.clone()).unwrap_or_default());
         }
         Rwindow_show(window);
     }

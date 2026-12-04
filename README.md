@@ -4,11 +4,11 @@ PlayScope records how your games and connection perform, and shows it on a dashb
 
 <img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
 
-You need an always-on computer with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
+You need an always-on Linux computer or Mac with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
 
 ## 1. Set up the dashboard
 
-On the server, run:
+In a terminal on the server, run:
 
 ```sh
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
