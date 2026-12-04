@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Frame rate (PresentMon) | FPS, 1% lows, frame times | Yes |
 | Sensors (LibreHardwareMonitor) | GPU temperature, clocks, power and fans | Yes |
-| AMD tuning detection | Labels matches as stock, undervolted or overclocked on AMD cards | If you have AMD's driver |
+| AMD tuning detection | Records the graphics card's tuning settings on AMD cards | If you have AMD's driver |
 | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | Yes |
 | Start when I sign in | Starts in the system tray, without a Windows prompt each time | Yes |
 
@@ -20,7 +20,7 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 ## Updates
 
-PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To update sooner, choose **Check for updates** from the tray icon. To stop automatic updates, untick them in Server settings. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
+PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To update sooner, choose **Check for updates** from the tray icon. To stop automatic updates, turn them off in **Settings**. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
 
 ## Which games are recorded
 
@@ -33,15 +33,14 @@ PlayScope must run as administrator to see network events. It listens to traffic
 
 ## Entering the server settings by hand
 
-**Connect this PC** on the dashboard does this for you. It needs the installer, and nothing changes until you choose **Save settings**. If a link you didn't expect opens the settings window, close it.
+**Connect this PC** on the dashboard does this for you. It needs the installer, and nothing changes until you choose **Save**. If a link you didn't expect opens the settings window, close it.
 
-To do it yourself, open **Server settings** from the tray menu:
+To do it yourself, open **Settings** from the tray menu:
 
-1. Enter the **InfluxDB server URL**, **Organization**, **Bucket** and **Write-only API token**. The URL is the InfluxDB address the gaming PC can reach, usually port 8086, not the dashboard's.
-2. Set the **PC name**. Every PC needs a different one.
-3. Leave the tuning profile on `auto`, or choose a label such as `stock` or `undervolt`.
-4. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match.
-5. Tick **Upload gaming and network performance** and choose **Save settings**. This takes effect within seconds; a new tuning profile applies from the next match.
+1. Turn on **Send matches to my dashboard** and set **Name of this PC**. Every PC needs a different name.
+2. Open **Connection details** and enter the InfluxDB address, organization, bucket and write-only token. The address is usually port 8086, not the dashboard's.
+3. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match.
+4. Choose **Save**. This takes effect within seconds.
 
 Matches recorded before you connect are not uploaded.
 
@@ -53,9 +52,11 @@ url=http://YOUR_SERVER_LAN_IP:8086
 org=home
 bucket=hopwatch
 token=YOUR_WRITE_ONLY_TOKEN
-profile=auto
+dashboard=http://YOUR_SERVER_LAN_IP:3060
 pc=Living room
 ```
+
+`dashboard` is what **Open dashboard** opens. Without it, PlayScope tries port 3060 on the InfluxDB server.
 
 ## Files
 
@@ -68,7 +69,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `network-health.csv` | Ping and packet loss |
 | `hopwatch-log.txt` | Servers joined and diagnostic messages |
 | `install-log.txt` | What the installer did |
-| `push.ini` | Server settings |
+| `push.ini` | Settings |
 | `push-queue.lp` | Uploads waiting for the server |
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
@@ -77,17 +78,13 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 
 CSV files and logs are kept for seven days. Raw captures are capped at about 2 GB. Waiting uploads are capped at 50 MB; beyond that, new uploads may be dropped, but recording on the PC continues.
 
-## Tuning labels
+## Graphics card settings
 
-**Auto** reads AMD's driver settings once, when a match starts, and labels the match as stock, undervolted, overclocked or both. It needs the AMD helper, `playscope-amd.exe`.
+When a match starts, PlayScope records what AMD's driver is set to: voltage, GPU and memory frequency, power limit, memory timing, presets and automatic tuning, with the defaults where the driver reports them. This needs the AMD helper, `playscope-amd.exe`, and an AMD card. Other makes, and PCs with several AMD cards, aren't recorded.
 
-- A GPU voltage below the default means undervolt. A maximum GPU or memory frequency above the default means overclock. The driver's automatic modes count too.
-- If it can't tell, it records the preset's name, `custom tuning` or `unknown` instead of guessing. Other makes of graphics card, unsupported drivers and PCs with several AMD cards give `unknown`.
-- Older drivers may not report default values, and newer cards may report offsets.
-- The label covers the GPU only, not the CPU. It doesn't mean the tuning is stable or faster.
-- Change tuning before a match. Changes during one aren't noticed.
+The app doesn't judge these. The dashboard works out [the tuning profile](measurements.md#tuning-profiles). They are also in the `gpu_settings` column of `matches.csv`.
 
-You can choose a label yourself instead: `stock`, `undervolt`, `overclock`, `overclock + undervolt` or your own text. Labels come from the app and can't be edited on the dashboard.
+Change settings before a match. Changes during one aren't noticed.
 
 ## PC details
 
@@ -105,7 +102,7 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
 - **No FPS or sensors:** check that their parts are installed, look in `hopwatch-log.txt` and `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
-- **Uploads failing:** the tray window shows the upload state and how many are waiting. Check the address, firewall, organization, bucket and token. Uploads resume once the settings are right.
+- **Uploads failing:** the PlayScope window says if it can't reach the server, and keeps matches until it can. Check the address, firewall, organization, bucket and token. Uploads resume once the settings are right.
 
 ## Without the installer
 

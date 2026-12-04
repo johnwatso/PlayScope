@@ -15,6 +15,8 @@ scripts/build-installer.sh   # dist/PlayScope-Setup.exe
 
 The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
 
+`scripts/preview-ui.sh FOLDER` draws the app's windows on a Mac with made-up data and saves them as pictures. `docs/window.png` is one of them.
+
 ## Dashboard
 
 ```sh
@@ -28,7 +30,7 @@ Set `PLAYSCOPE_IMAGE=playscope:local` and `COMPOSE_PROFILES=` in `.env`, then ru
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
 
 ```sh
-for module in week perf push regions ping tuning steam version; do
+for module in week perf push regions ping steam version; do
   rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module" && "/tmp/test-$module"
 done
 rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings

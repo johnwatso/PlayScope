@@ -2,13 +2,15 @@
 
 PlayScope records how your games and connection perform. A small Windows app notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. An optional web dashboard shows your history, a live view, and comparisons between drivers, tuning profiles and PCs.
 
+<img src="docs/window.png" width="440" alt="The PlayScope window during a match: FPS, temperatures, ping, lag spikes and recent matches">
+
 ## Install the Windows app
 
 You need 64-bit Windows and a graphics driver that supports Vulkan.
 
 1. Download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
-3. PlayScope opens its settings. To use it without a dashboard, choose **Save settings**. Otherwise, carry on below.
+3. PlayScope opens its settings. To use it without a dashboard, choose **Save**. Otherwise, carry on below.
 
 Play an online match, then click the PlayScope icon in the system tray to see it. Steam games are recognised automatically.
 
@@ -41,7 +43,7 @@ Open `http://YOUR_SERVER_IP:3060`. If it doesn't load from another device, allow
 
 ## Connect your PC
 
-On the gaming PC, open the dashboard, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save settings**, then play a match. Repeat on each gaming PC, giving each its own name.
+On the gaming PC, open the dashboard, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, then play a match. Repeat on each gaming PC, giving each its own name.
 
 ## Updates
 
@@ -49,7 +51,7 @@ Both parts update themselves once a day. The Windows app waits until no game is 
 
 ## More
 
-- [Windows app](docs/windows-app.md): settings, files, AMD tuning detection, and fixes when a game, FPS or sensors are missing
+- [Windows app](docs/windows-app.md): settings, files, graphics card settings, and fixes when a game, FPS or sensors are missing
 - [Dashboard](docs/dashboard.md): several PCs, updates, backups, running without Docker, and fixes
 - [What the numbers mean](docs/measurements.md): lag spikes, packet loss, regions and server advice
 - [Building PlayScope](docs/development.md)

@@ -8,10 +8,24 @@ What changed in PlayScope, newest first. Anything under **Unreleased** is on `ma
 
 ### Dashboard
 
+#### Changed
+
+- The dashboard now works out each match's tuning profile (stock, undervolt, overclock or both) from the graphics card settings the Windows app recorded. Labels chosen by hand on earlier matches are kept.
+- Match pages show the power limit and memory timing, when the Windows app reports them.
+
 #### Fixed
 
 - Fans are shown by their own names, such as "Chassis", without the motherboard chip in front. This includes matches already recorded.
 - The graphics card's fan was listed twice on match pages.
+
+### Windows app
+
+#### Changed
+
+- New window, built around how the game is running: FPS and 1% low with a two-minute chart, temperatures, ping, lag spikes, packet loss and your recent matches. The game server's address is now only in the tray menu.
+- New, shorter settings window. The connection details are tucked away, because **Connect this PC** fills them in.
+- **Open dashboard** button, in the window and the tray menu.
+- The app records graphics card settings instead of choosing a tuning label, so the label setting is gone. It now also records the power limit and memory timing. This still needs the AMD part of the installer.
 
 ### Project
 

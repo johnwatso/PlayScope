@@ -66,6 +66,7 @@ test('servers worth attention come first and missing ping is not a penalty', () 
 test('the Connect link carries the settings the Windows app needs', () => {
   const c = '{url:"",org:"my home",bucket:"hopwatch",token:"a+b/c=="}';
   assert.equal(run(`connectLink(${c}, "192.168.1.10")`), 'playscope://connect?url=http%3A%2F%2F192.168.1.10%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
+  assert.ok(run(`connectLink(${c}, "x", "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
   assert.ok(run(`connectLink({...${c}, url:"http://nas:9000"}, "x")`).includes('url=http%3A%2F%2Fnas%3A9000&'));
 });
 test('the footer only mentions an update when there is one', () => {

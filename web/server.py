@@ -138,6 +138,33 @@ def pcs() -> list[dict]:
 
 # ---------- matches, sessions, groups ----------
 
+def tuning_label(m: dict) -> str | None:
+    """Stock, undervolt, overclock or both, from the GPU settings the app recorded. None if it recorded none.
+    Only driver settings count: live voltage moves by itself, and an installed tool may be doing nothing."""
+    if m.get("tuning_status") != "available":
+        return None
+    if m.get("gpu") and m.get("tuning_gpu") and str(m["gpu"]).casefold() != str(m["tuning_gpu"]).casefold():
+        return None
+    flag = lambda k: str(m.get(k)).lower() == "true"
+    # Factory settings win: the driver can still report saved values that aren't in use.
+    if flag("tuning_factory"):
+        return "stock"
+
+    def change(k: str) -> float:
+        now, default = m.get(f"tuning_{k}"), m.get(f"tuning_default_{k}")
+        return now - default if isinstance(now, (int, float)) and isinstance(default, (int, float)) else 0
+
+    undervolt = flag("tuning_auto_uv") or change("voltage_mv") < 0
+    overclock = flag("tuning_auto_oc") or flag("tuning_auto_vram_oc") or change("max_frequency_mhz") > 0 or change("vram_max_mhz") > 0
+    if overclock or undervolt:
+        return " + ".join(["overclock"] * overclock + ["undervolt"] * undervolt)
+    if m.get("tuning_preset"):
+        return f"preset: {m['tuning_preset']}"
+    if power := change("power_limit_pct"):
+        return "higher power limit" if power > 0 else "lower power limit"
+    return "custom tuning" if str(m.get("tuning_factory")).lower() == "false" else None
+
+
 def normalise(m: dict) -> dict:
     tag = m.get("pc")
     m["start"] = to_unix(m.pop("_time"))
@@ -146,7 +173,9 @@ def normalise(m: dict) -> dict:
     m["pc"] = pc_name(tag)
     m.setdefault("region", "")
     m["gpu_driver"] = str(m.get("gpu_driver") or "unknown")
-    m["profile"] = str(m.get("profile") or "unlabelled")
+    # Versions up to 0.6.0 sent a label. One that was chosen by hand is kept.
+    sent = m.get("profile")
+    m["profile"] = str((sent if m.get("tuning_source") == "manual" else None) or tuning_label(m) or sent or "unlabelled")
     regions.enrich(m)
     return m
 
@@ -698,7 +727,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
     def do_POST(self):
-        self.json({"error": "Dashboard is read-only. Set tuning labels in the Windows app."}, 405)
+        self.json({"error": "The dashboard is read-only."}, 405)
 
     def do_GET(self):
         u = urlparse(self.path)

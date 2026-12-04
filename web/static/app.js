@@ -91,16 +91,16 @@ function bindFilters() {
 }
 const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, ...extra }).filter(([, v]) => v)).toString();
 const uploadUrl = (c, host) => c.url || `http://${host}:8086`;
-const connectLink = (c, host) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
+const connectLink = (c, host, dashboard) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
   const c = state.connect, host = location.hostname;
   return `<ol><li>Run <b>PlayScope-Setup.exe</b> on the gaming PC.</li>
-  ${c.token ? `<li>On that PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host))}">Connect this PC</a></p></li>
+  ${c.token ? `<li>On that PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host, location.origin))}">Connect this PC</a></p></li>
   <li>PlayScope opens with the server filled in. Check the PC name, then save. Each PC needs a different name.</li>`
-    : `<li>Open <b>Server settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
+    : `<li>Open <b>Settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
   <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>`}
   <li>Play a match. It appears here when the match ends.</li></ol>
-  ${c.token ? `<details><summary>Enter the settings by hand</summary><p>In <b>Server settings</b>, from the PlayScope tray icon:</p>
+  ${c.token ? `<details><summary>Enter the settings by hand</summary><p>In <b>Settings</b>, from the PlayScope tray icon:</p>
   <ul><li>Server URL: <code>${esc(uploadUrl(c, host))}</code></li><li>Organization: <code>${esc(c.org)}</code></li><li>Bucket: <code>${esc(c.bucket)}</code></li><li>Token: <code style="overflow-wrap:anywhere">${esc(c.token)}</code></li></ul></details>` : ""}`;
 };
 const nothing = (text) => (state.pcs.length ? `<p class="empty">${text}</p>`
@@ -407,11 +407,12 @@ function matchFacts(m) {
 function pcFacts(m) {
   return facts([["GPU", m.gpu], ["GPU driver", m.gpu_driver], ["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null], ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null],
     ["Windows", m.windows], ["Power plan", m.power_plan], ["Tuning tools installed", m.tools_installed], ["Tuning tools running", m.tools_running], ["Sensors", m.sensors_status],
-    ["Tuning profile", m.profile === "unlabelled" ? null : m.profile], ["Profile set by", m.tuning_source], ["AMD tuning status", m.tuning_status], ["Tuned GPU", m.tuning_gpu], ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
+    ["Tuning profile", m.profile === "unlabelled" ? null : m.profile], ["AMD tuning status", m.tuning_status], ["Tuned GPU", m.tuning_gpu], ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
     ["Automatic GPU undervolt", m.tuning_auto_uv], ["Automatic GPU overclock", m.tuning_auto_oc], ["Automatic VRAM overclock", m.tuning_auto_vram_oc],
     ["Set voltage or offset (mV)", m.tuning_voltage_mv], ["Default voltage or offset (mV)", m.tuning_default_voltage_mv],
     ["Set max GPU frequency or offset (MHz)", m.tuning_max_frequency_mhz], ["Default max GPU frequency or offset (MHz)", m.tuning_default_max_frequency_mhz],
     ["Set max VRAM frequency (MHz)", m.tuning_vram_max_mhz], ["Default max VRAM frequency (MHz)", m.tuning_default_vram_max_mhz],
+    ["VRAM timing", m.tuning_memory_timing], ["Set power limit (%)", m.tuning_power_limit_pct], ["Default power limit (%)", m.tuning_default_power_limit_pct],
     ...fans(m).map((i) => [`${fanName(m, i)}, average / peak`, pair(m[`fan_${i}_rpm_avg`], m[`fan_${i}_rpm_max`], f0, " rpm")]),
     ["PlayScope app version", m.collector_version], ["Sensor read time, average / max", pair(m.sensor_poll_ms_avg, m.sensor_poll_ms_max, f1, " ms")]]);
 }
@@ -731,7 +732,7 @@ async function viewHelp() {
     <p><b>No repeated issues:</b> no match reached 1% packet loss. <b>Watch:</b> loss was seen, but not enough to blame this server.</p>
     <p><b>Consider blocking</b> needs at least 5 matches and 30 minutes with a packet loss percentage, covering 80% of the time played there. Two-thirds of those matches must reach 1% loss, across 3 sessions. Other servers must also have done clearly better in the same sessions: at most 0.2% loss, at least 3 times less and 0.5 points lower, for the same game, tuning and driver within 90 minutes. That must hold in at least 2 sessions and two-thirds of those compared.</p>
     <p>Ping, lag spikes and FPS never lead to blocking advice, and PlayScope never blocks anything itself.</p>
-    <h2>Tuning profiles</h2><p>The Windows app labels each match. On Auto it reads AMD’s driver settings when the match starts; otherwise it uses the label you chose. “Unknown” means it couldn’t confirm the settings. The label says nothing about CPU tuning or stability.</p></article>`, mount() {} };
+    <h2>Tuning profiles</h2><p>The Windows app records the graphics card’s driver settings when a match starts, and this dashboard works out the profile. A lower voltage than the default is an undervolt. A higher maximum GPU or memory frequency is an overclock. This needs an AMD card and the AMD part of the installer; other matches have no profile. Labels chosen by hand in older versions are kept. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p></article>`, mount() {} };
 }
 
 // ---------- router ----------

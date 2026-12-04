@@ -127,7 +127,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Match history and network performance."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFps} "Adds FPS, 1% lows and frame times."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecSensors} "Adds temperatures, clocks, power and fan speeds."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecAmd} "For AMD graphics cards. Labels each match as stock, undervolted or overclocked. Has its own licence terms."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecAmd} "For AMD graphics cards. Records its tuning settings with each match. Has its own licence terms."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver} "Needed for CPU temperature and power. A kernel driver, downloaded from its official GitHub release. Untick it if your anti-cheat software objects."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "Starts PlayScope in the system tray, without a Windows prompt each time."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

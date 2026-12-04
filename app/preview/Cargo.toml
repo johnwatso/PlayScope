@@ -1,0 +1,11 @@
+# Draws the Windows app's windows with made-up data. Run scripts/preview-ui.sh.
+[package]
+name = "playscope-preview"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+raven-gui = { path = "../../raven-src/bindings/rust" }
+
+[workspace]

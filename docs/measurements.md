@@ -36,6 +36,20 @@ A gap of 45 minutes starts a new session. Change this with `SESSION_GAP_MIN` on 
 
 **Compare** sets drivers, tuning profiles or PCs side by side for one game. Map, mode and graphics settings aren't recorded, so a difference isn't proof of a cause. Filter by region, profile or driver to keep conditions similar.
 
+## Tuning profiles
+
+The dashboard works out each match's profile from the graphics card settings the Windows app recorded:
+
+| Profile | When |
+| --- | --- |
+| stock | the driver says it is on factory settings |
+| undervolt | the voltage is below the default, or automatic undervolting is on |
+| overclock | the maximum GPU or memory frequency is above the default, or automatic overclocking is on |
+| overclock + undervolt | both |
+| preset, higher or lower power limit, custom tuning | something else was changed |
+
+Matches without these settings have no profile. Versions up to 0.6.0 sent a label instead, and one chosen by hand is kept. Live voltage and installed tuning tools are never used to guess. The profile covers the graphics card only, and doesn't mean the tuning is stable or faster.
+
 ## Server regions
 
 Locations come from the address lists published by [Google Cloud](https://www.gstatic.com/ipranges/cloud.json) and [Vultr](https://docs.vultr.com/vultr-ip-space), refreshed daily and kept for offline use. Lookups happen on your own machines, so server addresses aren't sent anywhere. A location is where the server is hosted, which may not match the game's name for the region. Other hosts show as unknown.

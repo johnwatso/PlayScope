@@ -8,6 +8,7 @@
 #include "IGPUTuning.h"
 #include "IGPUAutoTuning.h"
 #include "IGPUManualGFXTuning.h"
+#include "IGPUManualPowerTuning.h"
 #include "IGPUManualVRAMTuning.h"
 #include "IGPUPresetTuning.h"
 using namespace adlx;
@@ -93,8 +94,25 @@ static void snapshot(IADLXSystem* system, Output& out) {
             ADLX_SUCCEEDED(base->QueryInterface(IADLXManualVRAMTuning2::IID(), (void**)&vram.p))) {
             adlx_int v = 0;
             r = vram->GetMaxVRAMFrequency(&v); out.number("tuning_vram_max_mhz", r, v);
+            static const char* const timings[] = {"default", "fast", "fast level 2", "automatic", "level 1", "level 2"};
+            ADLX_MEMORYTIMING_DESCRIPTION timing = MEMORYTIMING_DEFAULT;
+            if (ADLX_SUCCEEDED(vram->GetMemoryTimingDescription(&timing)) && (unsigned)timing < sizeof timings / sizeof *timings)
+                out.add("\ttuning_memory_timing=%s", timings[timing]);
             if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualVRAMTuning2_1::IID(), (void**)&defaults.p))) {
                 r = defaults->GetMaxVRAMFrequencyDefault(&v); out.number("tuning_default_vram_max_mhz", r, v);
+            }
+        }
+    }
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXManualPowerTuning> power;
+        Ref<IADLXManualPowerTuning1> defaults;
+        if (ADLX_SUCCEEDED(tuning->GetManualPowerTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXManualPowerTuning::IID(), (void**)&power.p))) {
+            adlx_int v = 0;
+            r = power->GetPowerLimit(&v); out.number("tuning_power_limit_pct", r, v);
+            if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualPowerTuning1::IID(), (void**)&defaults.p))) {
+                r = defaults->GetPowerLimitDefault(&v); out.number("tuning_default_power_limit_pct", r, v);
             }
         }
     }

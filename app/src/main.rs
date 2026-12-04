@@ -7,12 +7,10 @@ use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::UserTrace;
 use ferrisetw::EventRecord;
 use raven::*;
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::process::CommandExt;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,7 +18,7 @@ mod perf;
 mod push;
 mod week;
 mod settings;
-mod tuning;
+mod ui;
 mod regions;
 mod ping;
 mod steam;
@@ -72,7 +70,7 @@ struct Key {
     port: u16,
     udp: bool,
 }
-type Counts = Arc<Mutex<HashMap<Key, (u64, u64, u64, u64, u64)>>>; // rx packets, tx packets, bytes, longest rx gap, longest tx gap (ms) since last sample
+type Counts = Arc<Mutex<HashMap<Key, (u64, u64, u64, u64)>>>; // rx packets, tx packets, longest rx gap, longest tx gap (ms) since last sample
 // Kernel timestamp (ns) of the last packet each way (bool = rx) per endpoint; survives the per-second drain.
 static LAST_PKT: OnceLock<Mutex<HashMap<(Key, bool), i128>>> = OnceLock::new();
 
@@ -121,7 +119,6 @@ fn on_event(counts: &Counts, rec: &EventRecord, loc: &SchemaLocator) {
     // Whichever end is public is the server (your PC sits behind NAT).
     let (ip, port) = if is_public(d) { (d, port("dport")) } else if is_public(s) { (s, port("sport")) } else { return };
     let pid: u32 = p.try_parse("PID").unwrap_or(0);
-    let size: u32 = p.try_parse("size").unwrap_or(0);
     let mut m = counts.lock().unwrap();
     let e = m.entry(Key { pid, ip, port, udp }).or_default();
     // Odd ids (43, 59) are receives, even (42, 58) sends.
@@ -135,10 +132,9 @@ fn on_event(counts: &Counts, rec: &EventRecord, loc: &SchemaLocator) {
     if let Some(prev) = last.insert((Key { pid, ip, port, udp }, rx), now) {
         let gap = ((now - prev) / 1_000_000) as u64;
         if gap < 10_000 { // ignore idle time between matches
-            if rx { e.3 = e.3.max(gap) } else { e.4 = e.4.max(gap) }
+            if rx { e.2 = e.2.max(gap) } else { e.3 = e.3.max(gap) }
         }
     }
-    e.2 += size as u64;
 }
 
 fn start_trace(counts: Counts) -> Result<UserTrace, String> {
@@ -163,15 +159,10 @@ struct Status {
     error: bool,
     game: Option<String>,
     server: Option<(IpAddr, u16, bool)>,
-    pps: u64,
-    kbps: u64, // tenths of KB/s, so Status stays PartialEq-friendly
-    #[allow(dead_code)]
     last_traffic: Option<Instant>,
-    week: String, // 7-day summary from matches.csv
-    m: Option<(u64, u64, u64)>, // this match: seconds, stalls, lost packets
-    last_event: String,         // e.g. "143 ms lag spike at 20:54:27"
-    perf: String,               // e.g. "240 fps · 1% low 180 · GPU hotspot 78°" (when PresentMon / sensors are installed)
-    push: String,               // live push state, empty when push.ini isn't set up
+    recent: Vec<week::Recent>, // the last 7 days, newest first
+    live: Option<ui::Live>,    // the match being played
+    push: push::State,
 }
 
 impl Status {
@@ -218,13 +209,6 @@ const SECONDS_HEADER: &str = "time,server,rx_pps,tx_pps,max_rx_gap_ms,max_tx_gap
     gpu_voltage,gpu_mem_clock,gpu_fan_rpm,cpu_clock,cpu_clock_eff,cpu_vid_max,\
     gpu_fan_pct,gpu_memory_temp,ram_load,sensor_poll_ms,fan_1_rpm,fan_2_rpm,fan_3_rpm,fan_4_rpm,fan_5_rpm,fan_6_rpm,fan_7_rpm,fan_8_rpm";
 
-/// The tuning profile from push.ini ("profile=uv-1050mV"), tagged on every match so the UI can compare
-/// stock vs undervolt etc. Read when a match starts. Auto/empty uses AMD driver detection.
-fn current_profile() -> String {
-    std::fs::read_to_string(data_dir().join("push.ini")).unwrap_or_default().lines()
-        .filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "profile")
-        .map(|(_, v)| v.trim().replace([',', '"'], " ")).unwrap_or_else(|| "auto".into())
-}
 // Display-side numbers from PresentMon (column names differ a little between versions, so try each).
 const PM_DISPLAY_MS: &[&str] = &["pm_between_display_change_ms"];
 const PM_LATENCY: &[&str] = &["pm_display_latency", "pm_display_latency_ms", "pm_until_displayed_ms"];
@@ -242,7 +226,7 @@ fn pps_row(ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, p: &perf::Second) 
 }
 
 // Same second, live to InfluxDB (when push.ini is set up).
-fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, profile: &str, ping: Option<Option<u32>>) {
+fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, ping: Option<Option<u32>>) {
     use push::F::*;
     let region = ip.parse::<std::net::SocketAddr>().ok().and_then(|a| region(g, a.ip())).unwrap_or_default();
     let mut f = vec![("rx_pps", Some(I(rx as i64))), ("tx_pps", Some(I(tx as i64))), ("max_rx_gap_ms", Some(I(gap as i64))),
@@ -266,21 +250,21 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
         }
         for (k, v) in &pm.text { f.push((k.as_str(), Some(S(v.as_str())))) }
     }
-    pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", &region), ("profile", profile)], &f, chrono::Utc::now().timestamp()));
+    pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", &region)], &f, chrono::Utc::now().timestamp()));
 }
 
 // Matches under a minute are lobbies / matchmaking, not games.
 const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_temp_max,gpu_hotspot_max,gpu_power_avg,gpu_driver,\
-    fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,profile";
+    fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,gpu_settings"; // gpu_settings held a label in versions up to 0.6.0
 const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
 fn matches_header() -> String { format!("{}{PERF_HEADER}", week::Match::HEADER) }
 
-fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profile: &str) {
+fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     if m.secs < 60 { return }
     let p = p.as_ref();
-    let configured_profile = profile;
-    let profile = tuning::profile(profile, &p.map(|p| p.info()).unwrap_or_default());
-    let profile = profile.as_str();
+    // What the graphics driver was set to. The dashboard works out what it means.
+    let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
+    let gpu_settings = diagnostics.iter().filter_map(|(k, v)| Some(format!("{}={}", k.strip_prefix("tuning_")?, v.replace([',', '"'], " ")))).collect::<Vec<_>>().join("; ");
     let (fps, low1, low01) = (p.and_then(|p| p.frames.avg_fps()), p.and_then(|p| p.frames.low_fps(1.0)), p.and_then(|p| p.frames.low_fps(0.1)));
     let peak = |k| p.and_then(|p| p.peak(k));
     let gpu_power = p.and_then(|p| p.avg("gpu_power"));
@@ -291,7 +275,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     let (frames, dropped) = p.map_or((0, 0), |p| (p.pm_frames, p.pm_dropped));
     let dropped_pct = (frames > 0).then(|| dropped as f64 * 100.0 / frames as f64);
     let mode = p.and_then(|p| p.pm_mode("pm_present_mode")).unwrap_or_default().replace(',', " ");
-    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{profile}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
+    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
         perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY))));
     append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
@@ -299,14 +283,12 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64, profi
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
-    let mut diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
-    diagnostics.push(("tuning_source".into(), if configured_profile.is_empty() || configured_profile.eq_ignore_ascii_case("auto") { "AMD ADLX" } else { "manual" }.into()));
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
         .filter_map(|(k, v)| Some((k, v?))).collect();
     let modes: Vec<(String, String)> = p.map(|p| p.pm_text_keys().into_iter().filter_map(|k| Some((format!("{k}_mode"), p.pm_mode(&k)?))).collect())
         .unwrap_or_default();
-    pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region), ("profile", profile)], &[
+    pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region)], &[
         ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))), ("stalls", Some(I(m.stalls as i64))),
         ("worst_stall_ms", Some(I(m.worst_ms as i64))), ("loss_events", Some(I(m.loss_events as i64))), ("lost_packets", Some(I(m.lost as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
@@ -345,8 +327,8 @@ fn prune_files() {
     }
 }
 
-fn week_text() -> String {
-    week::summary(&std::fs::read_to_string(data_dir().join("matches.csv")).unwrap_or_default(), &cutoff())
+fn recent_matches() -> Vec<week::Recent> {
+    week::recent(&std::fs::read_to_string(data_dir().join("matches.csv")).unwrap_or_default(), &cutoff())
 }
 
 fn log_line(line: &str) {
@@ -368,12 +350,11 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut match_seen = Instant::now(); // last second the match server was the busy endpoint
     let mut perf_s: Option<perf::Session> = None; // FPS + sensors for the current match
     let mut start_unix = 0i64;
-    let mut profile = String::new(); // tuning profile for the current match
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             prune_files();
-            status.lock().unwrap().week = week_text();
+            status.lock().unwrap().recent = recent_matches();
             pruned_at = Some(Instant::now());
         }
         let snap: Vec<_> = counts.lock().unwrap().drain().collect();
@@ -382,9 +363,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         // Cache only within this sample: PIDs can be reused after a game exits,
         // and a previously unknown process can become identifiable after a catalog refresh.
         let mut names: HashMap<u32, Option<String>> = HashMap::new();
-        let mut best: Option<(String, Key, u64, u64)> = None;
+        let mut best: Option<(String, Key, u64)> = None;
         let mut rxtx: HashMap<Key, (u64, u64, u64, u64)> = HashMap::new();
-        for (k, (rx, tx, bytes, gap, tx_gap)) in snap {
+        for (k, (rx, tx, gap, tx_gap)) in snap {
             rxtx.insert(k, (rx, tx, gap, tx_gap));
             let pkts = rx + tx;
             let game = names.entry(k.pid).or_insert_with(|| {
@@ -394,19 +375,13 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         .and_then(|path| steam.game_for_path(path)).map(str::to_owned))
             }).clone();
             if let Some(g) = game {
-                if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts, bytes)) }
+                if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
             }
         }
         let mut s = status.lock().unwrap();
-        let ps = pusher().state.lock().unwrap().clone();
-        s.push = match (ps.enabled, ps.queued, ps.error.is_empty()) {
-            (false, _, _) => String::new(),
-            (true, 0, true) => match current_profile() { p if p.is_empty() => "Live push: on".into(), p => format!("Live push: on · profile {p}") },
-            (true, q, true) => format!("Live push: sending {q} queued rows"),
-            (true, q, false) => format!("Live push: can't reach server, {q} rows queued"),
-        };
+        s.push = pusher().state.lock().unwrap().clone();
         match best {
-            Some((g, k, pkts, bytes)) => {
+            Some((g, k, pkts)) => {
                 // Log only once it has been the busy endpoint for 3s straight at 20+ pkt/s, so brief
                 // matchmaking/lobby connections stay out (FinalMon needed the same kind of gate).
                 let cand = Some((g.clone(), k.ip, k.port));
@@ -421,14 +396,13 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let ip = Status { server: Some((k.ip, k.port, k.udp)), ..Default::default() }.ip_text().unwrap();
                     // A new server means a new match.
                     if current.as_ref().map_or(true, |m| m.game != g || m.server != ip) {
-                        if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile); s.week = week_text(); }
+                        if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix); s.recent = recent_matches(); }
                         current = Some(week::Match::new(now_str(), &g, ip.clone()));
                         probe.start(k.ip);
                         let label = format!("{} {g}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
                         perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
                         start_unix = chrono::Utc::now().timestamp();
-                        profile = current_profile();
-                        s.last_event.clear();
+                        s.live = Some(ui::Live { event: "No lag spikes or lost packets so far".into(), ..Default::default() });
                     }
                     let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
                     pps_row(&ip, rx, tx, gap, tx_gap, &ps);
@@ -439,46 +413,39 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let probe_results = probe.poll();
                     for result in &probe_results { m.add_probe(*result); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
-                    let effective_profile = tuning::profile(&profile, &perf_s.as_ref().map(|p| p.info()).unwrap_or_default());
-                    push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, &effective_profile, probe_results.last().copied());
-                    s.push = if s.push.is_empty() { format!("GPU tuning: {effective_profile}") } else { format!("{} · GPU tuning: {effective_profile}", s.push) };
-                    s.perf = perf_s.as_ref().filter(|p| p.active()).map(|p| {
-                        let mut parts = vec![];
-                        if let Some(f) = ps.fps { parts.push(format!("{f:.0} fps")) }
-                        if let Some(l) = p.frames.low_fps(1.0).filter(|_| p.frames.n > 500) { parts.push(format!("1% low {l:.0}")) }
-                        if let Some(t) = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")) { parts.push(format!("GPU {t:.0}°")) }
-                        if let Some(t) = ps.sensors.get("cpu_temp") { parts.push(format!("CPU {t:.0}°")) }
-                        parts.join(" · ")
-                    }).unwrap_or_default();
-                    if m.ping_attempts > 0 {
-                        let ping_text = if m.ping_samples > 0 { format!("Ping {:.0} ms avg (ICMP)", m.ping_sum_ms as f64 / m.ping_samples as f64) } else { "Ping unavailable".into() };
-                        if !s.perf.is_empty() { s.perf.push_str(" · "); }
-                        s.perf.push_str(&ping_text);
-                    }
+                    push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, probe_results.last().copied());
                     let t = chrono::Local::now().format("%H:%M:%S");
-                    if m.lost > lost { s.last_event = format!("{} packets lost at {t}", m.lost - lost) }
-                    else if m.stalls > stalls { s.last_event = format!("{gap} ms lag spike at {t}") }
-                    s.m = Some((m.secs, m.stalls, m.lost));
+                    let live = s.live.get_or_insert_with(Default::default);
+                    live.seconds = m.secs;
+                    live.fps = ps.fps;
+                    live.low = perf_s.as_ref().filter(|p| p.frames.n > 500).and_then(|p| p.frames.low_fps(1.0));
+                    live.gpu_temp = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")).copied();
+                    live.cpu_temp = ps.sensors.get("cpu_temp").copied();
+                    live.ping = (m.ping_samples > 0).then(|| m.ping_sum_ms as f64 / m.ping_samples as f64);
+                    live.spikes = m.stalls;
+                    live.loss_pct = if m.lost > 0 { m.lost as f64 * 100.0 / (m.rx_packets + m.lost) as f64 } else { 0.0 };
+                    if m.lost > lost { live.event = format!("Last: {} packets lost at {t}", m.lost - lost) }
+                    else if m.stalls > stalls { live.event = format!("Last: {gap} ms lag spike at {t}") }
+                    if let Some(fps) = ps.fps {
+                        live.chart.push(fps);
+                        if live.chart.len() > ui::CHART_SECONDS { live.chart.remove(0); }
+                    }
                 }
                 // Back in the lobby: the game still talks to its backend, so "no traffic" never comes.
                 if streak.1 < 3 && match_seen.elapsed() > Duration::from_secs(15) {
                     probe.stop();
-                    if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile); s.week = week_text(); s.m = None; s.last_event.clear(); s.perf.clear(); }
+                    if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix); s.recent = recent_matches(); s.live = None; }
                 }
                 s.game = Some(g);
                 s.server = Some((k.ip, k.port, k.udp));
-                s.pps = pkts;
-                s.kbps = bytes * 10 / 1024;
                 s.last_traffic = Some(Instant::now());
             }
             None => {
-                s.pps = 0;
-                s.kbps = 0;
                 if s.last_traffic.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
                     probe.stop();
-                    if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix, &profile) }
+                    if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix) }
                     let (error, push) = (s.error, std::mem::take(&mut s.push));
-                    *s = Status { error, push, week: week_text(), ..Default::default() }; // left the match / closed the game
+                    *s = Status { error, push, recent: recent_matches(), ..Default::default() }; // left the match / closed the game
                     names.clear();
                 }
             }
@@ -488,99 +455,57 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
 
 // ---------- window + tray (Raven) ----------
 
-const WINDOW_XML: &str = r##"
-<Window Title="PlayScope" Width="420" Height="540" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
-  <VBox Spacing="12" Slot.Padding="18">
-    <HBox Spacing="8">
-      <Border Name="dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
-      <Label Name="title" Text="Waiting for game traffic" TextSize="14"/>
-    </HBox>
-    <Border CornerRadius="12" Background="#FFFFFF12" Padding="16">
-      <VBox Spacing="4">
-        <Label Text="SERVER" TextSize="11" Color="#8A909C"/>
-        <HBox Spacing="8">
-          <Label Name="ip" Text="-" TextSize="22" Font="C:/Windows/Fonts/consola.ttf" Selectable="true" Slot.VAlign="Center"/>
-          <Spacer Slot.Fill="1"/>
-          <Button Name="copy" Text="Copy IP" OnClicked="copy"/>
-        </HBox>
-        <Label Name="detail" Text="Join a match and the server shows up here" TextSize="12" Color="#8A909C"/>
-      </VBox>
-    </Border>
-    <Border CornerRadius="12" Background="#FFFFFF12" Padding="16">
-      <VBox Spacing="6">
-        <Label Text="THIS MATCH" TextSize="11" Color="#8A909C"/>
-        <HBox Spacing="8">
-          <VBox Spacing="0" Slot.Fill="1">
-            <Label Name="mtime" Text="-" TextSize="22"/>
-            <Label Text="time" TextSize="11" Color="#8A909C"/>
-          </VBox>
-          <VBox Spacing="0" Slot.Fill="1">
-            <Label Name="mstalls" Text="-" TextSize="22"/>
-            <Label Text="lag spikes" TextSize="11" Color="#8A909C"/>
-          </VBox>
-          <VBox Spacing="0" Slot.Fill="1">
-            <Label Name="mlost" Text="-" TextSize="22"/>
-            <Label Text="packets lost" TextSize="11" Color="#8A909C"/>
-          </VBox>
-        </HBox>
-        <Label Name="mlast" Text=" " TextSize="12" Color="#8A909C"/>
-        <Label Name="mperf" Text=" " TextSize="12" Color="#8A909C"/>
-      </VBox>
-    </Border>
-    <VBox Spacing="4">
-      <Label Text="LAST 7 DAYS" TextSize="11" Color="#8A909C"/>
-      <Label Name="week" Text="No matches in the last 7 days" TextSize="12"/>
-    </VBox>
-    <Label Name="push" Text=" " TextSize="11" Color="#8A909C"/>
-    <Button Text="Server settings" OnClicked="settings.open"/>
-  </VBox>
-</Window>"##;
-
-const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope · Server settings" Width="540" Height="856" Resizable="false" Theme="WindowsDark" Backdrop="Mica">
-  <VBox Spacing="10" Slot.Padding="24">
-    <Label Text="Connect your dashboard" TextSize="22"/>
-    <Label Text="Use your InfluxDB server address and a write-only API token." Wrap="true" TextSize="12" Color="#A6ADB9"/>
-    <Checkbox Name="enabled" Text="Upload gaming and network performance"/>
-    <Label Text="PC name (how this PC appears in the dashboard)" TextSize="12"/>
-    <TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Height="34"/>
-    <Label Text="InfluxDB server URL" TextSize="12"/>
-    <TextInput Name="url" Placeholder="http://192.168.1.10:8086" MaxLength="256" Height="34"/>
-    <Label Text="HTTP on your LAN or VPN. Use port 8086, not the dashboard port." Wrap="true" TextSize="11" Color="#A6ADB9"/>
-    <Label Text="Organization" TextSize="12"/>
-    <TextInput Name="org" MaxLength="256" Height="34"/>
-    <Label Text="Bucket" TextSize="12"/>
-    <TextInput Name="bucket" MaxLength="256" Height="34"/>
-    <Label Text="Write-only API token" TextSize="12"/>
-    <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
-    <Label Text="GPU tuning label (auto detects AMD settings)" TextSize="12"/>
-    <TextInput Name="profile" Placeholder="auto, stock, undervolt, overclock or a custom tag" MaxLength="128" Height="34"/>
-    <HBox Spacing="6">
-      <Button Text="Auto" OnClicked="tag.auto"/>
-      <Button Text="Stock" OnClicked="tag.stock"/>
-      <Button Text="Undervolt" OnClicked="tag.undervolt"/>
-      <Button Text="Overclock" OnClicked="tag.overclock"/>
-      <Button Text="OC + UV" OnClicked="tag.combined"/>
-    </HBox>
-    <Label Text="Auto needs the AMD part of the installer and an AMD card. Otherwise it records unknown." Wrap="true" TextSize="11" Color="#A6ADB9"/>
-    <Checkbox Name="updates" Text="Install updates automatically, when no game is running"/>
-    <Label Name="message" Text="No server? Leave uploads off and use PlayScope on its own." Wrap="true" TextSize="12" Slot.Fill="1"/>
-    <Label Text="Test connection writes one diagnostic point to your bucket." Wrap="true" TextSize="11" Color="#A6ADB9"/>
-    <HBox Spacing="8">
-      <Button Name="test" Text="Test connection" OnClicked="settings.test"/>
-      <Spacer Slot.Fill="1"/>
-      <Button Text="Close" OnClicked="settings.close"/>
-      <Button Text="Save settings" Style="Primary" OnClicked="settings.save"/>
-    </HBox>
-  </VBox>
-</Window>"##;
-
 unsafe fn is_shown(window: Rid) -> bool {
     let mut native: RNativeWindow = std::mem::zeroed();
     window != R_INVALID_ID && Rwindow_get_native_handle(window, &mut native) != 0
         && windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(native.window as _) != 0
 }
 
+/// "2026-12-04 20:41:00" -> "Today 20:41"
+fn when(start: &str) -> String {
+    let Ok(t) = chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S") else { return start.into() };
+    let day = match (chrono::Local::now().date_naive() - t.date()).num_days() { 0 => "Today".into(), 1 => "Yesterday".into(), _ => t.format("%a").to_string() };
+    format!("{day} {}", t.format("%H:%M"))
+}
+
+fn minutes(m: f64) -> String {
+    let m = m.round().max(1.0) as u64;
+    if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
+}
+
+fn view(s: &Status, dashboard: bool) -> ui::View {
+    let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
+        (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
+        (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
+        (_, Some(g), None) => (ui::AMBER, g.clone(), "Waiting for a match to start".into()),
+        (_, None, _) => (ui::GREY, "Ready".into(), "Play an online match and it is recorded here.".into()),
+    };
+    let upload = match (s.push.enabled, s.push.error.is_empty(), s.push.queued) {
+        (false, ..) => (ui::GREY, "Saved on this PC".into()),
+        (_, true, 0) => (ui::GREEN, "Connected".into()),
+        (_, true, _) => (ui::GREEN, "Sending…".into()),
+        _ => (ui::RED, "Can't reach server".into()),
+    };
+    let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
+    ui::View {
+        dot, title, subtitle, live: s.live.clone(), upload, dashboard,
+        week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
+        recent: s.recent.iter().take(7).map(|m| ui::Row {
+            game: m.game.clone(),
+            when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
+            fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
+            network: match m.stalls { 0 => "No lag spikes".into(), 1 => "1 lag spike".into(), n => format!("{n} lag spikes") },
+            network_color: if m.stalls > 0 { ui::AMBER } else { ui::GREY },
+        }).collect(),
+    }
+}
+
+fn saved_settings() -> settings::Form {
+    std::fs::read_to_string(data_dir().join("push.ini")).map(|t| settings::Form::parse(&t)).unwrap_or_default()
+}
+
+/// The address the settings window was filled in with, and the dashboard that goes with it.
+static FILLED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static SETTINGS_WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static SETTINGS_TEST: OnceLock<Mutex<Option<std::sync::mpsc::Receiver<String>>>> = OnceLock::new();
 
@@ -593,19 +518,24 @@ fn settings_form() -> settings::Form {
     settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
         updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
-        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), profile: text("profile"), pc: text("pc"),
+        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
+        // Another server has another dashboard.
+        dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
     }
 }
 
 fn settings_message(message: &str) {
     let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    if window != R_INVALID_ID { set_label(widget_find(window, "message"), message); }
+    if window != R_INVALID_ID { ui::set_label(widget_find(window, "message"), message); }
 }
 
 fn save_settings() {
     match settings_form().save(&data_dir().join("push.ini")) {
-        Ok(()) => settings_message("Saved. Upload settings apply within seconds; profile changes apply to the next match."),
-        Err(error) => settings_message(&error),
+        Ok(()) => settings_message("Saved."),
+        Err(error) => {
+            ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
+            settings_message(&error)
+        }
     }
 }
 
@@ -623,7 +553,7 @@ fn test_settings() {
     settings_message("Testing server access…");
     std::thread::spawn(move || {
         let result = match push::test_connection(&config) {
-            Ok(()) => format!("Connected to {}. Write access confirmed. Save settings to apply this configuration.", form.url.trim()),
+            Ok(()) => format!("{} works. Choose Save to use it.", form.url.trim()),
             Err(error) => error,
         };
         let _ = tx.send(result);
@@ -647,11 +577,12 @@ fn poll_settings_test() {
 }
 
 fn fill_settings(form: &settings::Form) {
+    *FILLED.lock().unwrap() = (form.url.clone(), form.dashboard.clone());
     let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
     unsafe {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
-        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("profile", &form.profile), ("pc", &form.pc)] {
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
     }
@@ -683,11 +614,10 @@ fn poll_request() {
     let _ = std::fs::remove_file(request_path());
     if link.is_empty() { unsafe { Rwindow_show(WINDOW.load(Ordering::Relaxed)) } return }
     show_settings();
-    let saved = std::fs::read_to_string(data_dir().join("push.ini")).map(|t| settings::Form::parse(&t)).unwrap_or_default();
-    match saved.with_link(&link) {
+    match saved_settings().with_link(&link) {
         Some(form) => {
             fill_settings(&form);
-            settings_message(&format!("Filled in from your dashboard. If {} is your server, check the PC name and choose Save settings.", form.url.trim()));
+            settings_message(&format!("Filled in from your dashboard. If {} is your server, check the name of this PC and choose Save.", form.url.trim()));
         }
         None => settings_message("That link was incomplete, so nothing was filled in. Open the dashboard and choose Connect this PC again."),
     }
@@ -697,7 +627,7 @@ fn show_settings() {
     unsafe {
         let mut window = SETTINGS_WINDOW.load(Ordering::Relaxed);
         if window == R_INVALID_ID {
-            window = window_from_xml(SETTINGS_XML);
+            window = ui::create_settings();
             SETTINGS_WINDOW.store(window, Ordering::Relaxed);
             let icon = icon_rgba();
             Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
@@ -714,7 +644,7 @@ fn show_settings() {
         };
         fill_settings(&form);
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
-            settings_message("No server? Leave uploads off and use PlayScope on its own.");
+            settings_message("");
         }
         Rwindow_show(window);
     }
@@ -770,7 +700,11 @@ unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
     R_FALSE
 }
 
-fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } }
+/// Explorer opens it as the signed-in user, so the browser doesn't run as administrator like PlayScope does.
+fn open_dashboard() {
+    if let Some(url) = saved_settings().dashboard_url() { let _ = std::process::Command::new("explorer.exe").arg(url).spawn(); }
+}
+unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
 fn main() {
     let link = std::env::args().nth(1).filter(|a| a.starts_with("playscope:")).unwrap_or_default();
@@ -786,7 +720,8 @@ fn main() {
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver
-        let window = window_from_xml(WINDOW_XML);
+        let mut main_window = ui::Main::create();
+        let window = main_window.window;
         WINDOW.store(window, Ordering::Relaxed);
         let icon = icon_rgba();
         Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
@@ -800,11 +735,13 @@ fn main() {
         let item = |text: &str, cb: unsafe extern "C" fn(Rid, *mut c_void)| {
             Rmenu_item_set_clicked_callback(Rmenu_add_item(menu, cstr(text).as_ptr()), Some(cb), std::ptr::null_mut());
         };
-        item("Show", on_show);
-        item("Copy server IP", on_copy);
+        item("Show PlayScope", on_show);
+        item("Open dashboard", on_dashboard);
+        item("Settings", on_push_settings);
+        Rmenu_add_separator(menu);
+        item("Copy game server address", on_copy);
         item("Open log", on_open_log);
-        item("Open log folder", on_open_folder);
-        item("Server settings", on_push_settings);
+        item("Open data folder", on_open_folder);
         let updater = updates::Updater::start(&exe_dir());
         if updater.is_some() { item("Check for updates", on_check_updates) }
         let mut next_update_check = Instant::now() + Duration::from_secs(60);
@@ -813,25 +750,9 @@ fn main() {
         Rtray_set_menu(tray, menu);
         Rtray_set_clicked_callback(tray, Some(on_tray), std::ptr::null_mut());
 
-        let (dot, title, ip, detail, copy, week_lbl) = (
-            widget_find(window, "dot"), widget_find(window, "title"), widget_find(window, "ip"),
-            widget_find(window, "detail"), widget_find(window, "copy"), widget_find(window, "week"),
-        );
-        let (mtime, mstalls, mlost, mlast) = (
-            widget_find(window, "mtime"), widget_find(window, "mstalls"), widget_find(window, "mlost"), widget_find(window, "mlast"),
-        );
-        let (mperf, push_lbl) = (widget_find(window, "mperf"), widget_find(window, "push"));
-        let copied_at: Rc<Cell<Option<Instant>>> = Default::default();
-        { let c = copied_at.clone(); action_bind("copy", move |_, _| { copy_ip(); c.set(Some(Instant::now())) }); }
-
         action_bind("settings.open", |_, _| show_settings());
+        action_bind("dashboard.open", |_, _| open_dashboard());
         action_bind("settings.save", |_, _| save_settings());
-        for (action, tag) in [("tag.auto", "auto"), ("tag.stock", "stock"), ("tag.undervolt", "undervolt"), ("tag.overclock", "overclock"), ("tag.combined", "overclock + undervolt")] {
-            action_bind(action, move |_, _| {
-                Rtext_input_set_text(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "profile"), cstr(tag).as_ptr());
-                settings_message("Tag selected. Save settings to apply it to future matches.");
-            });
-        }
         action_bind("settings.test", |_, _| test_settings());
         action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
         if !data_dir().join("push.ini").exists() {
@@ -840,7 +761,7 @@ fn main() {
         }
 
         let mut shown: Option<Status> = None;
-        let mut copied_shown = false;
+        let mut dashboard = saved_settings().dashboard_url().is_some();
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
@@ -851,7 +772,7 @@ fn main() {
                 if CHECK_FOR_UPDATES.swap(false, Ordering::Relaxed) { updater.check() }
                 if !playing && Instant::now() >= next_update_check {
                     next_update_check = Instant::now() + Duration::from_secs(86400);
-                    if std::fs::read_to_string(data_dir().join("push.ini")).map_or(true, |t| settings::Form::parse(&t).updates) { updates::look_for_update() }
+                    if saved_settings().updates { updates::look_for_update() }
                 }
                 // Not while someone is filling in the settings, which would be lost.
                 if !playing && !is_shown(SETTINGS_WINDOW.load(Ordering::Relaxed)) && updates::FOUND.swap(false, Ordering::Relaxed) {
@@ -859,45 +780,11 @@ fn main() {
                     updater.install()
                 }
             }
-            let copied = copied_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
-            if copied != copied_shown {
-                Rbutton_set_text(copy, cstr(if copied { "Copied" } else { "Copy IP" }).as_ptr());
-                copied_shown = copied;
-            }
             let s = status.lock().unwrap().clone();
             if shown.as_ref() == Some(&s) { continue }
-
-            let (rgb, t) = match (s.error, s.game.as_deref()) {
-                (true, _) => ((0.94, 0.36, 0.36), "Not running as administrator".to_string()),
-                (false, Some(g)) if s.pps > 0 => ((0.24, 0.84, 0.55), g.to_string()),
-                (false, Some(g)) => ((0.91, 0.70, 0.23), format!("{g} - idle")),
-                (false, None) => ((0.54, 0.56, 0.61), "Waiting for game traffic".to_string()),
-            };
-            Rborder_set_background(dot, rgb.0, rgb.1, rgb.2, 1.0);
-            set_label(title, &t);
-            set_label(ip, s.ip_text().as_deref().unwrap_or("-"));
-            set_label(detail, &match (s.error, s.server) {
-                (true, _) => "Close this and restart it as administrator".to_string(),
-                (false, Some((addr, _, _))) => {
-                    let r = s.game.as_deref().and_then(|g| region(g, addr)).map(|r| format!("{r} · ")).unwrap_or_default();
-                    format!("{r}UDP · {} pkt/s · {:.1} KB/s", s.pps, s.kbps as f64 / 10.0)
-                }
-                (false, None) => "Join a match and the server shows up here".to_string(),
-            });
-            Rwidget_set_enabled(copy, s.server.is_some() as i32);
-            if !s.week.is_empty() { set_label(week_lbl, &s.week) }
-            // Grey when clean, amber for late packets, red for packets that never arrived.
-            let tint = |w: Rid, n: Option<u64>, (r, g, b): (f32, f32, f32)| {
-                set_label(w, &n.map_or("-".into(), |n| n.to_string()));
-                let (r, g, b) = if n.unwrap_or(0) > 0 { (r, g, b) } else { (0.92, 0.93, 0.95) };
-                Rlabel_set_color(w, r, g, b, 1.0);
-            };
-            set_label(mtime, &s.m.map_or("-".into(), |(t, _, _)| format!("{}:{:02}", t / 60, t % 60)));
-            tint(mstalls, s.m.map(|m| m.1), (0.91, 0.70, 0.23));
-            tint(mlost, s.m.map(|m| m.2), (0.94, 0.36, 0.36));
-            set_label(mperf, if s.perf.is_empty() { " " } else { &s.perf });
-            set_label(push_lbl, if s.push.is_empty() { " " } else { &s.push });
-            set_label(mlast, if s.last_event.is_empty() { if s.m.is_some() { "Clean so far" } else { " " } } else { &s.last_event });
+            // Reading the file is only worth it when uploads were turned on or off.
+            if shown.as_ref().map_or(true, |old| old.push.enabled != s.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
+            main_window.update(view(&s, dashboard));
             shown = Some(s);
         }
         drop(updater);

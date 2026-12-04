@@ -107,24 +107,20 @@ pub fn prune(text: &str, cutoff: &str) -> String {
     out
 }
 
-/// One line per game from matches.csv rows at or after `cutoff`.
-pub fn summary(matches_csv: &str, cutoff: &str) -> String {
-    let mut games: Vec<(String, u64, f64, u64, u64, u64)> = Vec::new(); // game, matches, minutes, stalls, worst, loss events
-    for line in prune(matches_csv, cutoff).lines().filter(|l| l.as_bytes()[0].is_ascii_digit()) {
+/// A finished match, as shown in the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent { pub start: String, pub game: String, pub minutes: f64, pub stalls: u64, pub lost: u64, pub fps: Option<f64> }
+
+/// The matches in matches.csv at or after `cutoff`, newest first.
+pub fn recent(matches_csv: &str, cutoff: &str) -> Vec<Recent> {
+    let mut out: Vec<Recent> = prune(matches_csv, cutoff).lines().filter(|l| l.as_bytes()[0].is_ascii_digit()).filter_map(|line| {
         let f: Vec<&str> = line.split(',').collect();
-        if f.len() < 6 { continue }
-        let (mins, stalls, worst) = (f[3].parse().unwrap_or(0.0), f[4].parse().unwrap_or(0), f[5].parse().unwrap_or(0));
-        let losses: u64 = f.get(6).and_then(|x| x.parse().ok()).unwrap_or(0);
-        match games.iter_mut().find(|g| g.0 == f[1]) {
-            Some(g) => { g.1 += 1; g.2 += mins; g.3 += stalls; g.4 = g.4.max(worst); g.5 += losses }
-            None => games.push((f[1].to_string(), 1, mins, stalls, worst, losses)),
-        }
-    }
-    if games.is_empty() { return "No matches in the last 7 days".into() }
-    games.iter().map(|(g, n, mins, stalls, _worst, losses)| {
-        let hr = |x: u64| if *mins > 0.0 { x as f64 * 60.0 / mins } else { 0.0 };
-        format!("{g}: {n} matches · {:.0} lag spikes/h · {:.0} losses/h", hr(*stalls), hr(*losses))
-    }).collect::<Vec<_>>().join("\n")
+        let number = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+        Some(Recent { start: f.first()?.to_string(), game: f.get(1)?.to_string(), minutes: number(3)?, stalls: number(4)? as u64,
+            lost: number(7).unwrap_or(0.0) as u64, fps: number(8) })
+    }).collect();
+    out.reverse();
+    out
 }
 
 #[cfg(test)]
@@ -214,14 +210,12 @@ mod tests {
     }
 
     #[test]
-    fn summary_per_game() {
-        let csv = format!("{}\n\
-            2026-11-10 10:00:00,Modern Warfare 4,a,30.0,99,500\n\
-            2026-11-20 10:00:00,Modern Warfare 4,a,30.0,4,128\n\
-            2026-11-21 10:00:00,Modern Warfare 4,b,30.0,2,85\n\
-            2026-11-21 11:00:00,The Finals,c,20.0,0,0,10,60\n", Match::HEADER);
-        assert_eq!(summary(&csv, "2026-11-14 16:00:00"),
-            "Modern Warfare 4: 2 matches · 6 lag spikes/h · 0 losses/h\nThe Finals: 1 matches · 0 lag spikes/h · 30 losses/h");
-        assert_eq!(summary(&csv, "2026-11-22 00:00:00"), "No matches in the last 7 days");
+    fn recent_matches_newest_first() {
+        let csv = format!("{},fps_avg\n2026-11-10 10:00:00,Old,1.1.1.1:1,9.0,1,60,0,0,100.0\n\
+            2026-11-20 10:00:00,Finals,1.1.1.1:1,12.5,3,143,1,4,187.4\n2026-11-21 10:00:00,COD,1.1.1.1:1,8.0,0,0,0,0,\n2026-11-21 11:00:00,cut off", Match::HEADER);
+        let r = recent(&csv, "2026-11-14 00:00:00");
+        assert_eq!(r.iter().map(|m| m.game.as_str()).collect::<Vec<_>>(), ["COD", "Finals"]);
+        assert_eq!((r[0].fps, r[1].fps, r[1].minutes, r[1].stalls, r[1].lost), (None, Some(187.4), 12.5, 3, 4));
+        assert!(recent(&csv, "2026-11-22 00:00:00").is_empty() && recent("", "").is_empty());
     }
 }

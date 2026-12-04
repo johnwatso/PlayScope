@@ -36,7 +36,8 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
     let allowed = ["cpu", "cpu_cores", "cpu_threads", "ram_gb", "windows", "power_plan", "tools_installed", "tools_running",
         "tuning_status", "tuning_gpu", "tuning_factory", "tuning_auto_uv", "tuning_auto_oc", "tuning_auto_vram_oc", "tuning_preset",
         "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz", "tuning_default_max_frequency_mhz",
-        "tuning_min_frequency_mhz", "tuning_vram_max_mhz", "tuning_default_vram_max_mhz",
+        "tuning_min_frequency_mhz", "tuning_vram_max_mhz", "tuning_default_vram_max_mhz", "tuning_memory_timing",
+        "tuning_power_limit_pct", "tuning_default_power_limit_pct",
         "diagnostics_status", "sensors_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
     allowed.iter().filter_map(|k| {
         let value: String = info.get(*k)?.chars().filter(|c| !c.is_control()).take(1024).collect();
@@ -298,8 +299,6 @@ impl Session {
         Session { pm, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0 }
     }
-
-    pub fn active(&self) -> bool { self.pm.is_some() || self.info().get("sensors_status").is_some_and(|s| s == "available") }
 
     /// Call once a second: this second's FPS plus the latest sensor readings.
     pub fn second(&mut self) -> Second {

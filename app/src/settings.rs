@@ -1,4 +1,4 @@
-//! Server settings shared by the native form and its validation tests.
+//! Settings shared by the native form and its validation tests.
 use std::path::Path;
 use crate::push;
 
@@ -9,14 +9,15 @@ pub struct Form {
     pub org: String,
     pub bucket: String,
     pub token: String,
-    pub profile: String,
+    /// Where the dashboard is, from its Connect link. Empty when the server was entered by hand.
+    pub dashboard: String,
     pub pc: String,
     pub updates: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), profile: "auto".into(), pc: push::computer_name(), updates: true }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true }
     }
 }
 
@@ -32,7 +33,7 @@ impl Form {
                 "org" => f.org = value.into(),
                 "bucket" => f.bucket = value.into(),
                 "token" => f.token = value.into(),
-                "profile" => f.profile = value.into(),
+                "dashboard" if is_origin(value) => f.dashboard = value.into(),
                 "updates" => f.updates = value != "false" && value != "0",
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
@@ -42,11 +43,11 @@ impl Form {
     }
 
     /// Fills in the server from the dashboard's Connect link: playscope://connect?url=…&org=…&bucket=…&token=…
-    /// The PC name and tuning profile stay as they are. None if the link is incomplete or unsafe.
+    /// The PC name stays as it is. None if the link is incomplete or unsafe.
     pub fn with_link(mut self, link: &str) -> Option<Self> {
         let query = link.strip_prefix("playscope://connect")?.trim_start_matches('/').strip_prefix('?')?;
         self.enabled = true;
-        for slot in [&mut self.url, &mut self.org, &mut self.bucket, &mut self.token] { slot.clear() }
+        for slot in [&mut self.url, &mut self.org, &mut self.bucket, &mut self.token, &mut self.dashboard] { slot.clear() }
         for pair in query.split('&') {
             let (key, value) = pair.split_once('=')?;
             let value = unescape(value)?;
@@ -55,6 +56,7 @@ impl Form {
                 "org" => self.org = value,
                 "bucket" => self.bucket = value,
                 "token" => self.token = value,
+                "dashboard" if is_origin(&value) => self.dashboard = value,
                 _ => {},
             }
         }
@@ -62,8 +64,16 @@ impl Form {
         Some(self)
     }
 
+    /// The address to open: the one the Connect link gave, or else the usual port on the same server.
+    pub fn dashboard_url(&self) -> Option<String> {
+        if !self.enabled { return None }
+        if is_origin(&self.dashboard) { return Some(self.dashboard.clone()) }
+        let host = self.config().ok()?.host;
+        Some(format!("http://{host}:3060"))
+    }
+
     fn validate_fields(&self) -> Result<(), String> {
-        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("Profile", &self.profile), ("PC name", &self.pc)] {
+        for (name, value) in [("Server URL", &self.url), ("Organization", &self.org), ("Bucket", &self.bucket), ("Token", &self.token), ("PC name", &self.pc)] {
             if value.chars().any(char::is_control) { return Err(format!("{name} must be a single line.")) }
         }
         Ok(())
@@ -83,8 +93,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope server settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\nprofile={}\r\npc={}\r\nupdates={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.profile.trim(), self.pc.trim(), self.updates)
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -94,6 +104,13 @@ impl Form {
         std::fs::write(&temp, self.serialize(self.enabled)).map_err(|e| format!("Could not save settings: {e}"))?;
         std::fs::rename(&temp, path).map_err(|e| format!("Could not replace settings: {e}"))
     }
+}
+
+/// http(s)://host or http(s)://host:port and nothing else, because it is handed to Windows to open.
+fn is_origin(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")) else { return false };
+    let (host, port) = rest.split_once(':').map_or((rest, None), |(h, p)| (h, Some(p)));
+    !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) && port.map_or(true, |p| p.parse::<u16>().is_ok_and(|p| p > 0))
 }
 
 /// Decodes %XX. None if it is cut short or isn't text.
@@ -118,7 +135,6 @@ mod tests {
         let f = Form::parse("# old file\nurl=http://server:8086\norg=home\nbucket=hopwatch\ntoken=abc==\nprofile=undervolt\n");
         assert!(f.enabled);
         assert_eq!(f.token, "abc==");
-        assert_eq!(f.profile, "undervolt");
         assert!(f.config().is_ok());
     }
     #[test]
@@ -136,11 +152,22 @@ mod tests {
     }
     #[test]
     fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {
-        let before = Form { pc: "Living room".into(), profile: "undervolt".into(), enabled: false, ..valid() };
+        let before = Form { pc: "Living room".into(), dashboard: "http://old:3060".into(), enabled: false, ..valid() };
         for path in ["connect?", "connect/?"] {
             let f = before.clone().with_link(&format!("playscope://{path}url=http%3A%2F%2F192.168.1.20%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D")).unwrap();
             assert_eq!((f.url.as_str(), f.org.as_str(), f.token.as_str()), ("http://192.168.1.20:8086", "my home", "a+b/c=="));
-            assert_eq!((f.pc.as_str(), f.profile.as_str(), f.enabled), ("Living room", "undervolt", true));
+            assert_eq!((f.pc.as_str(), f.dashboard.as_str(), f.enabled), ("Living room", "", true));
+        }
+    }
+    #[test]
+    fn the_dashboard_address_comes_from_the_link_or_is_guessed_and_is_only_ever_a_web_address() {
+        let link = "playscope://connect?url=http%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t&dashboard=";
+        let f = valid().with_link(&format!("{link}https%3A%2F%2Fgames.example.com")).unwrap();
+        assert_eq!(Form::parse(&f.serialize(true)).dashboard_url().unwrap(), "https://games.example.com");
+        assert_eq!(valid().dashboard_url().unwrap(), "http://192.168.1.10:3060");
+        assert_eq!(Form { enabled: false, ..valid() }.dashboard_url(), None);
+        for bad in ["file%3A%2F%2F%2FC%3A%2FWindows%2Fnotepad.exe", "http%3A%2F%2Fhost%2F%22%20x", "http%3A%2F%2Fuser%40host", "calc.exe", "http%3A%2F%2Fhost%3A0"] {
+            assert_eq!(valid().with_link(&format!("{link}{bad}")).unwrap().dashboard_url().unwrap(), "http://nas:3060", "{bad}");
         }
     }
     #[test]
