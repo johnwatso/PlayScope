@@ -14,6 +14,14 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 - To use another folder, put `PLAYSCOPE_DIR` before `sh`: `... | PLAYSCOPE_DIR=/srv/playscope sh`
 - If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
 
+### On a Mac
+
+It has been tested with [OrbStack](https://orbstack.dev). Open OrbStack once before running the command, so that `docker` works in the terminal.
+
+- In OrbStack's settings, keep it starting at login and keep ports available to other devices on the network. Otherwise the dashboard stops after a restart, or only opens on the Mac itself.
+- Stop the Mac from sleeping. While it sleeps the dashboard can't be opened, and gaming PCs keep their matches and send them when it wakes.
+- OrbStack lists five containers under `playscope`. `secrets` and `tokens` run once and then stop, which is normal.
+
 ### Without the install script
 
 ```sh
