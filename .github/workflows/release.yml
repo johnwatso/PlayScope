@@ -164,3 +164,21 @@ jobs:
           (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag
+  # The README's own command, on a clean computer, from the public links.
+  try-it:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Install the dashboard as the README says
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh | tee output
+          address=$(sed -n 's/^PlayScope is ready. Open //p' output)
+          curl -fsS "$address" | grep -q PlayScope
+          curl -fsS "$address/api/version" | tee /dev/stderr | grep -q "\"${GITHUB_REF_NAME#v}\""
+          curl -fsS "$address/api/connect" | grep -q '"token": "..'
+          curl -fsS "$address/api/overview" | grep -q '"sessions": \[\]'
+      - name: Download the Windows installer from the link on the PCs page
+        run: |
+          curl -fsSLO --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe
+          curl -fsSL --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/SHA256SUMS | grep ' PlayScope-Setup.exe$' | sha256sum -c
