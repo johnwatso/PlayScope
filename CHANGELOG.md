@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.9.1 - 2026-12-05
+
+PlayScope 0.9.1 adds a Settings page to the dashboard for turning game artwork on or off, and makes the Windows app's update window readable in dark mode.
+
 ### 🖼️ Game artwork
 
 - Turn game artwork on or off on the dashboard's new **Settings** page, which replaces **Updates** at the bottom of each page and also holds the update settings. The choice applies to everyone using the dashboard. `GAME_ARTWORK=false` in `.env` still keeps artwork off whatever is chosen there.
