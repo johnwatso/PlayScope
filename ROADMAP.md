@@ -41,16 +41,6 @@ Record more about the display and the game's settings, starting with FreeSync.
 - Record resolution, refresh rate, HDR, V-Sync and frame rate limits, to compare matches fairly.
 - Show how much of a match was spent inside the display's FreeSync range.
 
-### Stutter detection
-
-Count the stutters in each match and say what probably caused them: the graphics card, or the CPU or game. Today the dashboard charts the longest frame each second, but doesn't count stutters or look for a cause.
-
-- The Windows app would check each frame as it arrives from PresentMon, and count those that took much longer than the ones around them.
-- A stutter is put down to the GPU or CPU only if that part's busy time jumped in the same frame. Otherwise the cause is shown as unclear.
-- Matches already recorded can get an estimate from their second-by-second data, marked as one.
-- Show stutters on the match page, and compare them between drivers, tuning profiles and PCs.
-- Keep them separate from lag spikes, which come from the connection.
-
 ### More for the in-game overlay
 
 The Windows app has an optional overlay of its own, with CPU, GPU and FPS.

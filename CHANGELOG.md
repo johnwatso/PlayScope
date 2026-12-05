@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📉 Frame stutters
+
+- The Windows app counts unusually slow frames during matches and records a likely GPU or CPU/game cause only when that part’s busy time jumps in the same frame. Other causes stay unclear. Missing frame capture is kept separate from a measured zero.
+- The dashboard’s match page shows the counts, possible causes and a timeline, separately from network lag spikes. **Compare** shows stutters per hour of checked capture time for drivers, tuning profiles and PCs.
+- Older matches can show **Slow seconds (estimate)** from their second-by-second frame data. These count slow seconds, cannot identify a cause, and stay separate from measured frame stutters in comparisons.
+
 ### 🎨 Dashboard themes
 
 - Choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose accent, at the bottom of the dashboard. Choices are remembered in this browser. Hidden chart legends stay readable in both themes. Charts change with the theme, including while watching live, and keep their colours independent of the accent.

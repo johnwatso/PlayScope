@@ -213,6 +213,7 @@ const SECONDS_HEADER: &str = "time,server,rx_pps,tx_pps,max_rx_gap_ms,max_tx_gap
     fps_displayed,dropped_frames,gpu_busy_ms,cpu_busy_ms,display_latency_ms,present_mode,\
     gpu_voltage,gpu_mem_clock,gpu_fan_rpm,cpu_clock,cpu_clock_eff,cpu_vid_max,\
     gpu_fan_pct,gpu_memory_temp,ram_load,sensor_poll_ms,fan_1_rpm,fan_2_rpm,fan_3_rpm,fan_4_rpm,fan_5_rpm,fan_6_rpm,fan_7_rpm,fan_8_rpm";
+fn seconds_header() -> String { format!("{SECONDS_HEADER},{}", perf::STUTTER_COLUMNS) }
 
 // Display-side numbers from PresentMon (column names differ a little between versions, so try each).
 const PM_DISPLAY_MS: &[&str] = &["pm_between_display_change_ms"];
@@ -223,11 +224,11 @@ fn pps_row(ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, p: &perf::Second) 
     let extra: Vec<String> = perf::SENSORS_EXTRA.iter().map(|k| perf::fmt_sensor(k, p.sensors.get(*k).copied())).collect();
     let pm = &p.pm;
     let has_pm = pm.frames > 0;
-    append("hopwatch-seconds.csv", SECONDS_HEADER, &(format!("{},{ip},{rx},{tx},{gap},{tx_gap},{},{},{},{},{},{},{},{},{}", now_str(),
+    append("hopwatch-seconds.csv", &seconds_header(), &(format!("{},{ip},{rx},{tx},{gap},{tx_gap},{},{},{},{},{},{},{},{},{}", now_str(),
         perf::fmt1(p.fps), perf::fmt1(p.max_ms.map(|v| v as f64)), sensors.join(","),
         perf::fmt1(fps_from_ms(pm.mean(PM_DISPLAY_MS))), if has_pm { pm.dropped.to_string() } else { String::new() },
         perf::fmt1(pm.mean(&["pm_gpu_busy_ms"])), perf::fmt1(pm.mean(&["pm_cpu_busy_ms"])), perf::fmt1(pm.mean(PM_LATENCY)),
-        pm.text("pm_present_mode").unwrap_or("").replace(',', " ")) + "," + &extra.join(",")));
+        pm.text("pm_present_mode").unwrap_or("").replace(',', " ")) + "," + &extra.join(",") + "," + &p.stutters.csv()));
 }
 
 // Same second, live to InfluxDB (when push.ini is set up).
@@ -255,6 +256,7 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
         }
         for (k, v) in &pm.text { f.push((k.as_str(), Some(S(v.as_str())))) }
     }
+    for (k, n) in p.stutters.fields() { f.push((k, Some(I(n as i64)))) }
     pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", &region)], &f, chrono::Utc::now().timestamp()));
 }
 
@@ -262,7 +264,7 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
 const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_temp_max,gpu_hotspot_max,gpu_power_avg,gpu_driver,\
     fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,gpu_settings"; // gpu_settings held a label in versions up to 0.6.0
 const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
-fn matches_header() -> String { format!("{}{PERF_HEADER}", week::Match::HEADER) }
+fn matches_header() -> String { format!("{}{PERF_HEADER},{}", week::Match::HEADER, perf::STUTTER_COLUMNS) }
 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     if m.secs < 60 { return }
@@ -279,10 +281,11 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     let fps_shown = fps_from_ms(avg(PM_DISPLAY_MS));
     let (frames, dropped) = p.map_or((0, 0), |p| (p.pm_frames, p.pm_dropped));
     let dropped_pct = (frames > 0).then(|| dropped as f64 * 100.0 / frames as f64);
+    let stutters = p.map(|p| p.stutters).unwrap_or_default();
     let mode = p.and_then(|p| p.pm_mode("pm_present_mode")).unwrap_or_default().replace(',', " ");
-    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
+    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings},{}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
-        perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY))));
+        perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY)), stutters.csv()));
     append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
         m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples));
     use push::F::*;
@@ -312,6 +315,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     ].into_iter().chain(sensor_avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
+     .chain(stutters.fields().into_iter().map(|(k, n)| (k, Some(I(n as i64)))))
      .chain(modes.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .collect::<Vec<_>>(), start_unix));
 }
@@ -323,7 +327,7 @@ fn prune_files() {
         if let Ok(t) = std::fs::read_to_string(&p) {
             let mut t = week::prune(&t, &cutoff());
             // Older files have a shorter header; new columns were only ever added on the right.
-            let header = match name { "network-health.csv" => NETWORK_HEADER.into(), "matches.csv" => matches_header(), "hopwatch-seconds.csv" => SECONDS_HEADER.into(), _ => String::new() };
+            let header = match name { "network-health.csv" => NETWORK_HEADER.into(), "matches.csv" => matches_header(), "hopwatch-seconds.csv" => seconds_header(), _ => String::new() };
             if !header.is_empty() && t.lines().next().is_some_and(|h| !h.starts_with(|c: char| c.is_ascii_digit()) && h != header) {
                 t = format!("{header}\n{}", t.split_once('\n').map_or("", |x| x.1));
             }

@@ -1,6 +1,6 @@
 # PlayScope
 
-PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs.
+PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs. It also shows frame stutters separately from connection lag, with possible causes when the frame data supports them.
 
 <img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
 

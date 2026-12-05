@@ -118,3 +118,24 @@ test('the footer only mentions an update when there is one', () => {
   assert.equal(run('versionNote({version:"0.6.0",update:null})'), 'PlayScope 0.6.0');
   assert.ok(run('versionNote({version:"0.6.0",update:{version:"0.7.0",url:"https://example.com"}})').includes('PlayScope 0.7.0 is available'));
 });
+test('stutter panels distinguish measured zero, legacy estimates and missing capture', () => {
+  const panel = (s) => run(`stutterPanel({stutters:${JSON.stringify(s)}})`);
+  assert.ok(panel(null).includes('Not recorded'));
+  const measured = panel({method:'per-frame', count:0, gpu:0, cpu:0, unclear:0, per_hour:0, observed_frames:400, observed_seconds:4});
+  assert.ok(measured.includes('4 seconds checked') && measured.includes('Likely CPU / game'));
+  assert.ok(!measured.includes('Not recorded') && !measured.includes('estimate'));
+  const estimate = panel({method:'estimate', count:2, per_hour:30, observed_seconds:240});
+  assert.ok(estimate.includes('2 slow seconds') && estimate.includes('Slow seconds (estimate)'));
+  assert.ok(!estimate.includes('Likely GPU'));
+});
+test('stutter charts stay separate from lag spikes and unavailable seconds stay gaps', () => {
+  const panels = json('timePanels({t:[1,2],stutter_count:[0,null],stutter_gpu:[0,null],stutter_cpu:[0,null],stutter_unclear:[0,null]}, {})');
+  assert.equal(panels.length, 1);
+  assert.equal(panels[0][0], 'Frame stutters each second');
+  assert.deepEqual(panels[0][2][0].data, [[1000,0],[2000,null]]);
+  assert.equal(panels[0][2][0].stack, 'stutters');
+  const cols = run('stutterCompareCols()');
+  assert.equal(cols[0].k, 'stutter_per_hour');
+  assert.equal(cols[1].k, 'slow_seconds_per_hour');
+  assert.equal(cols[0].html({}), '–');
+});

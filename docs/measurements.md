@@ -20,6 +20,20 @@ Each match is rated:
 
 The 100 ms limit is a judgement, not a measurement of what you feel. Matches without second-by-second data have no rating. The Windows app's own window, its CSV files and the `stall` fields in InfluxDB use a looser rule, any gap of 50 ms or more (90 ms when the server sends slowly), so their counts are higher.
 
+## Frame stutters
+
+A stutter is an unusually slow frame, separate from a network lag spike. The Windows app counts each slow frame, so one hitch can include several stutters. This is a heuristic: a lasting drop in FPS can count until the recent baseline catches up.
+
+After 30 valid frames on the active swap chain, each frame is compared with the median of up to 120 preceding frames. It counts only if it exceeds all three limits: **20 ms**, **2.5 times the median**, and **the median plus 8 ms**. A new swap chain or restarted frame capture starts the warmup again. All frames PresentMon reports are counted; frame generation may affect the count and has not yet been checked against real gameplay captures.
+
+A likely **GPU** or **CPU / game** cause needs that part’s busy time in the same frame to exceed its own recent median by both **1.5 times** and **4 ms**. Only that part must jump. Both, neither, or missing busy-time data means **Cause unclear**. The label is evidence of a possible cause, not proof.
+
+Checked capture time is the sum of the judged frame intervals, with each interval capped at one second so a long pause cannot claim minutes of coverage. It is recorded to millisecond precision; older coverage fields are used only when that is unavailable.
+
+The match page shows counts and a timeline. **Compare** shows stutters per hour of checked capture time, with the coverage beside each rate. Missing capture is never treated as zero, and a shorter measured window can make a rate less representative. Detector version 1 is recorded with the data so later rules can be kept separate.
+
+Older matches can show **Slow seconds (estimate)**. The dashboard compares each second’s longest frame against recent average frame times (up to five preceding seconds, needing at least three), using the same three frame-time limits. Gaps or missing frame data reset that baseline. This counts seconds containing a long frame, cannot count individual stutters or identify their cause, and is kept separate from measured counts in comparisons. Matches without enough data show **Not recorded**.
+
 ## Packet loss and ping
 
 Packet loss is worked out from gaps in the traffic: `estimated missing ÷ (received + estimated missing) × 100`. The game doesn't confirm it, and a gap alone doesn't prove what caused it.

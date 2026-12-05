@@ -414,6 +414,24 @@ const fanName = (m, i) => {
 // The graphics card's fan has its own row and chart, so it is left out here when those have data.
 const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => (m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]))
   && !(isNum(m.gpu_fan_rpm_avg) && m.gpu && m[`fan_${i}_name`] === `${m.gpu} / GPU Fan`));
+function stutterPanel(m) {
+  const s = m.stutters;
+  if (!s) return `<section class="panel section"><h2>Frame stutters</h2><p class="muted">Not recorded. There wasn’t enough usable frame capture to count stutters in this match.</p></section>`;
+  const coverage = s.observed_seconds < 1 ? "Less than 1 second checked" : `${Number.isInteger(s.observed_seconds) ? f0(s.observed_seconds) : f1(s.observed_seconds)} seconds checked`;
+  const shortCapture = s.observed_seconds < 180 ? " Short capture; the per-hour rate may be unrepresentative." : "";
+  if (s.method === "estimate") return `<section class="panel section"><h2>Slow seconds (estimate)</h2>
+    <p><b>${plural(s.count, "slow second")}</b> · ${f1(s.per_hour)} per hour · ${coverage}.</p>
+    <p class="muted small">Estimated from each second’s longest frame. This cannot count individual stutters or identify their cause, and is kept separate from measured frame stutters.${shortCapture}</p></section>`;
+  return `<section class="panel section"><h2>Frame stutters</h2>
+    <p class="muted small" style="margin:4px 0 12px">${coverage} · ${f0(s.observed_frames)} frames checked. Each unusually slow frame counts once. These are separate from network lag spikes.${shortCapture}</p>
+    ${stats([["Stutters", f0(s.count), "", `${f1(s.per_hour)} per hour of checked time`],
+      ["Likely GPU", f0(s.gpu)], ["Likely CPU / game", f0(s.cpu)], ["Cause unclear", f0(s.unclear)]])}
+    <p class="muted small" style="margin-top:10px">Likely causes need a busy-time jump in the same frame; they aren’t proof of the cause. <a href="#/help">How stutters are counted</a></p></section>`;
+}
+const stutterCompareCols = () => [["stutter", "Stutters / h"], ["slow_seconds", "Slow seconds / h (est.)"]].map(([prefix, label]) => ({
+  k: `${prefix}_per_hour`, label, opt: true,
+  html: (r) => isNum(r[`${prefix}_per_hour`]) ? `${f1(r[`${prefix}_per_hour`])}<span class="sub">${r[`${prefix}_observed_seconds`] < 1 ? "&lt;1" : f0(r[`${prefix}_observed_seconds`])}s checked · ${plural(r[`${prefix}_matches`], "match", "matches")}</span>` : "–",
+}));
 function matchFacts(m) {
   return facts([
     ["Held back by", bottleneck(m)],
@@ -460,7 +478,12 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String }) {
     ["Lag spikes (ms)", `Each bar is a moment the game server went quiet. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
       anySpikes || froze ? [bar("Server quiet for", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
     ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
-    ["Longest frame each second (ms)", "Tall peaks are visible stutters.", lines([["Longest frame", "max_frametime_ms", 0]]), { digits: 1, fromZero: true }],
+    ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", lines([["Longest frame", "max_frametime_ms", 0]]), { digits: 1, fromZero: true }],
+    ["Frame stutters each second", "Each unusually slow frame counts once; possible causes use busy-time changes in the same frame.",
+      has("stutter_count") ? [["Likely GPU", "stutter_gpu", 0], ["Likely CPU / game", "stutter_cpu", 1], ["Cause unclear", "stutter_unclear", 3]]
+        .filter(([, k]) => has(k)).map(([name, k, slot]) => bar(name, col(k), slot, { stack: "stutters" })) : [], { fromZero: true }],
+    ["Slow seconds (estimate)", "A slow second may contain several stutters. This estimate cannot identify the cause.",
+      has("slow_second_estimate") ? [bar("Slow second", col("slow_second_estimate"), 3)] : [], { fromZero: true }],
     ["Latency (ms)", "", lines([["PC latency", "pm_pc_latency_ms", 0], display, ["Render to present", "pm_render_present_latency_ms", 2], ["GPU latency", "pm_gpu_latency_ms", 3]]), { digits: 1 }],
     ["Temperature (°C)", "", lines([["GPU core", "gpu_temp", 0], ["CPU", "cpu_temp", 1], ["GPU hotspot", "gpu_hotspot", 3]]), {}],
     ["Power (W)", "", lines([["GPU", "gpu_power", 0], ["CPU", "cpu_power", 1]]), { fromZero: true }],
@@ -488,6 +511,7 @@ async function viewMatch([id]) {
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
         ["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])}
+      ${stutterPanel(m)}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
       <section class="panel section"><h3 style="margin-bottom:8px">Match details</h3>${matchFacts(m)}</section>
@@ -709,7 +733,7 @@ async function viewCompare([by = "driver", game]) {
       ${mixed ? `<div class="note"><p>These rows mix matches from more than one PC. Choose a PC at the top of the page for a fair comparison.</p></div>` : ""}
       ${rows.length === 1 ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
       ${rows.length > 1 ? `<section class="panel" style="margin-bottom:16px"><h3>FPS by ${noun}</h3><div class="chart tall" id="c-compare"></div></section>` : ""}
-      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No matches in this range.")}`,
+      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No matches in this range.")}`,
     mount() {
       bindFilters();
       const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onchange = () => { fn(el.value); refresh(); }; };
@@ -720,6 +744,7 @@ async function viewCompare([by = "driver", game]) {
       if (rows.length) dataTable(document.getElementById("rows"), { rows, key: "first", asc: true, cols: [
         { k: "name", label: title, l: true }, { k: "count", label: "Matches" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
         cell("fps_avg", "Avg FPS", f0, "", true), cell("fps_1pct_low", "1% low", f0, "", true), cell("fps_01pct_low", "0.1% low", f0, "", true), cell("pc_latency_ms", "PC latency", f1, " ms", false),
+        ...stutterCompareCols(),
         cell("gpu_clock_avg", "GPU clock", f0, " MHz"), cell("gpu_voltage_avg", "GPU voltage", fixed(3), " V"), cell("gpu_power_avg", "GPU power", f0, " W", false), cell("gpu_hotspot_avg", "Hotspot avg", f0, "°", false),
         cell("gpu_fan_rpm_avg", "GPU fan", f0, " rpm", false), cell("cpu_power_avg", "CPU power", f0, " W", false), { k: "first", label: "Used", l: true, html: (r) => (day(r.first) === day(r.last) ? day(r.first) : `${day(r.first)} – ${day(r.last)}`) }] });
     },
@@ -799,6 +824,9 @@ async function viewHelp() {
     <p>PlayScope sees what arrives at your PC. It can’t tell whether the game server, your internet provider or your home network caused a problem. Spikes on every server point towards your side; spikes in one region point towards that region.</p>
     <h2>Lost packets and packet loss</h2><p>Updates that never arrived, estimated from gaps in the stream. Packet loss is the share of all updates that went missing. On the Network page it only covers matches recorded by a recent version of the Windows app.</p>
     <h2>FPS, 1% low and 0.1% low</h2><p>The 1% low is the frame rate during the slowest 1% of a match. It shows stutter better than the average does. Over several matches, these are averages of each match’s figure, with longer matches counting for more.</p>
+    <h2>Frame stutters</h2><p>A stutter is an unusually slow frame, separate from a network lag spike. Each frame counts once, so a burst can include several stutters. After 30 valid frames, the Windows app compares each frame with the median of up to 120 preceding frames. It must exceed 20 ms, 2.5 times that median and the median plus 8 ms.</p>
+    <p>A likely GPU or CPU/game cause needs that part’s busy time in the same frame to exceed its own recent median by both 1.5 times and 4 ms. Both or neither means unclear. This is a heuristic, not proof. Rates use only the seconds in which frames were checked; missing capture is never treated as zero.</p>
+    <p>Older matches show <b>Slow seconds (estimate)</b>, using their longest frame each second against recent average frame times. This counts seconds, cannot count individual stutters or their causes, and is kept separate in comparisons. Matches without enough frame data show Not recorded.</p>
     <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
     <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
     <h2>GPU busy</h2><p>The share of the time the graphics card was working on a frame, averaged over the matches shown.</p>

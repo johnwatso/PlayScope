@@ -43,6 +43,16 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
                          pm_pc_latency_ms=2600 / fps + 3, pm_until_displayed_ms=1500 / fps + 2,
                          gpu_temp=40 + (spec["hot"] - 54) * warm + rnd.random(), gpu_hotspot=48 + (spec["hot"] - 50) * warm + rnd.random() * 2,
                          cpu_temp=46 + 18 * warm + rnd.random() * 3, gpu_power=270 + rnd.gauss(0, 6), cpu_power=78 + rnd.gauss(0, 4)))
+    # New captures have frame-level counts; older ones exercise the slow-second estimate.
+    for i, row in enumerate(secs):
+        slow = int(i % 173 == 57)
+        if slow:
+            row["max_frametime_ms"] = 40
+        if not old:
+            cause = (i // 173) % 3
+            row.update(stutter_version=1, stutter_count=slow, stutter_gpu=slow if cause == 0 else 0,
+                       stutter_cpu=slow if cause == 1 else 0, stutter_unclear=slow if cause == 2 else 0,
+                       stutter_observed_frames=round(row["fps"]), stutter_observed_seconds=1, stutter_observed_ms=1000)
     for i in rnd.sample(range(60, length - 60, 12), rnd.randint(16, 22) if rough else rnd.choice((0, 0, 0, 0, 1, 2))):
         secs[i].update(max_rx_gap_ms=rnd.randint(110, 340), lost_packets=rnd.randint(1, 9))
     mean = lambda k: sum(s[k] for s in secs) / length
@@ -55,6 +65,9 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
                         gpu_hotspot_max=max(s["gpu_hotspot"] for s in secs), cpu_temp_max=max(s["cpu_temp"] for s in secs),
                         gpu_power_avg=mean("gpu_power"), gpu_clock_avg=3050 + rnd.gauss(0, 25), gpu_voltage_avg=1.12 if old else 1.06,
                         cpu_power_avg=mean("cpu_power")))
+    if not old:
+        MATCHES[-1].update(stutter_version=1, **{k: sum(s[k] for s in secs) for k in
+            ("stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")})
     SECONDS.extend(secs)
     return start + length
 

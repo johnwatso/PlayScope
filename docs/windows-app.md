@@ -155,3 +155,7 @@ This copy doesn't update itself. To update it, exit PlayScope, replace `playscop
 ## Upgrading from Hopwatch
 
 The installer closes the old app and turns off its scheduled task. Settings and history carry over. The old program folder is left for you to delete.
+
+## Frame stutter recording
+
+During a recorded match, PlayScope checks frames from PresentMon for unusually long frame times, and saves the counts in the local second and match CSVs and uploads. No setting is needed. Missing capture stays blank; zero means frames were checked without finding a stutter. The dashboard shows counts and likely causes. See [the counting rules](measurements.md#frame-stutters).

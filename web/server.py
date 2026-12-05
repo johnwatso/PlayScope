@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 sys.path.insert(0, str(Path(__file__).parent))
 import regions
+import stutters
 
 
 def secret(name: str) -> str:
@@ -260,18 +261,21 @@ def with_quality(ms: list[dict]) -> list[dict]:
     for span in spans:
         rows: dict[tuple, list] = {}
         for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {span[0]["start"] - 5}, stop: {max(m["end"] for m in span) + 5})
-          |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "rx_pps" or r._field == "max_rx_gap_ms" or r._field == "max_frametime_ms"))
+          |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "rx_pps" or r._field == "max_rx_gap_ms" or r._field == "max_frametime_ms" or r._field == "fps" or r._field == "pm_between_presents_ms"))
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> group() |> sort(columns: ["_time"])'''):
             r["t"] = to_unix(r.pop("_time"))
             rows.setdefault((pc_name(r.get("pc")), r.get("server")), []).append(r)
         for m in span:
-            found = quality(m, [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5])
+            seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5]
+            found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds)}
             if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
                 QUALITY[m["id"]] = found
             m.update(found)
     for m in ms:
         m.update(QUALITY.get(m["id"], {}))
+        if "stutter_version" in m:
+            m["stutters"] = stutters.measured(m)
         m["connection"] = connection(m)
     return ms
 
@@ -343,6 +347,7 @@ def summary(ms: list[dict]) -> dict:
     minutes = sum(float(m.get("minutes") or 0) for m in ms)
     timed = [m for m in ms if m.get("spikes") is not None]
     return {
+        **stutters.summary(ms),
         "count": len(ms),
         "minutes": round(minutes, 1),
         "fps_avg": wavg(ms, "fps_avg"),
@@ -435,8 +440,9 @@ def match_detail(mid: str) -> dict | None:
     for r in secs:
         r["t"] = to_unix(r.pop("_time"))
     m.update(quality(m, secs))
+    m["stutters"] = stutters.for_match(m, secs)
     m["connection"] = connection(m)
-    return {"match": m, "series": columns(secs)}
+    return {"match": m, "series": columns(stutters.timeline(secs))}
 
 
 def live() -> dict:
@@ -465,7 +471,8 @@ def live() -> dict:
 # What the Live page draws. Asking for these alone keeps a page that refreshes every two seconds cheap.
 LIVE_FIELDS = ("fps", "max_frametime_ms", "max_rx_gap_ms", "rx_pps", "lost_packets", "gpu_temp", "gpu_hotspot", "cpu_temp",
                "gpu_power", "cpu_power", "gpu_load", "cpu_load", "pm_between_presents_ms", "pm_gpu_busy_ms", "pm_cpu_busy_ms",
-               "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms")
+               "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms",
+               "stutter_version", "stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")
 
 
 def live_series(pc: str, minutes: int, since: int) -> dict:
@@ -487,7 +494,7 @@ def live_series(pc: str, minutes: int, since: int) -> dict:
     # Rows that don't reach back to the start of the window mean the match began inside it.
     mark_gaps(secs, began=bool(secs) and secs[0]["t"] > context + 5, ended=False)
     secs = [s for s in secs if s["t"] >= start]
-    return {"server": secs[-1].get("server") if secs else None, "series": columns(secs)}
+    return {"server": secs[-1].get("server") if secs else None, "series": columns(stutters.timeline(secs))}
 
 
 def region_networks(ms: list[dict]) -> list[dict]:

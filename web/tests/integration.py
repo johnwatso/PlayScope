@@ -63,3 +63,20 @@ assert (m["spikes"], m["pc_freezes"], m["worst_spike_ms"], m["loss_pct"]) == (1,
 detail = get(f"/api/match/{m['id']}")
 assert detail["match"]["spikes"] == sum(detail["series"]["spike"]) == 1 and detail["match"]["connection"] == m["connection"]
 print("ok: three PCs, one second, no collisions")
+
+# Frame stutter fields survive InfluxDB's typed pivot and remain separate per PC.
+for index, (tag, _) in enumerate(PCS.items()):
+    count = index * 2
+    fields = f"stutter_version=1i,stutter_count={count}i,stutter_gpu={count}i,stutter_cpu=0i,stutter_unclear=0i,stutter_observed_frames=6000i,stutter_observed_seconds=60i,stutter_observed_ms=60000i"
+    write([f"hopwatch_match{tag},game=The\\ Finals {fields} {start}"])
+for index, (name, _) in enumerate(names.items()):
+    m = next(m for m in get("/api/matches")["matches"] if m["pc"] == name and m["start"] == start)
+    assert m["stutters"]["method"] == "per-frame", m
+    assert m["stutters"]["count"] == index * 2, m
+    assert m["stutters"]["per_hour"] == index * 120, m
+    detail = get(f"/api/match/{urllib.parse.quote(str(m['id']))}")["match"]
+    assert detail["stutters"] == m["stutters"], detail
+rows = get("/api/compare?by=pc")["rows"]
+assert {r["name"]: r["stutter_per_hour"] for r in rows} == {name: i * 120 for i, name in enumerate(names)}, rows
+assert all(r["stutter_observed_seconds"] == 60 for r in rows), rows
+print("ok: measured stutters, measured zero and per-PC comparison coverage")

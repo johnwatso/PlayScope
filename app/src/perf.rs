@@ -5,7 +5,7 @@
 //                                        touches the game. The raw per-frame CSV is kept in frames\ for recent matches.
 //   lhm\LibreHardwareMonitorLib.dll   -> CPU / GPU temps, power, clocks, load, plus the GPU driver version
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/perf.rs -o /tmp/perf && /tmp/perf
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -79,8 +79,105 @@ impl Frames {
     }
 }
 
+// ---------- stutter ----------
+
+/// The rule version. Change it whenever what counts as a stutter changes, so old and new counts aren't compared.
+const STUTTER_VERSION: u64 = 1;
+/// Upload fields and CSV columns, in the order of `Stutters::values`.
+pub const STUTTER_COLUMNS: &str = "stutter_version,stutter_count,stutter_gpu,stutter_cpu,stutter_unclear,stutter_observed_frames,stutter_observed_seconds,stutter_observed_ms";
+const STUTTER_HISTORY: usize = 120; // frames a new one is compared with
+const STUTTER_WARMUP: usize = 30;   // frames needed before judging any
+
+/// One frame's times from PresentMon, in ms. Missing or impossible values are None.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing { pub frame: Option<f64>, pub gpu: Option<f64>, pub cpu: Option<f64> }
+
+/// Stutters among the frames that could be judged. `count` is always `gpu + cpu + unclear`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stutters { pub count: u64, pub gpu: u64, pub cpu: u64, pub unclear: u64, pub frames: u64, pub seconds: u64, pub ms: u64 }
+
+impl Stutters {
+    fn add(&mut self, o: &Stutters) {
+        self.count += o.count;
+        self.gpu += o.gpu;
+        self.cpu += o.cpu;
+        self.unclear += o.unclear;
+        self.frames += o.frames;
+        self.seconds += o.seconds;
+        self.ms += o.ms;
+    }
+    /// None when no frame was judged: "not measured" must never look like "no stutters".
+    fn values(&self) -> Option<[u64; 8]> {
+        (self.frames > 0).then_some([STUTTER_VERSION, self.count, self.gpu, self.cpu, self.unclear, self.frames, self.seconds, self.ms])
+    }
+    /// Every column in `STUTTER_COLUMNS`, or nothing at all.
+    pub fn fields(&self) -> Vec<(&'static str, u64)> { self.values().map(|v| STUTTER_COLUMNS.split(',').zip(v).collect()).unwrap_or_default() }
+    /// The same as CSV cells, blank when not measured.
+    pub fn csv(&self) -> String {
+        self.values().map_or_else(|| ",".repeat(7), |v| v.map(|n| n.to_string()).join(","))
+    }
+}
+
+/// Finds frames that took far longer than the ones just before them. Each slow frame counts by itself, so a hitch
+/// spread over three frames is three stutters, and a sudden lasting drop in FPS counts until the median catches up.
+#[derive(Default)]
+struct StutterDetector { chain: String, recent: VecDeque<Timing> }
+
+impl StutterDetector {
+    /// The next frames of `chain`, oldest first. Keeps its history between calls, but not across swap chains.
+    fn add(&mut self, chain: &str, timings: &[Timing]) -> Stutters {
+        let mut out = Stutters::default();
+        if timings.is_empty() { return out }
+        if self.chain != chain {
+            self.chain = chain.to_string();
+            self.recent.clear();
+        }
+        let mut observed_ms = 0.0;
+        for t in timings {
+            let Some(ms) = t.frame else { continue };
+            if self.recent.len() >= STUTTER_WARMUP {
+                out.frames += 1;
+                observed_ms += ms.min(1000.0); // the seconds inside a longer freeze had no frames
+                if self.is_stutter(ms) {
+                    out.count += 1;
+                    match (self.busier(t.gpu, |r| r.gpu), self.busier(t.cpu, |r| r.cpu)) {
+                        (Some(true), Some(false)) => out.gpu += 1,
+                        (Some(false), Some(true)) => out.cpu += 1,
+                        _ => out.unclear += 1, // both, neither, or one of them wasn't measured
+                    }
+                }
+            }
+            if self.recent.len() == STUTTER_HISTORY { self.recent.pop_front(); }
+            self.recent.push_back(*t);
+        }
+        // Time covered by judged frames. Usually about 1 s; one call can also bring a backlog, after a pause in the
+        // match's traffic. Rates should use ms: whole seconds round each call (kept for coverage and older readers).
+        if out.frames > 0 {
+            out.ms = observed_ms.round().max(1.0) as u64;
+            out.seconds = (observed_ms / 1000.0).round().max(1.0) as u64;
+        }
+        out
+    }
+
+    fn is_stutter(&self, ms: f64) -> bool {
+        // 20 ms first: hardly any frame gets past it, so the median is rarely needed.
+        ms > 20.0 && self.median(|r| r.frame).is_some_and(|m| ms > m * 2.5 && ms > m + 8.0)
+    }
+    /// Whether this frame kept the GPU or CPU much busier than usual. None = can't tell.
+    fn busier(&self, ms: Option<f64>, of: fn(&Timing) -> Option<f64>) -> Option<bool> {
+        let (ms, m) = (ms?, self.median(of)?);
+        Some(ms > m * 1.5 && ms > m + 4.0)
+    }
+    fn median(&self, of: fn(&Timing) -> Option<f64>) -> Option<f64> {
+        let mut v: Vec<f64> = self.recent.iter().filter_map(of).collect();
+        if v.len() < STUTTER_WARMUP { return None }
+        v.sort_by(f64::total_cmp);
+        Some((v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0)
+    }
+}
+
 /// PresentMon CSV: finds the columns by name, so v1 and v2 output (and new columns) all work.
-pub struct PmCsv { pub names: Vec<String>, swap: usize, ms: usize, shown: Option<usize> }
+pub struct PmCsv { pub names: Vec<String>, swap: usize, ms: usize, shown: Option<usize>, gpu: Option<usize>, cpu: Option<usize> }
 
 impl PmCsv {
     pub fn header(line: &str) -> Option<Self> {
@@ -88,13 +185,18 @@ impl PmCsv {
         let at = |n: &str| names.iter().position(|c| c.eq_ignore_ascii_case(n));
         // A frame that never reached the screen has "NA" in its display columns.
         let shown = at("DisplayedTime").or(at("MsUntilDisplayed")).or(at("DisplayLatency"));
-        Some(PmCsv { swap: at("SwapChainAddress")?, ms: at("MsBetweenPresents")?, shown, names })
+        Some(PmCsv { swap: at("SwapChainAddress")?, ms: at("MsBetweenPresents")?, shown,
+            gpu: at("MsGPUBusy").or(at("GPUBusy")), cpu: at("MsCPUBusy").or(at("CPUBusy")), names })
     }
     /// (swap chain, all fields)
     pub fn row(&self, line: &str) -> Option<(String, Vec<String>)> {
         let f: Vec<String> = line.trim().split(',').map(str::to_string).collect();
         if f.len() < self.names.len().min(self.ms + 1) { return None }
         Some((f.get(self.swap)?.clone(), f))
+    }
+    fn timing(&self, row: &[String]) -> Timing {
+        let ms = |i: usize| row.get(i)?.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+        Timing { frame: ms(self.ms).filter(|v| *v > 0.0), gpu: self.gpu.and_then(ms), cpu: self.cpu.and_then(ms) }
     }
 }
 
@@ -121,6 +223,8 @@ pub struct PmSecond {
     pub text: Vec<(String, String)>,        // (key, most common value) for text columns (present mode, runtime...)
     pub frames: usize,
     pub dropped: usize,                     // frames that never reached the screen
+    chain: String,                          // the swap chain these are from
+    timings: Vec<Timing>,                   // one per frame, oldest first
 }
 
 impl PmSecond {
@@ -134,9 +238,9 @@ impl PmSecond {
 pub fn summarise(csv: &PmCsv, rows: &[(String, Vec<String>)]) -> PmSecond {
     let mut count: HashMap<&str, usize> = HashMap::new();
     for (s, _) in rows { *count.entry(s).or_default() += 1 }
-    let Some(top) = count.into_iter().max_by_key(|c| c.1).map(|c| c.0.to_string()) else { return PmSecond::default() };
+    let Some(top) = count.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|c| c.0.to_string()) else { return PmSecond::default() };
     let rows: Vec<&Vec<String>> = rows.iter().filter(|r| r.0 == top).map(|r| &r.1).collect();
-    let mut out = PmSecond { frames: rows.len(), ..Default::default() };
+    let mut out = PmSecond { frames: rows.len(), timings: rows.iter().map(|r| csv.timing(r)).collect(), chain: top, ..Default::default() };
     for r in &rows {
         if let Some(ms) = r.get(csv.ms).and_then(|v| v.parse().ok()) { out.frame_ms.push(ms) }
         if csv.shown.is_some_and(|i| r.get(i).is_some_and(|v| v == "NA")) { out.dropped += 1 }
@@ -240,10 +344,10 @@ fn complaint(stderr: &str, code: Option<i32>) -> String {
 struct Capture { child: Option<Child>, problem: Option<FpsProblem>, errors: Arc<Mutex<String>>, started: Instant, exited: Option<(Instant, Option<i32>)>, frames: u64 }
 
 impl Capture {
-    fn start(dir: &Path, data: &Path, pid: u32, label: &str, shared: &Arc<Mutex<Shared>>) -> Capture {
+    fn start(dir: &Path, data: &Path, pid: u32, label: &str, run: u32, shared: &Arc<Mutex<Shared>>) -> Capture {
         let errors: Arc<Mutex<String>> = Default::default();
         let pm_exe = dir.join("PresentMon.exe");
-        let child = if pm_exe.exists() { start_presentmon(&pm_exe, data, pid, label, shared, &errors).map_err(|e| FpsProblem::WontStart(e.to_string())) }
+        let child = if pm_exe.exists() { start_presentmon(&pm_exe, data, pid, label, run, shared, &errors).map_err(|e| FpsProblem::WontStart(e.to_string())) }
             else { Err(FpsProblem::Missing) };
         let (child, problem) = match child { Ok(c) => (Some(c), None), Err(p) => (None, Some(p)) };
         Capture { child, problem, errors, started: Instant::now(), exited: None, frames: 0 }
@@ -267,7 +371,11 @@ impl Drop for Capture {
     }
 }
 
-fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, shared: &Arc<Mutex<Shared>>, errors: &Arc<Mutex<String>>) -> std::io::Result<Child> {
+/// The game keeps its swap chain when PresentMon restarts, but frames in between are missing. Adding the run makes
+/// it a new chain, even for frames from the old run that arrive late.
+fn chain_id(run: u32, swap: &str) -> String { format!("{run}:{swap}") }
+
+fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, run: u32, shared: &Arc<Mutex<Shared>>, errors: &Arc<Mutex<String>>) -> std::io::Result<Child> {
     stop_pm_session(); // leftover from a crash
     let frames_dir = data.join("frames");
     let keep = !label.is_empty();
@@ -304,13 +412,13 @@ fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, shared: &
                 sh.lock().unwrap().csv = Some(c.clone());
                 csv = Some(c);
             },
-            Some(c) => if let Some(r) = c.row(line) {
+            Some(c) => if let Some((swap, fields)) = c.row(line) {
                 if keep && raw.is_none() {
                     raw = std::fs::File::create(&raw_path).ok().map(std::io::BufWriter::new);
                     if let (Some(w), Some(h)) = (raw.as_mut(), raw_header.take()) { let _ = writeln!(w, "{h}"); }
                 }
                 if let Some(w) = raw.as_mut() { let _ = writeln!(w, "{line}"); }
-                sh.lock().unwrap().frames.push(r)
+                sh.lock().unwrap().frames.push((chain_id(run, &swap), fields))
             },
         });
     }
@@ -332,12 +440,14 @@ pub struct Session {
     pm_text: HashMap<String, HashMap<String, u32>>,
     pub pm_frames: u64,
     pub pm_dropped: u64,
+    detector: StutterDetector,
+    pub stutters: Stutters, // the match so far: the sum of every second()
 }
 
-pub struct Second { pub fps: Option<f64>, pub max_ms: Option<f32>, pub sensors: HashMap<String, f64>, pub pm: PmSecond }
+pub struct Second { pub fps: Option<f64>, pub max_ms: Option<f32>, pub sensors: HashMap<String, f64>, pub pm: PmSecond, pub stutters: Stutters }
 
 impl Second {
-    pub fn empty() -> Self { Second { fps: None, max_ms: None, sensors: HashMap::new(), pm: PmSecond::default() } }
+    pub fn empty() -> Self { Second { fps: None, max_ms: None, sensors: HashMap::new(), pm: PmSecond::default(), stutters: Stutters::default() } }
 }
 
 /// Keeps frames\ under FRAMES_CAP by deleting the oldest files (names start with the match time).
@@ -363,7 +473,7 @@ impl Session {
         let restart: Box<dyn Fn(u32) -> Capture + Send> = {
             let (dir, data, label, sh) = (dir.to_path_buf(), data.to_path_buf(), label.to_string(), shared.clone());
             // Its own file each time, so a restart keeps the frames from before.
-            Box::new(move |n| Capture::start(&dir, &data, pid, &if n == 0 { label.clone() } else { format!("{label} {}", n + 1) }, &sh))
+            Box::new(move |n| Capture::start(&dir, &data, pid, &if n == 0 { label.clone() } else { format!("{label} {}", n + 1) }, n, &sh))
         };
         let pm = restart(0);
         let lhm_dir = dir.join("lhm");
@@ -387,7 +497,7 @@ impl Session {
             if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
         })).flatten();
         Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
-            pm_frames: 0, pm_dropped: 0 }
+            pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
     }
 
     /// Why there is no FPS, if there should be by now.
@@ -428,6 +538,8 @@ impl Session {
             (std::mem::take(&mut s.frames), s.sensors.clone(), s.csv.clone())
         };
         let pm = csv.map(|c| summarise(&c, &raw)).unwrap_or_default();
+        let stutters = self.detector.add(&pm.chain, &pm.timings); // only here: peek() sees the same frames
+        self.stutters.add(&stutters);
         let ft = &pm.frame_ms;
         for &ms in ft { self.frames.add(ms) }
         self.pm_frames += pm.frames as u64;
@@ -453,6 +565,7 @@ impl Session {
             max_ms: ft.iter().cloned().reduce(f32::max),
             sensors,
             pm,
+            stutters,
         }
     }
 
@@ -570,6 +683,172 @@ mod tests {
         assert_eq!(s.dropped, 0);
     }
 
+    fn t(frame: f64, gpu: f64, cpu: f64) -> Timing { Timing { frame: Some(frame), gpu: Some(gpu), cpu: Some(cpu) } }
+    /// Judges `last` after `n` ordinary frames.
+    fn after(n: usize, usual: Timing, last: Timing) -> Stutters {
+        let mut d = StutterDetector::default();
+        d.add("a", &vec![usual; n]);
+        d.add("a", &[last])
+    }
+
+    #[test]
+    fn stutter_needs_all_three_limits() {
+        let count = |usual: f64, ms: f64| after(120, t(usual, 1.0, 1.0), t(ms, 1.0, 1.0)).count;
+        assert_eq!((count(4.0, 20.0), count(4.0, 20.01)), (0, 1));   // 20 ms
+        assert_eq!((count(10.0, 25.0), count(10.0, 25.01)), (0, 1)); // 2.5x
+        assert_eq!((count(16.0, 39.0), count(16.0, 40.01)), (0, 1));
+        // +8 ms never decides by itself: it is only above 2.5x under a 5.3 ms median, where 20 ms is higher still.
+        assert_eq!(count(5.0, 13.5), 0);
+        assert_eq!(count(33.3, 50.0), 0); // steady 30 fps
+    }
+
+    #[test]
+    fn stutter_warms_up_first() {
+        let (usual, slow) = (t(5.0, 3.0, 3.0), t(50.0, 3.0, 3.0));
+        assert_eq!(after(29, usual, slow), Stutters::default());
+        assert_eq!(after(30, usual, slow), Stutters { count: 1, unclear: 1, frames: 1, seconds: 1, ms: 50, ..Default::default() });
+        // The slow frames of a loading screen are what's usual, not stutters.
+        assert_eq!(StutterDetector::default().add("a", &vec![slow; 200]).count, 0);
+    }
+
+    #[test]
+    fn stutter_cause_must_stand_out_alone() {
+        let cause = |gpu, cpu| { let s = after(60, t(10.0, 8.0, 6.0), Timing { frame: Some(40.0), gpu, cpu }); assert_eq!(s.count, 1); (s.gpu, s.cpu, s.unclear) };
+        assert_eq!(cause(Some(30.0), Some(6.0)), (1, 0, 0));
+        assert_eq!(cause(Some(8.0), Some(30.0)), (0, 1, 0));
+        assert_eq!(cause(Some(30.0), Some(30.0)), (0, 0, 1)); // both
+        assert_eq!(cause(Some(8.0), Some(6.0)), (0, 0, 1));   // neither
+        assert_eq!(cause(Some(12.0), Some(6.0)), (0, 0, 1));  // exactly 1.5x and +4 ms
+        assert_eq!(cause(Some(12.01), Some(6.0)), (1, 0, 0));
+        assert_eq!(cause(Some(8.0), Some(10.0)), (0, 0, 1));  // 1.5x, but exactly +4 ms
+        assert_eq!(cause(Some(30.0), None), (0, 0, 1));       // the CPU may have been busy too
+        // 1.5x on its own isn't reached: +4 ms over 20 ms.
+        assert_eq!(after(60, t(22.0, 20.0, 2.0), t(60.0, 29.0, 2.0)).unclear, 1);
+        // Busy times that only just started arriving have no usual value yet.
+        let mut d = StutterDetector::default();
+        d.add("a", &vec![Timing { frame: Some(10.0), gpu: None, cpu: None }; 60]);
+        d.add("a", &vec![t(10.0, 8.0, 6.0); 29]);
+        assert_eq!(d.add("a", &[t(40.0, 30.0, 6.0)]).unclear, 1);
+        assert_eq!(d.add("a", &[t(40.0, 30.0, 6.0)]).gpu, 1);
+    }
+
+    #[test]
+    fn stutter_history_is_bounded_and_spans_seconds() {
+        let mut d = StutterDetector::default();
+        for _ in 0..10 { d.add("a", &vec![t(5.0, 1.0, 1.0); 100]); }
+        assert_eq!(d.recent.len(), STUTTER_HISTORY);
+        assert_eq!(d.add("a", &[]), Stutters::default()); // a second without frames keeps the history
+        assert_eq!(d.add("a", &[t(30.0, 1.0, 1.0); 3]).count, 3); // each slow frame counts
+        // A lasting drop counts until half of the last 120 frames are slow; then it is what's usual.
+        let mut d = StutterDetector::default();
+        d.add("a", &vec![t(5.0, 1.0, 1.0); 120]);
+        let drop = d.add("a", &vec![t(30.0, 1.0, 1.0); 300]);
+        assert_eq!((drop.count, drop.frames), (60, 300));
+    }
+
+    #[test]
+    fn stutter_starts_over_on_another_chain_or_run() {
+        let (usual, slow) = (t(5.0, 1.0, 1.0), t(50.0, 1.0, 1.0));
+        for other in [chain_id(0, "0xB"), chain_id(1, "0xA")] {
+            let mut d = StutterDetector::default();
+            d.add(&chain_id(0, "0xA"), &vec![usual; 120]);
+            assert_eq!(d.add(&other, &[slow]), Stutters::default());
+            d.add(&other, &vec![usual; 29]);
+            assert_eq!(d.add(&other, &[slow]).count, 1);
+            assert_eq!(d.add(&chain_id(0, "0xA"), &[slow]), Stutters::default()); // going back starts over too
+        }
+    }
+
+    #[test]
+    fn stutter_ignores_impossible_values() {
+        let c = PmCsv::header("SwapChainAddress,MsBetweenPresents,MsGPUBusy,MsCPUBusy").unwrap();
+        let timing = |l: &str| c.timing(&c.row(l).unwrap().1);
+        for bad in ["NA", "", "0", "-5", "inf", "NaN", "1e999"] {
+            assert_eq!(timing(&format!("0xA,{bad},{bad},1")).frame, None, "{bad}");
+            if bad != "0" { assert_eq!(timing(&format!("0xA,5,{bad},1")).gpu, None, "{bad}") }
+        }
+        assert_eq!(timing("0xA,5,0,1"), t(5.0, 0.0, 1.0)); // an idle GPU is a measurement
+        let bad = Timing { frame: None, gpu: Some(1.0), cpu: Some(1.0) };
+        assert_eq!(after(30, bad, t(50.0, 1.0, 1.0)), Stutters::default()); // they don't warm it up
+        assert_eq!(after(30, t(5.0, 1.0, 1.0), bad), Stutters::default()); // and aren't judged
+        // Older PresentMon names, and none at all.
+        let c = PmCsv::header("SwapChainAddress,MsBetweenPresents,GPUBusy,CPUBusy").unwrap();
+        assert_eq!(c.timing(&c.row("0xA,5,2,3").unwrap().1), t(5.0, 2.0, 3.0));
+        let c = PmCsv::header("SwapChainAddress,MsBetweenPresents").unwrap();
+        assert_eq!(c.timing(&c.row("0xA,5").unwrap().1), Timing { frame: Some(5.0), gpu: None, cpu: None });
+    }
+
+    #[test]
+    fn stutter_coverage() {
+        assert!(Stutters::default().fields().is_empty());
+        assert_eq!(Stutters::default().csv(), ",,,,,,,");
+        assert_eq!(Stutters::default().csv().split(',').count(), STUTTER_COLUMNS.split(',').count());
+        let mut d = StutterDetector::default();
+        let first = d.add("a", &vec![t(10.0, 1.0, 1.0); 100]);
+        assert_eq!((first.frames, first.seconds, first.ms), (70, 1, 700)); // part of a second is one second, but 700 ms
+        assert_eq!(first.csv(), "1,0,0,0,0,70,1,700"); // a measured zero
+        assert_eq!(first.fields()[0], ("stutter_version", 1));
+        assert_eq!(first.fields()[6], ("stutter_observed_seconds", 1));
+        assert_eq!(first.fields()[7], ("stutter_observed_ms", 700));
+        let long = d.add("a", &vec![t(10.0, 1.0, 1.0); 104]); // a slightly long second
+        assert_eq!((long.seconds, long.ms), (1, 1040));
+        let backlog = d.add("a", &vec![t(10.0, 1.0, 1.0); 1400]); // a backlog after a pause
+        assert_eq!((backlog.seconds, backlog.ms), (14, 14_000));
+        let frozen = d.add("a", &[t(600_000.0, 1.0, 1.0)]); // ten minutes minimised
+        assert_eq!((frozen.seconds, frozen.ms), (1, 1000));
+        // Rounded once per call, to the nearest ms, and never 0 once a frame was judged.
+        assert_eq!(d.add("a", &[t(0.2, 1.0, 1.0)]).ms, 1);
+        assert_eq!(d.add("a", &[t(1.4, 1.0, 1.0), t(1.4, 1.0, 1.0)]).ms, 3);
+        assert_eq!(d.add("a", &[t(4.4, 1.0, 1.0)]).ms, 4);
+        // Calls a little over a second each round to 1 s but add up exactly in ms.
+        let mut total = Stutters::default();
+        for _ in 0..10 { total.add(&d.add("a", &vec![t(11.0, 1.0, 1.0); 100])) }
+        assert_eq!((total.seconds, total.ms), (10, 11_000));
+    }
+
+    fn session() -> Session {
+        let none = || Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
+        let shared: Arc<Mutex<Shared>> = Default::default();
+        shared.lock().unwrap().csv = PmCsv::header("SwapChainAddress,MsBetweenPresents,MsGPUBusy,MsCPUBusy").map(Arc::new);
+        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, amd: None, amd_started: Instant::now(), shared, frames: Frames::new(),
+            peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(), pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
+    }
+    fn feed(s: &Session, run: u32, n: usize, l: &str) {
+        let mut sh = s.shared.lock().unwrap();
+        let (swap, fields) = sh.csv.as_ref().unwrap().row(l).unwrap();
+        for _ in 0..n { sh.frames.push((chain_id(run, &swap), fields.clone())) }
+    }
+
+    #[test]
+    fn peeking_never_counts_stutters() {
+        let mut s = session();
+        feed(&s, 0, 100, "0xA,10,8,6");
+        s.peek();
+        assert_eq!(s.second().stutters.frames, 70);
+        feed(&s, 0, 1, "0xA,60,50,6");
+        for _ in 0..3 { s.peek(); }
+        assert_eq!(s.stutters.count, 0);
+        let second = s.second().stutters;
+        assert_eq!((second.count, second.gpu, second.frames), (1, 1, 1));
+        s.peek();
+        assert_eq!(s.second().stutters, Stutters::default()); // no new frames
+        assert_eq!((s.stutters.count, s.stutters.gpu, s.stutters.frames, s.stutters.seconds, s.stutters.ms), (1, 1, 71, 2, 760)); // the seconds added up
+    }
+
+    #[test]
+    fn a_restarted_capture_warms_up_again() {
+        let mut s = session();
+        feed(&s, 0, 100, "0xA,10,8,6");
+        s.second();
+        s.restart_fps();
+        feed(&s, 0, 2, "0xA,10,8,6"); // left over from the old run
+        feed(&s, 1, 20, "0xA,60,8,6");
+        assert_eq!(s.second().stutters, Stutters::default());
+        feed(&s, 1, 100, "0xA,10,8,6");
+        assert_eq!(s.second().stutters.frames, 90);
+        assert_eq!(s.stutters.frames, 70 + 90); // the match keeps what it had
+    }
+
     #[test]
     fn column_keys() {
         assert_eq!(pm_key("MsGPUBusy"), "pm_gpu_busy_ms");
@@ -597,7 +876,7 @@ mod tests {
     #[test]
     fn a_missing_presentmon_is_reported() {
         let none = std::env::temp_dir().join("playscope-no-presentmon");
-        assert_eq!(Capture::start(&none, &none, 1, "x", &Default::default()).problem(), Some(FpsProblem::Missing));
+        assert_eq!(Capture::start(&none, &none, 1, "x", 0, &Default::default()).problem(), Some(FpsProblem::Missing));
     }
 
     #[test]

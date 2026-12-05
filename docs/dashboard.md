@@ -62,6 +62,10 @@ The first start makes up the database's password and admin token, then creates a
 - The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
 - The web page loads nothing from other sites. The server asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
+## Frame stutters
+
+Open a match to see frame stutter counts, likely causes and the timeline, separately from network lag spikes. **Compare** has separate columns for measured stutters and older slow-second estimates, with the checked time shown beside each rate. See [how they are counted](measurements.md#frame-stutters).
+
 ## Several gaming PCs
 
 Choose **Connect this PC** on each one and give each a different **PC name**. The dashboard then has a PC picker, shows every match in progress, and compares PCs under **Compare → PC**.
