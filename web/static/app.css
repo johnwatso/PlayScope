@@ -189,3 +189,4 @@ details[open] > summary { margin-bottom: 12px; }
 h1 .game-label { vertical-align: middle; }
 .latest h2 .game-label { margin: 3px 8px 3px 0; }
 @media (max-width: 700px) { .game-art.large { width: 70px; height: 33px; } }
+.settings-head { margin: 24px 0 8px; }

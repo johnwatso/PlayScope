@@ -831,12 +831,29 @@ const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.vers
     <p role="status" id="update-state">${updateState(u)}</p>
     <p class="muted small">Matches and settings are kept. The dashboard is away for a few seconds while a new version starts.</p>`
   : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
+/** Game artwork is a server setting, so it applies to every browser. GAME_ARTWORK=false on the server overrides it. */
+const artworkPanel = (a) => a.allowed
+  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game artwork from Steam</label></p>
+    <p role="status" id="artwork-state" class="muted small">The server downloads thumbnails and keeps them, so browsers only contact this dashboard. When off, games show their initials and nothing is downloaded. This applies to everyone who uses this dashboard.</p>`
+  : `<p>Game artwork is turned off on the server with <code>GAME_ARTWORK=false</code> in its <code>.env</code> file. Remove that line and run <code>docker compose up -d</code> to choose here instead.</p>`;
 async function viewUpdates() {
-  const u = await api("/api/updates");
+  const [u, a] = await Promise.all([api("/api/updates"), api("/api/artwork")]);
   return {
-    title: "Updates",
-    html: `${pageHead("Updates", "")}<section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>`,
+    title: "Settings",
+    html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
+      <h2 class="settings-head">Game artwork</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>`,
     mount() {
+      const art = document.getElementById("game-artwork");
+      if (art) art.onchange = async () => {
+        const state = document.getElementById("artwork-state");
+        try {
+          const r = await fetch("/api/artwork", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: art.checked }) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          art.checked = j.on;
+          state.textContent = j.on ? "Artwork is on. Thumbnails appear as pages load them." : "Artwork is off. Games show their initials.";
+        } catch (e) { art.checked = !art.checked; state.textContent = e.message || "That didn’t work."; }
+      };
       const box = document.getElementById("updates"), auto = document.getElementById("auto-update"), now = document.getElementById("update-now");
       if (!auto) return;
       const send = async (change) => {
@@ -895,7 +912,7 @@ async function viewHelp() {
 }
 
 // ---------- router ----------
-const VIEWS = { overview: viewOverview, live: viewLive, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, help: viewHelp };
+const VIEWS = { overview: viewOverview, live: viewLive, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });

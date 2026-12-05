@@ -204,6 +204,62 @@ class UpdateSettingsTests(unittest.TestCase):
         (self.data / "updater-status").write_text(f"checking {int(time.time())}\n")
         self.assertTrue(server.updater_info()["available"])
 
+class ArtworkSettingTests(unittest.TestCase):
+    """The Settings page switches artwork for everyone; GAME_ARTWORK=false on the server keeps it off."""
+    def setUp(self):
+        import threading
+        from unittest.mock import patch
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.data = Path(folder.name)
+        for name, value in (("DATA", self.data), ("ARTWORK", server.artwork.Cache(self.data / "artwork", downloader=lambda _: b"")),
+                            ("ARTWORK_ALLOWED", True)):
+            p = patch.object(server, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        self.url = f"http://127.0.0.1:{http.server_port}/api/artwork"
+
+    def post(self, body, kind="application/json"):
+        import urllib.request, urllib.error
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url, body, {"Content-Type": kind})) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code
+
+    def test_the_choice_is_saved_and_survives_a_restart(self):
+        self.assertEqual(server.artwork_info(), {"allowed": True, "on": True})
+        self.assertEqual(self.post(b'{"on": false}'), 200)
+        self.assertEqual((self.data / "game-artwork").read_text(), "off")
+        self.assertIsNone(server.ARTWORK.url(730))
+        server.ARTWORK.enabled = True  # as at a restart, before the saved choice is read
+        server.load_artwork_setting()
+        self.assertFalse(server.ARTWORK.enabled)
+        self.assertEqual(self.post(b'{"on": true}'), 200)
+        server.load_artwork_setting()
+        self.assertTrue(server.artwork_info()["on"])
+
+    def test_the_server_setting_wins_and_bad_requests_change_nothing(self):
+        for bad in (b'{"on": "no"}', b'{}', b'[]'):
+            self.assertEqual(self.post(bad), 400, bad)
+        self.assertEqual(self.post(b'{"on": false}', "text/plain"), 415)
+        from unittest.mock import patch
+        with patch.object(server, "is_stranger", return_value=True):
+            self.assertEqual(self.post(b'{"on": false}'), 403)
+        with patch.object(server, "ARTWORK_ALLOWED", False):
+            server.ARTWORK.enabled = False
+            self.assertEqual(self.post(b'{"on": true}'), 409)
+            (self.data / "game-artwork").write_text("on")
+            server.load_artwork_setting()
+            self.assertEqual(server.artwork_info(), {"allowed": False, "on": False})
+            (self.data / "game-artwork").unlink()
+        self.assertEqual(list(self.data.iterdir()), [])
+
 class NetworkTests(unittest.TestCase):
     def rows(self, losses=(100,100,100), starts=(1000,1100,7200)):
         return [{**match(t), 'server':f'34.126.176.219:{7000+i}', 'lost_packets':losses[i], 'spikes':0, 'worst_spike_ms':50} for i,t in enumerate(starts)]

@@ -53,7 +53,9 @@ LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger t
 DEFAULT_PC = os.environ.get("DEFAULT_PC_NAME", "").strip() or "Gaming PC"  # name for rows uploaded before PCs were tagged
 STATIC = Path(__file__).parent / "static"
 DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
-ARTWORK = artwork.Cache(DATA / "artwork", enabled=os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no"))
+# GAME_ARTWORK=false in .env turns artwork off for good; otherwise the dashboard's Settings page decides.
+ARTWORK_ALLOWED = os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no")
+ARTWORK = artwork.Cache(DATA / "artwork", enabled=ARTWORK_ALLOWED)
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -782,6 +784,26 @@ def change_updates(wanted: dict) -> None:
         write("update-now", "")
 
 
+def artwork_info() -> dict:
+    return {"allowed": ARTWORK_ALLOWED, "on": ARTWORK.enabled}
+
+
+def load_artwork_setting() -> None:
+    """Takes up the choice saved on the Settings page."""
+    try:
+        saved = (DATA / "game-artwork").read_text().strip()
+    except OSError:
+        saved = ""
+    ARTWORK.enabled = ARTWORK_ALLOWED and saved != "off"
+
+
+def change_artwork(on: bool) -> None:
+    new = DATA / "game-artwork.new"
+    new.write_text("on" if on else "off")
+    new.replace(DATA / "game-artwork")
+    ARTWORK.enabled = on
+
+
 def check_for_updates() -> None:
     """Asks GitHub once a day. It is sent nothing but the request, and nothing is installed."""
     while True:
@@ -823,10 +845,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
     def do_POST(self):
-        """Only the update settings can be changed."""
+        """Only the dashboard's own settings can be changed: updates and game artwork."""
         if is_stranger(self.client_address[0]):
             return self.json({"error": "This dashboard only answers its own network."}, 403)
-        if urlparse(self.path).path != "/api/updates":
+        path = urlparse(self.path).path
+        if path not in ("/api/updates", "/api/artwork"):
             return self.json({"error": "The dashboard is read-only."}, 405)
         # Other websites can't send this type without asking first, and they are never told yes.
         if self.headers.get("Content-Type", "").partition(";")[0].strip() != "application/json":
@@ -838,6 +861,17 @@ class Handler(BaseHTTPRequestHandler):
             wanted = None
         if not isinstance(wanted, dict):
             return self.json({"error": "Not a valid request"}, 400)
+        if path == "/api/artwork":
+            if not isinstance(wanted.get("on"), bool):
+                return self.json({"error": "Not a valid request"}, 400)
+            if not ARTWORK_ALLOWED:
+                return self.json({"error": "Game artwork is turned off on the server with GAME_ARTWORK=false."}, 409)
+            try:
+                change_artwork(wanted["on"])
+            except OSError as e:
+                print("artwork setting:", e, flush=True)
+                return self.json({"error": "The setting couldn't be saved. Check that the dashboard can write to its data folder."}, 500)
+            return self.json(artwork_info())
         if not updater_info()["available"]:
             return self.json({"error": "The updater isn't running."}, 409)
         try:
@@ -873,6 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(version_info())
             elif u.path == "/api/updates":
                 self.json({**version_info(), **updater_info()})
+            elif u.path == "/api/artwork":
+                self.json(artwork_info())
             elif u.path == "/api/connect":
                 self.json(connect_info())
             elif u.path == "/api/overview":
@@ -919,6 +955,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     regions.start_updates()
+    load_artwork_setting()
     threading.Thread(target=warm_up, daemon=True).start()
     if UPDATE_CHECK and version_key(VERSION):
         threading.Thread(target=check_for_updates, daemon=True).start()

@@ -108,6 +108,12 @@ test('the Updates page only offers controls when the updater is there to act on 
   assert.ok(page({ update: { version: '0.9.0', url: 'https://example.com' } }).includes('PLAYSCOPE_IMAGE'));
   assert.ok(page({ state: '<script>' }).includes('Not checked yet.'));
 });
+test('the artwork setting can only be changed when the server allows it', () => {
+  assert.ok(run('artworkPanel({allowed:true,on:true})').includes('checked'));
+  assert.ok(!run('artworkPanel({allowed:true,on:false})').includes('checked'));
+  const locked = run('artworkPanel({allowed:false,on:false})');
+  assert.ok(!locked.includes('<input') && locked.includes('GAME_ARTWORK=false'));
+});
 test('the summary has eight tiles, so its rows are always full', () => {
   const html = run('summaryStats({fps_avg:200,gpu_busy_pct:80,gpu_power_avg:260,cpu_power_avg:90,lost_packets:12,lost_per_hour:6})');
   assert.equal(html.match(/<dt>/g).length, 8);

@@ -66,7 +66,7 @@ The first start makes up the database's password and admin token, then creates a
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
 - Anyone who can open it can see the upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
 - The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
-- The web page loads nothing from other sites. The server downloads game thumbnails from Steam unless `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+- The web page loads nothing from other sites. The server downloads game thumbnails from Steam unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
 ## Game artwork
 
@@ -74,7 +74,9 @@ Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when t
 
 The server downloads thumbnails over HTTPS from Steam’s image service and serves them locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume, refreshed after 30 days and limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
 
-To disable downloads and show initials instead, set `GAME_ARTWORK=false` in `.env` and recreate the web container with `docker compose up -d`. This needs the updated `compose.yaml`; run the README’s install command again or replace the Compose file first. It does not delete cached files.
+To turn artwork off and show initials instead, open **Settings** at the bottom of the dashboard and clear **Show game artwork from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
+
+To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
 
 ## Play sessions
 
@@ -96,7 +98,7 @@ Change a PC's name between matches. Matches already uploaded keep the old name. 
 
 The `updater` container installs new dashboard versions once a day. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one.
 
-To turn this off or update straight away, choose the version number at the top of the dashboard, or **Updates** at the bottom. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
+To turn this off or update straight away, choose the version number at the top of the dashboard, or **Settings** at the bottom. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
 
 ```sh
 docker compose pull && docker compose up -d
@@ -124,7 +126,7 @@ docker compose pull web && docker compose up -d --no-deps --wait web
 
 The database isn't restarted or changed.
 
-To update from the dashboard's **Updates** page instead, copy the `updater` service from the [standard `compose.yaml`](../compose.yaml) into yours. Then:
+To update from the dashboard's **Settings** page instead, copy the `updater` service from the [standard `compose.yaml`](../compose.yaml) into yours. Then:
 
 - Give `updater` the same `/data` volume as `web`, in place of `web-cache`. If `web` has none, add one to both.
 - Write any folders `web` uses as full paths, such as `/home/me/playscope/data:/data`. The updater sees your files in a different place, so `./data` would point to the wrong folder.
