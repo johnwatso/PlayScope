@@ -12,6 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "display.rs"]
+pub mod display;
+
 const PM_SESSION: &str = "HopwatchFPS";
 const FRAMES_CAP: u64 = 2 << 30; // raw per-frame CSVs kept until frames\ passes 2 GB (oldest go first)
 
@@ -177,7 +180,7 @@ impl StutterDetector {
 }
 
 /// PresentMon CSV: finds the columns by name, so v1 and v2 output (and new columns) all work.
-pub struct PmCsv { pub names: Vec<String>, swap: usize, ms: usize, shown: Option<usize>, gpu: Option<usize>, cpu: Option<usize> }
+pub struct PmCsv { pub names: Vec<String>, swap: usize, ms: usize, shown: Option<usize>, gpu: Option<usize>, cpu: Option<usize>, sync: Option<usize> }
 
 impl PmCsv {
     pub fn header(line: &str) -> Option<Self> {
@@ -186,7 +189,7 @@ impl PmCsv {
         // A frame that never reached the screen has "NA" in its display columns.
         let shown = at("DisplayedTime").or(at("MsUntilDisplayed")).or(at("DisplayLatency"));
         Some(PmCsv { swap: at("SwapChainAddress")?, ms: at("MsBetweenPresents")?, shown,
-            gpu: at("MsGPUBusy").or(at("GPUBusy")), cpu: at("MsCPUBusy").or(at("CPUBusy")), names })
+            gpu: at("MsGPUBusy").or(at("GPUBusy")), cpu: at("MsCPUBusy").or(at("CPUBusy")), sync: at("SyncInterval"), names })
     }
     /// (swap chain, all fields)
     pub fn row(&self, line: &str) -> Option<(String, Vec<String>)> {
@@ -223,6 +226,7 @@ pub struct PmSecond {
     pub text: Vec<(String, String)>,        // (key, most common value) for text columns (present mode, runtime...)
     pub frames: usize,
     pub dropped: usize,                     // frames that never reached the screen
+    pub sync_interval: Option<i64>,         // most common SyncInterval: the V-Sync the game asked for (-1 = PresentMon couldn't tell)
     chain: String,                          // the swap chain these are from
     timings: Vec<Timing>,                   // one per frame, oldest first
 }
@@ -244,6 +248,11 @@ pub fn summarise(csv: &PmCsv, rows: &[(String, Vec<String>)]) -> PmSecond {
     for r in &rows {
         if let Some(ms) = r.get(csv.ms).and_then(|v| v.parse().ok()) { out.frame_ms.push(ms) }
         if csv.shown.is_some_and(|i| r.get(i).is_some_and(|v| v == "NA")) { out.dropped += 1 }
+    }
+    if let Some(i) = csv.sync {
+        let mut c: HashMap<i64, usize> = HashMap::new();
+        for v in rows.iter().filter_map(|r| r.get(i)?.trim().parse::<i64>().ok()) { *c.entry(v).or_default() += 1 }
+        out.sync_interval = c.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|c| c.0);
     }
     for (i, name) in csv.names.iter().enumerate() {
         if PM_SKIP.iter().any(|s| s.eq_ignore_ascii_case(name)) { continue }
@@ -312,6 +321,16 @@ struct Shared {
     peeked: usize, // how many of them peek() has used
     sensors: HashMap<String, f64>,
     info: HashMap<String, String>,
+    amd_displays: Option<(String, Vec<HashMap<String, String>>)>, // the helper's "displays" status and its "display" lines
+}
+
+/// The helper's "info", "displays" and "display" lines. At most 8 displays are kept.
+fn amd_line(s: &mut Shared, line: &str) {
+    if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)) }
+    else if let Some(rest) = line.strip_prefix("displays\t") { s.amd_displays = Some((kv(rest).remove("status").unwrap_or_default(), vec![])) }
+    else if let Some(rest) = line.strip_prefix("display\t") {
+        if let Some((_, list)) = s.amd_displays.as_mut().filter(|d| d.1.len() < 8) { list.push(kv(rest)) }
+    }
 }
 
 /// How long PresentMon may go without seeing a frame before something is wrong.
@@ -433,6 +452,13 @@ pub struct Session {
     lhm: Option<Child>,
     amd: Option<Child>,
     amd_started: std::time::Instant,
+    amd_installed: bool,
+    amd_timed_out: bool,
+    amd_exited: bool,
+    pid: u32,
+    recording: bool, // a match or play session, not the overlay
+    probe: display::Probe,
+    pub display: display::Tracker,
     shared: Arc<Mutex<Shared>>,
     pub frames: Frames,
     peak: HashMap<String, f64>,
@@ -444,10 +470,10 @@ pub struct Session {
     pub stutters: Stutters, // the match so far: the sum of every second()
 }
 
-pub struct Second { pub fps: Option<f64>, pub max_ms: Option<f32>, pub sensors: HashMap<String, f64>, pub pm: PmSecond, pub stutters: Stutters }
+pub struct Second { pub fps: Option<f64>, pub max_ms: Option<f32>, pub sensors: HashMap<String, f64>, pub pm: PmSecond, pub stutters: Stutters, pub display: display::Fields }
 
 impl Second {
-    pub fn empty() -> Self { Second { fps: None, max_ms: None, sensors: HashMap::new(), pm: PmSecond::default(), stutters: Stutters::default() } }
+    pub fn empty() -> Self { Second { fps: None, max_ms: None, sensors: HashMap::new(), pm: PmSecond::default(), stutters: Stutters::default(), display: vec![] } }
 }
 
 /// Keeps frames\ under FRAMES_CAP by deleting the oldest files (names start with the match time).
@@ -493,10 +519,11 @@ impl Session {
         };
         let sh = shared.clone();
         let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
-        let amd = (!label.is_empty() && amd_exe.exists()).then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| {
-            if let Some(rest) = line.strip_prefix("info\t") { sh.lock().unwrap().info.extend(kv(rest)); }
-        })).flatten();
-        Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
+        let amd_installed = !label.is_empty() && amd_exe.exists();
+        let amd = amd_installed.then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| amd_line(&mut sh.lock().unwrap(), line))).flatten();
+        Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), amd_installed, amd_timed_out: false, amd_exited: false,
+            pid, recording: !label.is_empty(), probe: Default::default(), display: Default::default(),
+            shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
     }
 
@@ -528,8 +555,10 @@ impl Session {
                 if matches!(child.try_wait(), Ok(None)) {
                     let _ = child.kill();
                     self.shared.lock().unwrap().info.insert("tuning_status".into(), "AMD query timed out".into());
+                    self.amd_timed_out = true;
                 }
                 let _ = child.wait();
+                self.amd_exited = true;
             }
         }
         let (raw, sensors, csv) = {
@@ -560,12 +589,30 @@ impl Session {
             a.0 += v;
             a.1 += 1;
         }
+        let display = if self.recording {
+            let reading = self.probe.read(self.pid);
+            self.display.second(&reading, &self.helper(), &pm.frame_ms, pm.sync_interval)
+        } else { vec![] };
         Second {
             fps: fps(ft),
             max_ms: ft.iter().cloned().reduce(f32::max),
             sensors,
             pm,
             stutters,
+            display,
+        }
+    }
+
+    /// What playscope-amd.exe said about the displays so far.
+    fn helper(&self) -> display::Helper {
+        use display::Helper::*;
+        if !self.amd_installed { return NoHelper }
+        match &self.shared.lock().unwrap().amd_displays {
+            Some((status, list)) if status == "ok" => Listed(list.iter().map(display::AmdDisplay::from_kv).collect()),
+            Some(_) => Unavailable,
+            None if self.amd_timed_out => TimedOut,
+            None if self.amd_exited => Unavailable, // it ended without a word: an older helper, or a crash
+            None => Pending,
         }
     }
 
@@ -810,7 +857,8 @@ mod tests {
         let none = || Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
         let shared: Arc<Mutex<Shared>> = Default::default();
         shared.lock().unwrap().csv = PmCsv::header("SwapChainAddress,MsBetweenPresents,MsGPUBusy,MsCPUBusy").map(Arc::new);
-        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, amd: None, amd_started: Instant::now(), shared, frames: Frames::new(),
+        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, amd: None, amd_started: Instant::now(), amd_installed: false,
+            amd_timed_out: false, amd_exited: false, pid: 0, recording: false, probe: Default::default(), display: Default::default(), shared, frames: Frames::new(),
             peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(), pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
     }
     fn feed(s: &Session, run: u32, n: usize, l: &str) {
@@ -877,6 +925,45 @@ mod tests {
     fn a_missing_presentmon_is_reported() {
         let none = std::env::temp_dir().join("playscope-no-presentmon");
         assert_eq!(Capture::start(&none, &none, 1, "x", 0, &Default::default()).problem(), Some(FpsProblem::Missing));
+    }
+
+    #[test]
+    fn requested_vsync_is_the_most_common_sync_interval() {
+        let c = PmCsv::header("SwapChainAddress,SyncInterval,MsBetweenPresents").unwrap();
+        let rows = |l: &[&str]| l.iter().map(|l| c.row(l).unwrap()).collect::<Vec<_>>();
+        assert_eq!(summarise(&c, &rows(&["0xA,0,5", "0xA,0,5", "0xA,1,5", "0xB,1,5"])).sync_interval, Some(0)); // the game's chain only
+        assert_eq!(summarise(&c, &rows(&["0xA,1,5", "0xA,0,5"])).sync_interval, Some(0)); // a tie goes to the lower
+        assert_eq!(summarise(&c, &rows(&["0xA,-1,5"])).sync_interval, Some(-1));
+        assert_eq!(summarise(&c, &rows(&["0xA,NA,5"])).sync_interval, None);
+        let none = PmCsv::header("SwapChainAddress,MsBetweenPresents").unwrap();
+        assert_eq!(summarise(&none, &[none.row("0xA,5").unwrap()]).sync_interval, None); // no column is unknown, not off
+    }
+
+    #[test]
+    fn amd_helper_display_lines() {
+        let mut s = Shared::default();
+        amd_line(&mut s, "display\tname=early"); // before "displays": ignored
+        amd_line(&mut s, "info\ttuning_status=available");
+        amd_line(&mut s, "displays\tstatus=ok\tcount=9");
+        for i in 0..9 { amd_line(&mut s, &format!("display\tindex={i}\tname=LG ULTRAGEAR\tfreesync_supported=true")) }
+        assert_eq!(s.info["tuning_status"], "available");
+        let (status, list) = s.amd_displays.clone().unwrap();
+        assert_eq!((status.as_str(), list.len()), ("ok", 8));
+        assert_eq!(list[0]["name"], "LG ULTRAGEAR");
+        let mut session = session();
+        assert_eq!(session.helper(), display::Helper::NoHelper);
+        session.amd_installed = true;
+        assert_eq!(session.helper(), display::Helper::Pending);
+        session.amd_exited = true;
+        assert_eq!(session.helper(), display::Helper::Unavailable);
+        session.amd_timed_out = true;
+        assert_eq!(session.helper(), display::Helper::TimedOut);
+        amd_line(&mut session.shared.lock().unwrap(), "displays\tstatus=unavailable");
+        assert_eq!(session.helper(), display::Helper::Unavailable);
+        amd_line(&mut session.shared.lock().unwrap(), "displays\tstatus=ok");
+        amd_line(&mut session.shared.lock().unwrap(), "display\tname=X\tnative_width=1920\tnative_height=1080\tfreesync_enabled=false");
+        assert_eq!(session.helper(), display::Helper::Listed(vec![display::AmdDisplay { name: Some("X".into()), native: Some((1920, 1080)), supported: None, enabled: Some(false) }]));
+        assert!(session.second().display.is_empty()); // the overlay's session never probes
     }
 
     #[test]

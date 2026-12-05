@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds amd/build/playscope-amd.exe, the optional helper that reads AMD GPU tuning through AMD's ADLX SDK.
+# Builds amd/build/playscope-amd.exe, the optional helper that reads AMD GPU tuning and FreeSync settings through AMD's ADLX SDK.
 # AMD doesn't allow its SDK headers to be published, so they are fetched from AMD here and never committed.
 # By running this you accept AMD's ADLX SDK licence, which is saved beside them.
 set -euo pipefail
@@ -18,6 +18,8 @@ ceddbbf3b1a2fe92c1614cc1fcef4d37a2d9d02668bfcef07f3596dde8e3b17f ADLXDefines.h
 e19a1384ed226b9da29848e625dd122fb3cf29bbc208df62dd244947087ef63e ADLXStructures.h
 7532d1dc988602f6593ee632855d23e3057a25dce1da1a11a038b1265bd8bdd4 ADLXVersion.h
 cca43de0a038a381cb937944441a7de7809d14fe5c935353b2623330a26527d2 IChangedEvent.h
+1274611f50ea00bde572332bc9e91b8e0a23e09d9f3644497bfa19913b86bd2b IDisplays.h
+6a438bc174359d60cad21ec01ce2b5d7b81c5649ab4c8f5d128cd526e00c0a65 IDisplaySettings.h
 2f38e038a12b000955d47345cbf33f5155eef874e7bdfe7431a1408080cde1f9 ICollections.h
 a5cda3a440a7cf48e4aeb7fb1c21f468b26e9f10efeacf43a2f0418aabbd4f7d IGPUAutoTuning.h
 67640c1d2c559e1444600bdeacd4cce9204675a84a129f16f4ee39469ba74cc1 IGPUManualGFXTuning.h

@@ -34,7 +34,7 @@ Set `PLAYSCOPE_IMAGE=playscope:local` and `AUTO_UPDATE=0` in `.env`, then run `d
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
 
 ```sh
-for module in appearance week overlay autostart perf push regions ping steam version; do
+for module in appearance week overlay autostart display perf push regions ping steam version; do
   rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module" && "/tmp/test-$module"
 done
 rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings

@@ -131,6 +131,12 @@ The app doesn't judge these. The dashboard works out [the tuning profile](measur
 
 Change settings before a match. Changes during one aren't noticed.
 
+## Display settings
+
+During a match or play session the app samples the game’s monitor, output mode and game window size. Windows HDR is recorded where its newer display API is available; legacy Advanced Color stays a separate reading. The optional AMD helper also reads FreeSync support and enabled status at recording start, without changing any settings. Ambiguous monitor matches stay unknown.
+
+These fields and frame time inside the monitor-advertised FreeSync range are uploaded to the dashboard. The existing local CSV columns are unchanged. Actual VRR activity, G-Sync, internal render resolution, effective V-Sync and frame caps are not measured. See [what the numbers mean](measurements.md#display-and-sync) for coverage and limitations.
+
 ## PC details
 
 When a match starts, PlayScope records:

@@ -99,3 +99,34 @@ assert live["now"]["session_kind"] == "play" and "lost_packets" not in live["now
 live = get("/api/live/series?pc=007")
 assert live["session_kind"] == "play" and live["series"]["fps"] == [80], live
 print("ok: play sessions, performance-only detail and live data, recording filter")
+
+# The real Influx field types survive normalisation, including measured off and range coverage.
+for tag, width in (("", 2560), (",pc=Living\\ room", 1920)):
+    write([match_series(tag) + ' display_version=1i,display_seconds=600i,display_ok_seconds=590i,'
+           f'display_dominant_seconds=590i,display_mixed=0i,display_summary_limited={int(bool(tag))}i,display_width={width}i,display_height=1440i,'
+           'display_key="1234e567",display_name="2490",'
+           'display_refresh_hz=143.973,display_hdr=0i,freesync_status="ok",freesync_source="adlx",'
+           'freesync_supported=1i,freesync_enabled=0i,vrr_min_hz=48,vrr_max_hz=144,vrr_range_source="edid_amd_vsdb",'
+           'vrr_range_version=1i,vrr_range_inside_ms=1000i,vrr_range_below_ms=500i,vrr_range_above_ms=500i,'
+           'vrr_range_observed_ms=2000i,pm_observed_ms=4000i,sync_interval_off_seconds=600i,'
+           f'sync_interval_on_seconds=0i,sync_interval_unknown_seconds=0i {start}',
+           f'hopwatch_second{tag},game=The\\ Finals,server=8.8.8.8:7000 display_key="1234e567",display_name="2490" {now - 2}'])
+rows = get("/api/matches")["matches"]
+row = next(m for m in rows if m["pc"] == "Lumi" and m["start"] == start)
+d = row["display"]
+assert row["display_key"] == "1234e567" and row["display_name"] == "2490", row
+assert d["hdr"] is False and d["freesync_enabled"] is False and d["freesync_supported"] is True, d
+assert d["active"] is None and d["range"]["in_range_pct"] == 50 and d["range"]["coverage_pct"] == 50, d
+detail = get(f"/api/match/{row['id']}")["match"]["display"]
+assert detail == d, (detail, d)
+raw_detail = get(f"/api/match/{row['id']}")["match"]
+assert raw_detail["display_key"] == "1234e567" and raw_detail["display_name"] == "2490", raw_detail
+live = next(p for p in get("/api/live")["pcs"] if p["name"] == "Lumi")["now"]
+assert live["display_key"] == "1234e567" and live["display_name"] == "2490", live
+data = get("/api/compare?by=pc")
+key = server.display.config(row)
+assert key in data["options"]["display_config"] and "Not recorded" in data["options"]["display_config"], data
+assert any("Summary limit reached" in v for v in data["options"]["display_config"]), data
+filtered = get("/api/compare?" + urllib.parse.urlencode({"by": "pc", "display_config": key}))["rows"]
+assert len(filtered) == 1 and filtered[0]["name"] == "Lumi" and filtered[0]["count"] == 1, filtered
+print("ok: display inventory, unknown vs off, frame-range coverage and output settings comparison filter")

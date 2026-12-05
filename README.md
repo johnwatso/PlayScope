@@ -43,6 +43,8 @@ Both parts have light and dark themes, follow your device until you choose, and 
 
 Game thumbnails are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
 
+New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
+
 ## More
 
 - [Windows app](docs/windows-app.md): settings, files, graphics card settings, and fixes when a game, FPS or sensors are missing

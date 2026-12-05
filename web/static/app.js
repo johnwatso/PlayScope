@@ -9,7 +9,7 @@ const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private
 const state = {
   kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
-  compare: { game: "", region: "", profile: "", gpu_driver: "" }, baseline: {},
+  compare: { game: "", region: "", profile: "", gpu_driver: "", display_config: "" }, baseline: {},
   pcs: [], live: [], connect: {},
 };
 
@@ -463,6 +463,36 @@ function matchFacts(m) {
     ["Ping, average", m.ping_samples > 0 ? `${f0(m.ping_sum_ms / m.ping_samples)} ms` : null],
   ]);
 }
+const knownFlag = (v, yes = "On", no = "Off") => v === true ? yes : v === false ? no : "Not recorded";
+/** Display settings describe the output, not the game's internal render resolution. */
+function displayPanel(m) {
+  const d = m.display;
+  if (!d) return `<section class="panel section"><h2>Display and sync</h2><p class="muted">Not recorded by this version of the Windows app.</p></section>`;
+  const range = d.range;
+  return `<section class="panel section"><h2>Display and sync</h2>
+    <p class="muted small">${esc(d.scope || "Most frequently sampled output settings")}. The game’s render resolution and graphics quality can differ.</p>
+    ${d.mixed ? `<p class="note">The output, mode or HDR state changed during this recording. ${d.limited ? "Only a limited summary is available." : "The settings below describe the most frequently sampled configuration."}</p>` : ""}
+    ${d.limited ? `<p class="note">There were too many output changes to keep a complete summary. These settings describe the tracked samples; use a shorter recording for comparisons.</p>` : ""}
+    ${facts([
+      ["Output resolution", d.width && d.height ? `${d.width} × ${d.height}` : "Not recorded"],
+      ["Output refresh rate", isNum(d.refresh_hz) ? `${f2(d.refresh_hz)} Hz` : "Not recorded"],
+      ["Windows HDR", knownFlag(d.hdr)],
+      ["Windows Advanced Color", knownFlag(d.advanced_color_enabled)],
+      ["Game window", d.game_window_width && d.game_window_height ? `${d.game_window_width} × ${d.game_window_height}` : "Not recorded"],
+      ["FreeSync supported", knownFlag(d.freesync_supported, "Yes", "No")],
+      ["FreeSync enabled at recording start", knownFlag(d.freesync_enabled)],
+      ["G-Sync / other VRR", "Not recorded"],
+      ["VRR active during gameplay", "Not measured"],
+      ["Monitor-advertised FreeSync range", isNum(d.vrr_min_hz) && isNum(d.vrr_max_hz) ? `${f2(d.vrr_min_hz)}–${f2(d.vrr_max_hz)} Hz` : "Not recorded"],
+      ["V-Sync request", d.vsync_request || "Not recorded"],
+      ["Frame rate limit", d.frame_limit || "Not recorded"],
+      ["Display capture", d.status], ["FreeSync capture", d.freesync_status],
+    ])}
+    ${range ? `<p><b>${f1(range.in_range_pct)}% of checked frame time inside the FreeSync range${d.mixed ? " (across sampled monitors and modes)" : ""}</b> · ${f1(range.observed_seconds)} seconds checked${isNum(range.coverage_pct) ? ` (${f1(range.coverage_pct)}% of captured frame time)` : ""}.</p>
+      <p class="muted small">${f1(range.below_pct)}% below · ${f1(range.above_pct)}% above. Each eligible frame is checked against its monitor’s advertised range. Driver range overrides and low frame rate compensation aren’t measured.</p>` : `<p class="muted">Time inside the FreeSync range: not recorded.</p>`}
+    <p class="muted small">Support, enabled status and actual VRR activity are different. FPS inside the range does not prove VRR was active; low frame rate compensation can operate below it. A V-Sync request does not establish the driver’s effective setting. <a href="#/help">What these measurements mean</a></p>
+    </section>`;
+}
 function pcFacts(m) {
   return facts([["GPU", m.gpu], ["GPU driver", m.gpu_driver], ["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null], ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null],
     ["Windows", m.windows], ["Power plan", m.power_plan], ["Tuning tools installed", m.tools_installed], ["Tuning tools running", m.tools_running], ["Sensors", m.sensors_status],
@@ -524,6 +554,7 @@ async function viewMatch([id]) {
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
         ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
+      ${displayPanel(m)}
       ${stutterPanel(m)}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
@@ -735,19 +766,22 @@ async function viewCompare([by = "driver", game]) {
   if (!d.games.includes(state.compare.game)) state.compare.game = gameToCompare(d);
   const rows = d.rows.filter((r) => r.game === state.compare.game).sort((a, b) => a.first - b.first), base = pickBaseline(by, rows), [title, noun] = BY[by];
   const mixed = by !== "pc" && rows.some((r) => r.pcs.length > 1);
-  const labels = { region: "Region", profile: "Tuning profile", gpu_driver: "Driver" };
+  const labels = { region: "Region", profile: "Tuning profile", gpu_driver: "Driver", display_config: "Captured output settings" };
+  const configs = new Set(rows.flatMap((r) => r.display_configs || ["Not recorded"]));
+  const mixedDisplay = configs.size > 1 || [...configs].some((v) => /unknown|Mixed|Not recorded|Summary limit/.test(v));
   const cell = (k, label, f, u = "", better) => ({ k, label, opt: true, html: (r) => `${unit(f(r[k]), u)}${better == null || r === base ? "" : delta(r[k], base[k], better)}` });
   return {
     title: "Compare",
     html: `${pageHead("Compare", "", filters())}
       <div class="controls" style="margin-bottom:16px"><div class="seg" role="group" aria-label="Compare by">${Object.entries(BY).map(([k, [l]]) => `<a href="${href("compare", k)}" ${k === by ? `aria-current="true"` : ""}>${l}</a>`).join("")}</div></div>
       ${d.games.length ? `<div class="controls" style="margin-bottom:16px"><label>Game<select id="c-game">${options(d.games.map((g) => [g, g]), state.compare.game)}</select></label>
-        ${Object.entries(d.options).map(([k, list]) => `<label>${labels[k]}<select data-held="${k}">${options([["", "All"], ...list.filter(Boolean).map((v) => [v, v])], held[k])}</select></label>`).join("")}
+        ${Object.entries(d.options).map(([k, list]) => `<label${k === "display_config" ? ' class="output-filter"' : ""}>${labels[k]}<select data-held="${k}">${options([["", "All"], ...list.filter(Boolean).map((v) => [v, v])], held[k])}</select></label>`).join("")}
         ${rows.length > 1 ? `<label>Baseline<select id="c-base">${options(rows.map((r) => [r.name, r.name]), base.name)}</select></label>` : ""}</div>
       ${mixed ? `<div class="note"><p>These rows mix matches from more than one PC. Choose a PC at the top of the page for a fair comparison.</p></div>` : ""}
+      ${rows.length && mixedDisplay ? `<div class="note"><p>Output settings differ, changed during play or weren’t fully recorded. Use the output settings filter to compare recordings with the same captured settings. Each recording is labelled by its most frequently sampled configuration; FreeSync settings were read at recording start.</p></div>` : ""}
       ${rows.length === 1 ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
       ${rows.length > 1 ? `<section class="panel" style="margin-bottom:16px"><h3>FPS by ${noun}</h3><div class="chart tall" id="c-compare"></div></section>` : ""}
-      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No recordings in this range.")}`,
+      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Output settings are separate from the game’s render resolution, graphics quality, map, mode and in-game frame cap. Play similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
       const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onchange = () => { fn(el.value); refresh(); }; };
@@ -757,6 +791,7 @@ async function viewCompare([by = "driver", game]) {
       if (rows.length > 1) chart("c-compare", [["Average", "fps_avg"], ["1% low", "fps_1pct_low"], ["0.1% low", "fps_01pct_low"]].map(([n, k], i) => bar(n, rows.map((r) => r[k]), i)), { x: categories(rows.map((r) => r.name)), fromZero: true });
       if (rows.length) dataTable(document.getElementById("rows"), { rows, key: "first", asc: true, cols: [
         { k: "name", label: title, l: true }, { k: "count", label: "Recordings" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
+        { k: "display_configs", label: "Captured output settings", l: true, html: (r) => `<span class="display-config">${(r.display_configs || ["Not recorded"]).map(esc).join("<br><br>")}</span>` },
         cell("fps_avg", "Avg FPS", f0, "", true), cell("fps_1pct_low", "1% low", f0, "", true), cell("fps_01pct_low", "0.1% low", f0, "", true), cell("pc_latency_ms", "PC latency", f1, " ms", false),
         ...stutterCompareCols(),
         cell("gpu_clock_avg", "GPU clock", f0, " MHz"), cell("gpu_voltage_avg", "GPU voltage", fixed(3), " V"), cell("gpu_power_avg", "GPU power", f0, " W", false), cell("gpu_hotspot_avg", "Hotspot avg", f0, "°", false),
@@ -841,6 +876,11 @@ async function viewHelp() {
     <h2>Frame stutters</h2><p>A stutter is an unusually slow frame, separate from a network lag spike. Each frame counts once, so a burst can include several stutters. After 30 valid frames, the Windows app compares each frame with the median of up to 120 preceding frames. It must exceed 20 ms, 2.5 times that median and the median plus 8 ms.</p>
     <p>A likely GPU or CPU/game cause needs that part’s busy time in the same frame to exceed its own recent median by both 1.5 times and 4 ms. Both or neither means unclear. This is a heuristic, not proof. Rates use only the seconds in which frames were checked; missing capture is never treated as zero.</p>
     <p>Older matches show <b>Slow seconds (estimate)</b>, using their longest frame each second against recent average frame times. This counts seconds, cannot count individual stutters or their causes, and is kept separate in comparisons. Matches without enough frame data show Not recorded.</p>
+    <h2>Display and sync</h2><p>Output resolution and refresh rate describe Windows’ mode on the game’s monitor. Game window size is its client area in physical pixels. Neither reveals internal render resolution, upscaling or graphics quality. The summary uses the most frequently sampled output configuration and flags changes; if its limit is reached, only the most frequently tracked settings are shown. Compare can filter on those captured settings before calculating averages.</p>
+    <p>Windows HDR uses the newer display API where available. Legacy Advanced Color can also mean wide colour on an SDR display, so it is shown separately. Neither proves the game rendered HDR.</p>
+    <p><b>FreeSync supported</b> and <b>enabled at recording start</b> are separate AMD driver readings. Missing APIs and ambiguous monitor matches stay unknown. <b>VRR active during gameplay</b> is not measured. G-Sync and other VRR readings are not available yet.</p>
+    <p><b>Time inside the FreeSync range</b> adds individual captured frame times inside the monitor’s advertised range, with separate below/above shares and checked-time coverage. It does not use second-average FPS or treat missing readings as outside the range. Each long frame contributes at most one second. This is not proof of VRR activity: low frame rate compensation can work below the advertised range, and driver range overrides are not read.</p>
+    <p><b>V-Sync request</b> uses the most common PresentMon SyncInterval each captured second: 0 requests off, 1 or more requests on. Changes between seconds can show mixed requests. Driver overrides can change the effective setting. <b>Frame rate limits</b> are not recorded and are never guessed from steady FPS.</p>
     <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
     <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
     <h2>GPU busy</h2><p>The share of the time the graphics card was working on a frame, averaged over the matches shown.</p>

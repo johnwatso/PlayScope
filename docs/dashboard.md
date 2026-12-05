@@ -38,6 +38,12 @@ In Portainer and similar, paste the contents of [`compose.yaml`](https://github.
 
 The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
+## Display settings and comparisons
+
+Open a recording for **Display and sync**: output resolution and refresh, Windows HDR where available, the game’s V-Sync request, and FreeSync readings where the AMD helper could identify the monitor. Unknown readings are shown separately from off or unsupported; actual VRR activity is not measured.
+
+**Compare → Captured output settings** filters recordings before their averages are calculated. Labels use each recording’s most frequently sampled output configuration, with changes flagged. Older recordings are **Not recorded**. The page warns about changed, mixed or missing settings; this does not account for the game’s internal resolution, graphics quality or frame cap. [Measurement details](measurements.md#display-and-sync).
+
 ## Appearance
 
 At the bottom of any dashboard page, choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose **Accent**. Follow device is the default and changes when your device switches theme. Choices are saved in this browser, separately on each device. Chart colours stay consistent across accents.

@@ -20,6 +20,34 @@ Each match is rated:
 
 The 100 ms limit is a judgement, not a measurement of what you feel. Matches without second-by-second data have no rating. The Windows app's own window, its CSV files and the `stall` fields in InfluxDB use a looser rule, any gap of 50 ms or more (90 ms when the server sends slowly), so their counts are higher.
 
+## Display and sync
+
+The recording page shows the game’s output settings from Windows, sampled during play. A summary uses the configuration seen in the most usable samples, and warns if the monitor, mode or colour state changed. Display probe counts show how much was sampled, including unavailable or minimized periods. These are samples, not a guarantee that no setting changed between them. Very long sessions with too many distinct settings show a limited-summary warning; their retained settings are not claimed to be the most frequent overall.
+
+| Reading | What it means |
+| --- | --- |
+| Output resolution and refresh | The Windows output mode on the game’s monitor. This can differ from the game’s internal render resolution. |
+| Game window | The window’s client area in physical pixels. Upscaling and render scale are not visible. |
+| Windows HDR | The output is in HDR mode, reported by the newer Windows display API where available. This does not prove the game rendered HDR. |
+| Windows Advanced Color | A separate legacy Windows reading that can mean HDR or wide colour on an SDR output. It is never substituted for HDR. |
+| FreeSync supported | AMD’s display API reports FreeSync capability for the monitor. |
+| FreeSync enabled at recording start | AMD’s display API reports it enabled. Changes to this setting during play are not sampled. |
+| VRR active during gameplay | **Not measured.** Neither support, enabled status nor an FPS reading proves activity. G-Sync and other VRR status are also not recorded yet. |
+| V-Sync request | The most common PresentMon SyncInterval in each captured second: 0 requests off, 1 or more requests on. On/off changes between seconds are shown as mixed. Unknown requests remain unknown. Driver overrides can change the effective behaviour. |
+| Frame rate limit | **Not recorded.** A steady frame rate is not evidence of a configured cap. |
+
+FreeSync support and enabled status need the AMD helper and an unambiguous monitor match. Identical panels, unavailable APIs, missing EDID or another GPU vendor leave readings unknown. FreeSync is queried read-only through [ADLX](https://gpuopen.com/manuals/adlx/adlx-sdk-references/adlx-interfaces/display/iadlxdisplayfreesync/). The newer HDR query is defined in [Microsoft’s Windows SDK headers](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/wingdi.h); older Windows versions can have only the Advanced Color reading.
+
+### Time inside the FreeSync range
+
+When a monitor advertises a usable FreeSync range, each eligible captured frame’s rate is compared with it. The collector sums the **frame time**, rather than counting frames or testing each second’s average FPS. The result shows the shares inside, below and above the range, plus how much captured frame time had a usable range. Missing coverage is not counted as outside the range. Long frame intervals contribute at most one second each.
+
+The range comes from an AMD FreeSync block in the monitor’s EDID, or from its range-limits descriptor when AMD also confirms FreeSync support. It is the **monitor-advertised range**, not a driver override or a measurement of the panel’s current refresh. Only intervals with matching valid output readings at both boundaries are checked: the first interval, a detected monitor/mode change, and recovery from minimized or missing readings are skipped. With several monitors, each eligible interval uses its own monitor’s range. Mirrored displays stay unknown.
+
+FPS inside the range does not prove FreeSync was working. Low frame rate compensation can keep VRR working below that range, and driver overrides can alter behaviour. Hardware validation with actual gameplay is still needed; software tests and a successful Windows build do not establish that a particular monitor/driver combination reports correctly.
+
+**Compare** labels recordings by their most frequently sampled output configuration and lets you filter by it before calculating averages. Changed or missing settings remain visible. The filter does not hold graphics quality, maps, modes, internal resolution, effective V-Sync or frame caps constant.
+
 ## Frame stutters
 
 A stutter is an unusually slow frame, separate from a network lag spike. The Windows app counts each slow frame, so one hitch can include several stutters. This is a heuristic: a lasting drop in FPS can count until the recent baseline catches up.

@@ -69,6 +69,23 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool =
     if not old:
         MATCHES[-1].update(stutter_version=1, **{k: sum(s[k] for s in secs) for k in
             ("stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")})
+        # Synthetic output snapshots exercise known AMD settings and unknown VRR on another vendor.
+        amd = pc == "Desk"
+        MATCHES[-1].update(display_version=1, display_seconds=length, display_ok_seconds=length - 5,
+                          display_dominant_seconds=length - 5, display_mixed=0,
+                          display_width=2560 if amd else 1920, display_height=1440 if amd else 1080,
+                          display_refresh_hz=239.96 if amd else 144, display_hdr=0,
+                          display_advanced_color_enabled=0, game_window_width=2560 if amd else 1920,
+                          game_window_height=1440 if amd else 1080,
+                          freesync_status="ok" if amd else "not_amd_display", sync_interval_off_seconds=length,
+                          sync_interval_on_seconds=0, sync_interval_unknown_seconds=0, pm_observed_ms=length * 1000)
+        if amd:
+            observed = length * 950
+            inside, below = round(observed * .9), round(observed * .01)
+            MATCHES[-1].update(freesync_supported=1, freesync_enabled=1, freesync_source="adlx",
+                              vrr_min_hz=48, vrr_max_hz=240, vrr_range_source="edid_amd_vsdb", vrr_range_version=1,
+                              vrr_range_inside_ms=inside, vrr_range_below_ms=below, vrr_range_above_ms=observed - inside - below,
+                              vrr_range_observed_ms=observed)
     if offline:
         MATCHES[-1].update(session_kind="play", server="offline", region="")
         server.recordings.clean(MATCHES[-1])

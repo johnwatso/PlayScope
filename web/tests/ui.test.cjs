@@ -128,6 +128,17 @@ test('stutter panels distinguish measured zero, legacy estimates and missing cap
   assert.ok(estimate.includes('2 slow seconds') && estimate.includes('Slow seconds (estimate)'));
   assert.ok(!estimate.includes('Likely GPU'));
 });
+test('display details distinguish unknown, disabled and unsupported from activity', () => {
+  assert.ok(run('displayPanel({})').includes('Not recorded by this version'));
+  assert.deepEqual(json('[true,false,null,0,"false"].map((v) => knownFlag(v))'), ['On','Off','Not recorded','Not recorded','Not recorded']);
+  const html = run('displayPanel({display:{width:2560,height:1440,refresh_hz:143.98,hdr:false,freesync_supported:true,freesync_enabled:false,status:"<script>"}})');
+  assert.ok(html.includes('2560 × 1440') && html.includes('143.98 Hz'));
+  assert.ok(html.includes('VRR active during gameplay') && html.includes('Not measured'));
+  assert.ok(html.includes('FPS inside the range does not prove VRR was active'));
+  assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'));
+  const limited = run('displayPanel({display:{mixed:true,limited:true}})');
+  assert.ok(limited.includes('too many output changes') && !limited.includes('describe the most frequently sampled configuration'));
+});
 test('stutter charts stay separate from lag spikes and unavailable seconds stay gaps', () => {
   const panels = json('timePanels({t:[1,2],stutter_count:[0,null],stutter_gpu:[0,null],stutter_cpu:[0,null],stutter_unclear:[0,null]}, {})');
   assert.equal(panels.length, 1);

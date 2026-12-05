@@ -28,6 +28,7 @@ import regions
 import stutters
 import recordings
 import artwork
+import display
 
 
 def secret(name: str) -> str:
@@ -82,12 +83,16 @@ def flux(query: str) -> list[dict]:
 
 
 # Names that can look like numbers: a PC called 007, or NVIDIA driver 566.30.
-TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version"}
+TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version",
+        "display_key", "display_name", "display_source", "display_capture_status", "freesync_status",
+        "freesync_source", "vrr_range_source", "vrr_active_status"}
 
 
 def num(v: str):
     try:
         f = float(v)
+        if not math.isfinite(f):
+            return v
         return int(f) if f.is_integer() and "." not in v and "e" not in v.lower() else f
     except ValueError:
         return v
@@ -186,6 +191,7 @@ def normalise(m: dict) -> dict:
     regions.enrich(m)
     m["steam_appid"] = artwork.app_id(m.get("steam_appid"))
     m["artwork_url"] = ARTWORK.url(m["steam_appid"])
+    m["display"] = display.for_match(m)
     return recordings.clean(m)
 
 
@@ -359,6 +365,7 @@ def summary(ms: list[dict]) -> dict:
     timed = [m for m in online if m.get("spikes") is not None]
     return {
         **stutters.summary(ms),
+        **display.summary(ms),
         "count": len(ms),
         "match_count": len(online), "play_count": len(ms) - len(online),
         "minutes": round(minutes, 1),
@@ -418,7 +425,8 @@ COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc"}
 def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
     """Matches grouped by driver, tuning profile or PC. The other dimensions can be held constant."""
     key = COMPARE[by]
-    fields = [f for f in ("region", "profile", "gpu_driver") if f != key]
+    ms = [{**m, "display_config": display.config(m)} for m in ms]
+    fields = [f for f in ("region", "profile", "gpu_driver", "display_config") if f != key]
     # Keep option lists independent of selected filters so a filter is always reversible.
     options = {field: sorted({str(m.get(field) or "") for m in ms}) for field in fields}
     selected = {field: params.get(field, [""])[0] for field in fields}

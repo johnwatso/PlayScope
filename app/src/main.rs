@@ -268,6 +268,7 @@ fn push_second(g: &str, ip: &str, net: Option<Net>, steam_app: Option<u32>, sess
         for (k, v) in &pm.text { f.push((k.as_str(), Some(S(v.as_str())))) }
     }
     for (k, n) in p.stutters.fields() { f.push((k, Some(I(n as i64)))) }
+    f.extend(p.display.iter().map(display_field));
     pusher().send(push::line("hopwatch_second", &[("game", g), ("server", ip), ("region", &region)], &f, chrono::Utc::now().timestamp()));
 }
 
@@ -276,6 +277,12 @@ const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_
     fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,gpu_settings"; // gpu_settings held a label in versions up to 0.6.0
 const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
 fn matches_header() -> String { format!("{}{PERF_HEADER},{},session_kind", week::Match::HEADER, perf::STUTTER_COLUMNS) }
+
+/// A display field (see display.rs) as an InfluxDB field.
+fn display_field<'a>((k, v): &'a (&'static str, perf::display::V)) -> (&'a str, Option<push::F<'a>>) {
+    use perf::display::V;
+    (*k, Some(match v { V::I(n) => push::F::I(*n), V::N(n) => push::F::N(*n), V::S(s) => push::F::S(s) }))
+}
 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     if m.secs < 60 { return }
@@ -294,6 +301,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     let dropped_pct = (frames > 0).then(|| dropped as f64 * 100.0 / frames as f64);
     let stutters = p.map(|p| p.stutters).unwrap_or_default();
     let mode = p.and_then(|p| p.pm_mode("pm_present_mode")).unwrap_or_default().replace(',', " ");
+    let display = p.map(|p| p.display.match_fields()).unwrap_or_default();
     append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings},{},{}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
         perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY)), stutters.csv(), m.kind()));
@@ -332,6 +340,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
      .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .chain(stutters.fields().into_iter().map(|(k, n)| (k, Some(I(n as i64)))))
      .chain(modes.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
+     .chain(display.iter().map(display_field))
      .collect::<Vec<_>>(), start_unix));
 }
 

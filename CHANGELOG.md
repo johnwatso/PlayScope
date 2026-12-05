@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📊 Display stats
+
+- The Windows app records output resolution, refresh rate, game window size, Windows HDR where available, and the V-Sync interval requested by the game. Output changes during a recording are flagged; these readings do not reveal the game’s internal render resolution or frame cap.
+- With the AMD helper, new recordings include FreeSync support and enabled status read at recording start when the game’s monitor can be matched unambiguously. The dashboard keeps unknown readings separate from off or unsupported. Actual VRR activity and G-Sync remain unmeasured.
+- The dashboard’s recording page shows frame time inside, below and above the monitor-advertised FreeSync range, with the amount of captured frame time checked. This does not prove FreeSync was active. **Compare** can filter by captured output settings and warns about changed, mixed or missing settings.
+
 ### 🖼️ Game artwork
 
 - The dashboard shows Steam game thumbnails in recordings, sessions, Games and Live. The Windows app now sends the Steam app ID with new recordings; games without a known ID or available artwork show initials.

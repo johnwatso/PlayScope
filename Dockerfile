@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.revision=$VCS_REF \
       org.opencontainers.image.source="https://github.com/johnwatso/PlayScope"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080 PLAYSCOPE_VERSION=$VERSION
 WORKDIR /app
-COPY web/server.py web/stutters.py web/recordings.py web/artwork.py web/regions.py web/region_data.py web/regions.tsv ./
+COPY web/server.py web/stutters.py web/recordings.py web/artwork.py web/display.py web/regions.py web/region_data.py web/regions.tsv ./
 COPY web/static/ ./static/
 # Region lists are cached here. A new volume takes on this ownership.
 RUN mkdir /data && chown 65532:65532 /data

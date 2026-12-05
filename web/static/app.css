@@ -76,6 +76,9 @@ footer { max-width: 1400px; margin: 0 auto; padding: 16px 24px 32px; color: var(
 /* controls */
 .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .controls label { display: grid; gap: 4px; font-size: var(--xs); color: var(--muted); }
+.controls label.output-filter { width: 320px; max-width: 100%; min-width: 0; }
+.output-filter select { width: 100%; }
+.display-config { display: block; min-width: 180px; max-width: 260px; white-space: normal; }
 .controls label.check { display: flex; align-items: center; gap: 7px; font-size: var(--sm); min-height: 34px; }
 select, input, .btn { height: 34px; padding: 0 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--r); font: inherit; font-size: var(--sm); max-width: 100%; }
 input[type="checkbox"] { height: 16px; width: 16px; margin: 0; }
@@ -168,6 +171,8 @@ details[open] > summary { margin-bottom: 12px; }
   .table td { display: block; padding: 0; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
   .table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--xs); }
   .table td:first-child { grid-column: 1 / -1; font-size: var(--md); }
+  .table td[data-label="Captured output settings"] { grid-column: 1 / -1; }
+  .display-config { min-width: 0; max-width: none; }
   .table td:first-child::before, .table td.hide-sm { display: none; }
   tr[data-href]:hover td { background: none; }
 }

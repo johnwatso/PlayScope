@@ -36,10 +36,12 @@ Work with [finals.id](https://finals.id) to add the map and mode to each match, 
 
 Record more about the display and the game's settings, starting with FreeSync.
 
-- Show whether FreeSync is supported, whether it is turned on, and whether it was working during the match. These are three different things, and the last is the hardest to find out.
+- ~~Show FreeSync support and enabled status at recording start when the AMD helper can identify the game’s monitor unambiguously.~~
+- ~~Record output resolution, refresh rate, game window size, Windows HDR where available and requested V-Sync, with changed settings flagged and a filter in Compare.~~
+- ~~Show captured frame time inside the monitor-advertised FreeSync range, with capture coverage and below/above totals.~~
+- Establish whether FreeSync was actually working during the match. Support, enabled status and FPS inside the range do not prove this; activity is still shown as **Not measured**.
 - Include G-Sync and other variable refresh rate displays where possible.
-- Record resolution, refresh rate, HDR, V-Sync and frame rate limits, to compare matches fairly.
-- Show how much of a match was spent inside the display's FreeSync range.
+- Record the game’s internal render resolution, effective V-Sync and frame rate limits. Output settings and the game’s requested V-Sync are available, but driver overrides, upscalers and in-game caps are not yet measured.
 
 ### More for the in-game overlay
 

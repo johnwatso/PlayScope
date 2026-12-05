@@ -1,10 +1,14 @@
-// Reads AMD GPU tuning settings and prints them as one line. Changes nothing.
+// Reads AMD GPU tuning settings and each display's FreeSync settings, and prints them. Changes nothing.
+// Output: one "info\t..." line (tuning), one "displays\tstatus=ok|unavailable" line, then one "display\t..." line per
+// AMD display (at most 8). A value is left out when ADLX doesn't answer: PlayScope treats missing as unknown.
 // PlayScope runs this at match start if it is installed. It is a separate program because AMD's SDK has its own terms:
 // see EULA.txt. This source file is PlayScope's own; scripts/build-amd.sh fetches AMD's headers.
 #include <windows.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include "ADLX.h"
+#include "IDisplays.h"
+#include "IDisplaySettings.h"
 #include "IGPUTuning.h"
 #include "IGPUAutoTuning.h"
 #include "IGPUManualGFXTuning.h"
@@ -33,7 +37,42 @@ struct Output {
     void flag(const char* key, ADLX_RESULT result, adlx_bool value) {
         if (ADLX_SUCCEEDED(result)) add("\t%s=%s", key, value ? "true" : "false");
     }
+    // Printable text only, without tabs or line breaks, at most 64 characters.
+    void text(const char* key, const char* value) {
+        if (!value) return;
+        add("\t%s=", key);
+        int n = 0;
+        for (const unsigned char* c = (const unsigned char*)value; *c && n < 64; ++c, ++n) add("%c", *c < 32 || *c == 127 ? ' ' : *c);
+    }
 };
+
+// FreeSync supported and enabled for every display on an AMD GPU, with what PlayScope needs to tell which monitor
+// each one is: its EDID name and native resolution.
+static bool displays(IADLXSystem* system, Output& out) {
+    Ref<IADLXDisplayServices> services;
+    Ref<IADLXDisplayList> list;
+    if (!ADLX_SUCCEEDED(system->GetDisplaysServices(&services.p)) || !ADLX_SUCCEEDED(services->GetDisplays(&list.p))) return false;
+    out.add("\ndisplays\tstatus=ok\tcount=%u", list->Size());
+    unsigned n = 0;
+    for (adlx_uint i = list->Begin(); i < list->End() && n < 8; ++i) {
+        Ref<IADLXDisplay> display;
+        if (!ADLX_SUCCEEDED(list->At(i, &display.p))) continue;
+        out.add("\ndisplay\tindex=%u", n++);
+        const char* name = nullptr;
+        if (ADLX_SUCCEEDED(display->Name(&name))) out.text("name", name);
+        adlx_int w = 0, h = 0;
+        if (ADLX_SUCCEEDED(display->NativeResolution(&w, &h)) && w > 0 && h > 0) out.add("\tnative_width=%d\tnative_height=%d", w, h);
+        adlx_double hz = 0;
+        if (ADLX_SUCCEEDED(display->RefreshRate(&hz)) && hz > 0) out.add("\trefresh_hz=%.3f", hz);
+        Ref<IADLXDisplayFreeSync> freesync;
+        if (ADLX_SUCCEEDED(services->GetFreeSync(display.p, &freesync.p))) {
+            adlx_bool b = false; ADLX_RESULT r;
+            r = freesync->IsSupported(&b); out.flag("freesync_supported", r, b);
+            r = freesync->IsEnabled(&b); out.flag("freesync_enabled", r, b);
+        }
+    }
+    return true;
+}
 
 static void snapshot(IADLXSystem* system, Output& out) {
     Ref<IADLXGPUList> list;
@@ -132,17 +171,21 @@ static void snapshot(IADLXSystem* system, Output& out) {
 
 static void read(Output& out) {
     out.add("info\ttuning_status=AMD ADLX unavailable");
+    bool listed = false;
     // Use only the installed system driver, never DLLs beside the app or in the working directory.
     HMODULE dll = LoadLibraryExW(ADLX_DLL_NAMEW, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!dll) return;
+    if (!dll) { out.add("\ndisplays\tstatus=unavailable"); return; }
     auto init = (ADLXInitialize_Fn)GetProcAddress(dll, ADLX_INIT_FUNCTION_NAME);
     auto terminate = (ADLXTerminate_Fn)GetProcAddress(dll, ADLX_TERMINATE_FUNCTION_NAME);
     IADLXSystem* system = nullptr;
     if (init && terminate && ADLX_SUCCEEDED(init(ADLX_FULL_VERSION, &system))) {
+        // Tuning first: its "info" line must stay one line.
         snapshot(system, out); // Ref objects release before ADLXTerminate.
+        listed = displays(system, out);
         terminate();
     }
     FreeLibrary(dll);
+    if (!listed) out.add("\ndisplays\tstatus=unavailable");
 }
 
 int main() {
