@@ -1,6 +1,15 @@
 # Roadmap
 
-What might come next for PlayScope. Nothing here is promised, and the order isn't fixed. Finished work moves to the [changelog](CHANGELOG.md).
+What might come next for PlayScope. Nothing here is promised, and the order isn't fixed. Completed items stay crossed out below; the [changelog](CHANGELOG.md) has the details.
+
+## Completed
+
+Implemented on `main`, not yet in a published release.
+
+- ~~**Themes:** light, dark and follow-device themes, with accent colours, in both the dashboard and Windows app.~~
+- ~~**Stutter detection:** frame-level counts and likely causes, match timelines and comparisons, with older slow-second estimates shown separately.~~
+- ~~**Single-player games:** opt-in play sessions for Steam and explicitly added games from other stores, with performance data and no network ratings.~~
+- ~~**Game thumbnails:** Steam artwork cached by the server for recordings, sessions, Games and Live, with a setting to disable it and initials as a fallback.~~
 
 ## Planned
 
