@@ -10,6 +10,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - Choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose accent, at the bottom of the dashboard. Choices are remembered in this browser. Hidden chart legends stay readable in both themes. Charts change with the theme, including while watching live, and keep their colours independent of the accent.
 
+### 🖌️ Windows app themes
+
+- The Windows app has a light theme. In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose accent, then **Save**. It follows Windows until you choose, so it turns light if Windows is set to light for apps. The in-game overlay stays black.
+- The Windows app's red and grey status colours are a little lighter in the dark theme, to be easier to read.
+- The Windows app's Settings window scrolls when its connection details are open, and **Save** stays in view.
+
 ### 🕹️ In-game overlay
 
 - The Windows app's overlay now shows whenever a game is running, also in menus, lobbies and offline games. Before, it only showed during a recorded match.

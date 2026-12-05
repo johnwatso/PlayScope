@@ -35,6 +35,12 @@ PlayScope looks for a new version once a day and installs it when no game is run
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
+## Appearance
+
+In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent**, then **Save**. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
+
+The accent colours buttons, switches and the last session. Green, amber and red keep their meaning in every accent. The [in-game overlay](#in-game-overlay) stays black. The dashboard has [its own choice](dashboard.md#appearance).
+
 ## In-game overlay
 
 A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and accept the warning about anti-cheat. The switch works at once. While Settings is open, an example shows where the pill goes.
@@ -81,7 +87,11 @@ dashboard=http://YOUR_SERVER_LAN_IP:3060
 pc=Living room
 overlay=true
 overlay_hotkey=Ctrl+Shift+F10
+theme=system
+accent=green
 ```
+
+`theme` is `system`, `dark` or `light`. `accent` is `green`, `blue`, `purple` or `rose`.
 
 `dashboard` is what **Open dashboard** opens. Without it, PlayScope tries port 3060 on the InfluxDB server.
 

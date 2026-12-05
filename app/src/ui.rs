@@ -1,13 +1,10 @@
 //! The two windows: what they contain and how a View is shown. It knows nothing about capturing, so that
 //! scripts/preview-ui.sh can draw it on any computer.
 use raven::*;
+use crate::appearance::{Look, Tone};
 
-pub const GREEN: Rgb = (0.24, 0.84, 0.55);
-pub const AMBER: Rgb = (0.91, 0.70, 0.23);
-pub const RED: Rgb = (0.94, 0.36, 0.36);
-pub const GREY: Rgb = (0.54, 0.56, 0.61);
-const WHITE: Rgb = (0.92, 0.93, 0.95);
-pub type Rgb = (f32, f32, f32);
+type Rgb = (f32, f32, f32);
+fn rgb(c: u32) -> Rgb { let part = |shift: u32| (c >> shift & 255) as f32 / 255.0; (part(16), part(8), part(0)) }
 
 /// How many recent matches fit: in their own pane, under the header, and with a match or the setup card there too.
 pub const ROWS: usize = 10;
@@ -21,7 +18,7 @@ pub const CHART_SECONDS: usize = 120;
 
 #[derive(Clone, PartialEq)]
 pub struct View {
-    pub dot: Rgb,
+    pub dot: Tone,
     pub title: String,
     pub subtitle: String,
     pub live: Option<Live>,
@@ -29,7 +26,7 @@ pub struct View {
     pub recap: Option<Recap>, // with the recent matches open
     pub shelf: Vec<Game>,     // the same
     pub week: String,
-    pub upload: (Rgb, String),
+    pub upload: (Tone, String),
     pub dashboard: bool, // there is one to open
     pub idle: bool, // no game is running and nothing is wrong
     pub history: bool, // the recent matches are open, also during a match
@@ -53,7 +50,7 @@ pub struct Live {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct Row { pub game: String, pub when: String, pub fps: String, pub network: String, pub network_color: Rgb }
+pub struct Row { pub game: String, pub when: String, pub fps: String, pub network: String, pub network_color: Tone }
 
 /// The latest session.
 #[derive(Clone, PartialEq)]
@@ -74,34 +71,48 @@ const TILES: [Rgb; 5] = [(0.36, 0.16, 0.10), (0.15, 0.22, 0.29), (0.24, 0.20, 0.
 
 fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect::<String>().to_uppercase() }
 
-const MUTED: &str = "#A6ADB9";
+/// Windows 11's look, light or dark, with PlayScope's colours. Loading it again changes the windows that are open.
+/// What is in the XML below takes its colours from the classes here. update() sets those that say something.
+fn theme_xml(look: Look) -> String {
+    let (card, notice, recap) = (look.card(), look.notice(), look.recap());
+    let see_through = |(color, alpha): (u32, u8)| format!("#{color:06X}{alpha:02X}");
+    format!(r##"
+<Theme Name="PlayScope" Look="{name}" Accent="#{accent:06X}">
+  <Colors AccentText="#{on_accent:06X}" Text="#{text:06X}"/>
+  <Style Widget="Label" Class="muted" Text="#{muted:06X}"/>
+  <Style Widget="Label" Class="accent" Text="#{accent:06X}"/>
+  <Style Widget="Border" Class="card" Panel="{card}"/>
+  <Style Widget="Border" Class="notice" Panel="{notice}"/>
+  <Style Widget="Border" Class="recap" Panel="{recap}"/>
+</Theme>"##, name = if look.dark { "WindowsDark" } else { "WindowsLight" }, accent = look.accent(), on_accent = look.on_accent(),
+        text = look.tone(Tone::Text), muted = look.muted(), card = see_through(card), notice = see_through(notice), recap = see_through(recap))
+}
 
-/// Windows 11's dark look, with PlayScope's green (GREEN) for buttons and switches instead of blue.
-const THEME: &str = r##"<Theme Name="PlayScope" Look="WindowsDark" Accent="#3DD68C"/>"##;
+unsafe fn load_theme(look: Look) { Rtheme_load_from_memory(cstr(&theme_xml(look)).as_ptr(), 0); }
 
 fn tile(name: &str, label: &str) -> String {
-    format!(r##"<VBox Spacing="0" Slot.Fill="1"><Label Name="{name}" Text="–" TextSize="24"/><Label Text="{label}" TextSize="12" Color="{MUTED}"/></VBox>"##)
+    format!(r##"<VBox Spacing="0" Slot.Fill="1"><Label Name="{name}" Text="–" TextSize="24"/><Label Text="{label}" TextSize="12" Class="muted"/></VBox>"##)
 }
 
 fn main_xml() -> String {
     let rows: String = (0..ROWS).map(|i| format!(r##"
       <HBox Name="row{i}" Spacing="8" Visibility="Collapsed" Appear="Fade" AppearDelay="{delay:.2}">
-        <VBox Spacing="1" Slot.Fill="1"><Label Name="row{i}.game" Text="" TextSize="14"/><Label Name="row{i}.when" Text="" TextSize="12" Color="{MUTED}"/></VBox>
+        <VBox Spacing="1" Slot.Fill="1"><Label Name="row{i}.game" Text="" TextSize="14"/><Label Name="row{i}.when" Text="" TextSize="12" Class="muted"/></VBox>
         <VBox Spacing="1"><Label Name="row{i}.fps" Text="" TextSize="14" Slot.HAlign="Right"/><Label Name="row{i}.network" Text="" TextSize="12" Slot.HAlign="Right"/></VBox>
       </HBox>"##, delay = i as f64 * 0.04)).collect();
     let squares = |game: usize| (0..SQUARES).map(|i| format!(r##"<Border Name="game{game}.{i}" CornerRadius="3" Visibility="Collapsed"><Spacer Width="12" Height="12"/></Border>"##)).collect::<String>();
     let shelf: String = (0..GAMES).map(|i| format!(r##"
-      <Border Name="game{i}" CornerRadius="8" Background="#FFFFFF0D" Padding="12" Visibility="Collapsed" Appear="FlyUp" AppearDelay="{delay:.2}">
+      <Border Name="game{i}" CornerRadius="8" Class="card" Padding="12" Visibility="Collapsed" Appear="FlyUp" AppearDelay="{delay:.2}">
         <HBox Spacing="14">
           <Overlay Slot.VAlign="Top">
             <Border Name="game{i}.tile" CornerRadius="6"><Spacer Width="72" Height="108"/></Border>
-            <Label Name="game{i}.initials" Text="" TextSize="24" Slot.HAlign="Center" Slot.VAlign="Center"/>
+            <Label Name="game{i}.initials" Text="" TextSize="24" Color="#EBEDF2" Slot.HAlign="Center" Slot.VAlign="Center"/>
             <Image Name="game{i}.art" Width="72" Height="108" CornerRadius="6" Stretch="Fill"/>
           </Overlay>
           <VBox Spacing="2" Slot.Fill="1">
             <Label Name="game{i}.name" Text="" TextSize="16"/>
-            <Label Name="game{i}.summary" Text="" TextSize="12" Color="{MUTED}"/>
-            <HBox Spacing="6"><Label Name="game{i}.fps" Text="" TextSize="20"/><Label Name="game{i}.unit" Text="average fps" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/></HBox>
+            <Label Name="game{i}.summary" Text="" TextSize="12" Class="muted"/>
+            <HBox Spacing="6"><Label Name="game{i}.fps" Text="" TextSize="20"/><Label Name="game{i}.unit" Text="average fps" TextSize="12" Class="muted" Slot.VAlign="Center"/></HBox>
             <WrapBox Spacing="4" Slot.Padding="0,4,0,0">{squares}</WrapBox>
           </VBox>
         </HBox>
@@ -113,7 +124,7 @@ fn main_xml() -> String {
       <Border Name="dot" CornerRadius="5" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
       <VBox Spacing="1" Slot.Fill="1">
         <Label Name="title" Text="PlayScope" TextSize="20"/>
-        <Label Name="subtitle" Text="" TextSize="13" Color="{MUTED}" Wrap="true"/>
+        <Label Name="subtitle" Text="" TextSize="13" Class="muted" Wrap="true"/>
       </VBox>
       <Label Name="time" Text="" TextSize="20" Slot.VAlign="Center"/>
     </HBox>
@@ -121,34 +132,34 @@ fn main_xml() -> String {
       <Spacer Slot.Fill="1"/>
       <Label Text="😴" TextSize="72" Slot.HAlign="Center" Appear="Pop"/>
       <Label Name="home.title" Text="" TextSize="24" Slot.HAlign="Center"/>
-      <Label Name="home.subtitle" Text="" TextSize="13" Color="{MUTED}" Slot.HAlign="Center"/>
+      <Label Name="home.subtitle" Text="" TextSize="13" Class="muted" Slot.HAlign="Center"/>
       <VBox Name="home.recent" Spacing="10" Slot.HAlign="Center" Slot.Padding="0,14,0,0">
         <Button Text="Recent matches" OnClicked="history.open" Slot.HAlign="Center"/>
-        <Label Name="home.week" Text="" TextSize="12" Color="{MUTED}" Slot.HAlign="Center"/>
+        <Label Name="home.week" Text="" TextSize="12" Class="muted" Slot.HAlign="Center"/>
       </VBox>
       <Spacer Slot.Fill="1"/>
     </VBox>
     <VBox Name="live" Spacing="10" Visibility="Collapsed">
-      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16" Appear="FlyUp">
+      <Border CornerRadius="8" Class="card" Padding="16" Appear="FlyUp">
         <VBox Spacing="12">
           <HBox Spacing="8">{fps}{low}{gpu}{cpu}</HBox>
           <Plot Name="chart" Height="112" Visibility="Collapsed" Legend="Hidden"/>
         </VBox>
       </Border>
-      <Border CornerRadius="8" Background="#FFFFFF0D" Padding="16" Appear="FlyUp" AppearDelay="0.08">
+      <Border CornerRadius="8" Class="card" Padding="16" Appear="FlyUp" AppearDelay="0.08">
         <VBox Spacing="10">
           <HBox Spacing="8">{ping}{spikes}{loss}</HBox>
-          <Label Name="event" Text="" TextSize="12" Color="{MUTED}"/>
+          <Label Name="event" Text="" TextSize="12" Class="muted"/>
         </VBox>
       </Border>
     </VBox>
-    <Border Name="notice" CornerRadius="8" Background="#E8B23B24" Padding="16,12" Visibility="Collapsed" Appear="FlyUp">
+    <Border Name="notice" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed" Appear="FlyUp">
       <HBox Spacing="12">
         <Label Name="notice.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
         <Button Name="notice.fix" Text="Fix" OnClicked="fps.fix" Slot.VAlign="Center"/>
       </HBox>
     </Border>
-    <Border Name="setup" CornerRadius="8" Background="#FFFFFF0D" Padding="16" Visibility="Collapsed" Appear="FlyUp">
+    <Border Name="setup" CornerRadius="8" Class="card" Padding="16" Visibility="Collapsed" Appear="FlyUp">
       <VBox Spacing="12">
         <Label Text="Connect your dashboard" TextSize="16"/>
         <Label Text="It keeps every match, and compares drivers, tuning and PCs. This PC only keeps the last 7 days." TextSize="13" Wrap="true"/>
@@ -162,27 +173,27 @@ fn main_xml() -> String {
     <HBox Name="recent" Spacing="8">
       <Button Name="back" Text="Back" OnClicked="history.close"/>
       <Label Text="Recent matches" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
-      <Label Name="week" Text="" TextSize="12" Color="{MUTED}" Slot.VAlign="Center"/>
+      <Label Name="week" Text="" TextSize="12" Class="muted" Slot.VAlign="Center"/>
       <Button Name="all" Text="See all" OnClicked="history.open"/>
     </HBox>
     <ScrollBox Name="list" Slot.Fill="1">
       <VBox Spacing="10">
-        <Border Name="recap" CornerRadius="8" Background="#3DD68C24" Padding="16" Visibility="Collapsed" Appear="FlyUp">
+        <Border Name="recap" CornerRadius="8" Class="recap" Padding="16" Visibility="Collapsed" Appear="FlyUp">
           <VBox Spacing="2">
-            <Label Name="recap.when" Text="" TextSize="12" Color="#7FE3B4"/>
+            <Label Name="recap.when" Text="" TextSize="12" Class="accent"/>
             <Label Name="recap.summary" Text="" TextSize="22"/>
             <HBox Spacing="8" Slot.Padding="0,8,0,0">{recap_fps}{recap_spikes}{recap_smooth}</HBox>
           </VBox>
         </Border>
         {shelf}
         <Label Name="latest" Text="Latest matches" TextSize="14" Slot.Padding="0,6,0,0" Visibility="Collapsed"/>
-        <Border Name="rows" CornerRadius="8" Background="#FFFFFF0D" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
-        <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Color="{MUTED}" Wrap="true"/>
+        <Border Name="rows" CornerRadius="8" Class="card" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
+        <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Class="muted" Wrap="true"/>
       </VBox>
     </ScrollBox>
     <HBox Spacing="8">
       <Border Name="upload.dot" CornerRadius="4" Background="#8A909C" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
-      <Label Name="upload" Text="" TextSize="12" Color="{MUTED}" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Label Name="upload" Text="" TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
       <Button Text="Settings" OnClicked="settings.open"/>
       <Button Name="dashboard" Text="Open dashboard" Style="Primary" OnClicked="dashboard.open"/>
     </HBox>
@@ -192,12 +203,13 @@ fn main_xml() -> String {
         recap_fps = tile("recap.fps", "Average FPS"), recap_spikes = tile("recap.spikes", "Lag spikes"), recap_smooth = tile("recap.smooth", "Smooth matches"))
 }
 
-const SETTINGS_SIZE: (i32, i32, i32) = (480, 694, 974); // width, height, height with the connection details open
+const SETTINGS_SIZE: (i32, i32, i32) = (500, 784, 974); // width, height, height with the connection details open, which scrolls: 1080p has no room for more
 const SETTINGS_XML: &str = r##"
-<Window Title="PlayScope settings" Width="480" Height="694" Resizable="false" Theme="PlayScope" Backdrop="Mica">
+<Window Title="PlayScope settings" Width="500" Height="784" Resizable="false" Theme="PlayScope" Backdrop="Mica">
   <VBox Spacing="12" Slot.Padding="20">
+  <ScrollBox Slot.Fill="1"><VBox Spacing="12">
     <Label Text="Dashboard" TextSize="16"/>
-    <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <Label Text="It keeps every match. To connect this PC, open your dashboard in a browser on it, go to PCs and choose Connect this PC." Wrap="true" TextSize="12" Class="muted"/>
     <HBox Spacing="8">
       <Checkbox Name="enabled" Text="Send matches to my dashboard" Style="Switch" Slot.Fill="1" Slot.VAlign="Center"/>
       <Button Name="setup" Text="Set up a dashboard" OnClicked="dashboard.open"/>
@@ -218,10 +230,18 @@ const SETTINGS_XML: &str = r##"
         <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
         <HBox Spacing="10">
           <Button Name="test" Text="Test connection" OnClicked="settings.test"/>
-          <Label Text="Adds one test point to the bucket." TextSize="12" Color="#A6ADB9" Slot.VAlign="Center"/>
+          <Label Text="Adds one test point to the bucket." TextSize="12" Class="muted" Slot.VAlign="Center"/>
         </HBox>
       </VBox>
     </Expander>
+    <Separator/>
+    <Label Text="Appearance" TextSize="16"/>
+    <HBox Spacing="8">
+      <Label Text="Theme" Slot.VAlign="Center"/>
+      <ComboBox Name="theme" Items="Follow Windows|Dark|Light" Selected="0" Slot.Fill="1"/>
+      <Label Text="Accent" Slot.VAlign="Center" Slot.Padding="8,0,0,0"/>
+      <ComboBox Name="accent" Items="Green|Blue|Purple|Rose" Selected="0" Slot.Fill="1"/>
+    </HBox>
     <Separator/>
     <Label Text="In-game overlay" TextSize="16"/>
     <Checkbox Name="overlay" Text="Show CPU, GPU and FPS over the game" Style="Switch"/>
@@ -229,7 +249,7 @@ const SETTINGS_XML: &str = r##"
       <Label Text="Shortcut to show or hide it" Slot.Fill="1" Slot.VAlign="Center"/>
       <TextInput Name="hotkey" Placeholder="None" MaxLength="32" Width="160" Height="34"/>
     </HBox>
-    <Label Text="It shows while a game is running, also outside a match. With Settings open, an example shows where it goes. Anti-cheat software could flag it." Wrap="true" TextSize="12" Color="#A6ADB9"/>
+    <Label Text="It shows while a game is running, also outside a match. With Settings open, an example shows where it goes. Anti-cheat software could flag it." Wrap="true" TextSize="12" Class="muted"/>
     <Separator/>
     <Label Text="Starting and updating" TextSize="16"/>
     <Checkbox Name="autostart" Text="Start when I sign in" Style="Switch"/>
@@ -237,9 +257,10 @@ const SETTINGS_XML: &str = r##"
       <Checkbox Name="updates" Text="Install updates when no game is running" Style="Switch" Slot.Fill="1" Slot.VAlign="Center"/>
       <Button Name="check" Text="Check for updates" OnClicked="updates.check"/>
     </HBox>
-    <Label Name="message" Text="" Wrap="true" TextSize="12" Slot.Fill="1"/>
+  </VBox></ScrollBox>
+    <Label Name="message" Text="" Wrap="true" TextSize="12"/>
     <HBox Spacing="8">
-      <Label Name="version" Text="" TextSize="12" Color="#A6ADB9" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Label Name="version" Text="" TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
       <Button Text="Close" OnClicked="settings.close"/>
       <Button Text="Save" Style="Primary" OnClicked="settings.save"/>
     </HBox>
@@ -327,12 +348,12 @@ pub fn clock(seconds: u64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-pub struct Main { pub window: Rid, shown: Option<View>, art: std::collections::HashMap<std::path::PathBuf, Rid> }
+pub struct Main { pub window: Rid, look: Look, shown: Option<View>, art: std::collections::HashMap<std::path::PathBuf, Rid> }
 
 impl Main {
-    pub fn create() -> Self {
+    pub fn create(look: Look) -> Self {
         unsafe {
-            Rtheme_load_from_memory(cstr(THEME).as_ptr(), 0);
+            load_theme(look);
             // Raven only does this by itself for the theme of the whole application.
             let mut system: RAccessibilitySettings = std::mem::zeroed();
             Raccessibility_get_system_settings(&mut system);
@@ -342,7 +363,6 @@ impl Main {
         unsafe {
             let chart = widget_find(window, "chart");
             let line = Rplot_add_series(chart, cstr("").as_ptr()); // a name would be in front of "42 s ago, 187"
-            Rplot_set_series_color(chart, line, GREEN.0, GREEN.1, GREEN.2, 1.0);
             Rplot_set_series_line(chart, line, R_PLOT_LINE_SOLID, 1.5);
             Rplot_set_series_fill(chart, line, 0.15);
             Rplot_set_axis_visible(chart, R_PLOT_X, 0);
@@ -356,16 +376,33 @@ impl Main {
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
         }
-        Main { window, shown: None, art: Default::default() }
+        let mut main = Main { window, look, shown: None, art: Default::default() };
+        main.color_chart();
+        main
+    }
+
+    fn color_chart(&mut self) {
+        let (r, g, b) = rgb(self.look.tone(Tone::Good));
+        unsafe { Rplot_set_series_color(widget_find(self.window, "chart"), 0, r, g, b, 1.0) }
+    }
+
+    /// Also changes Settings, if it is open.
+    pub fn set_look(&mut self, look: Look) {
+        if look == self.look { return }
+        self.look = look;
+        unsafe { load_theme(look) }
+        self.color_chart();
+        if let Some(view) = self.shown.take() { self.update(view) }
     }
 
     pub fn update(&mut self, view: View) {
         if self.shown.as_ref() == Some(&view) { return }
+        let look = self.look;
         let find = |name: &str| widget_find(self.window, name);
         let number = |name: &str, value: Option<f64>, unit: &str| set_label(find(name), &value.map_or("–".into(), |v| format!("{v:.0}{unit}")));
         unsafe {
-            let dot = |name: &str, (r, g, b): Rgb| Rborder_set_background(find(name), r, g, b, 1.0);
-            let color = |name: &str, (r, g, b): Rgb| Rlabel_set_color(find(name), r, g, b, 1.0);
+            let dot = |name: &str, tone: Tone| { let (r, g, b) = rgb(look.tone(tone)); Rborder_set_background(find(name), r, g, b, 1.0) };
+            let color = |name: &str, tone: Tone| { let (r, g, b) = rgb(look.tone(tone)); Rlabel_set_color(find(name), r, g, b, 1.0) };
             let home = view.idle && !view.history;
             show(find("header"), !view.idle);
             show(find("home"), home);
@@ -389,9 +426,9 @@ impl Main {
                 number("cpu", l.cpu_temp, "°");
                 number("ping", l.ping, " ms");
                 set_label(find("spikes"), &l.spikes.to_string());
-                color("spikes", if l.spikes > 0 { AMBER } else { WHITE });
+                color("spikes", if l.spikes > 0 { Tone::Warn } else { Tone::Text });
                 set_label(find("loss"), &if l.loss_pct > 0.0 && l.loss_pct < 0.1 { "<0.1%".into() } else { format!("{:.1}%", l.loss_pct) });
-                color("loss", if l.loss_pct >= 1.0 { RED } else if l.loss_pct >= 0.1 { AMBER } else { WHITE });
+                color("loss", if l.loss_pct >= 1.0 { Tone::Bad } else if l.loss_pct >= 0.1 { Tone::Warn } else { Tone::Text });
                 set_label(find("event"), &l.event);
                 let chart = find("chart");
                 show(chart, l.chart.iter().flatten().count() > 1);
@@ -407,7 +444,7 @@ impl Main {
                 set_label(find("recap.summary"), &r.summary);
                 number("recap.fps", r.fps, "");
                 set_label(find("recap.spikes"), &r.spikes.to_string());
-                color("recap.spikes", if r.spikes > 0 { AMBER } else { WHITE });
+                color("recap.spikes", if r.spikes > 0 { Tone::Warn } else { Tone::Text });
                 set_label(find("recap.smooth"), &r.smooth.to_string());
             }
             let same_shelf = self.shown.as_ref().is_some_and(|old| old.shelf == view.shelf); // as in each second of a match
@@ -432,7 +469,7 @@ impl Main {
                     let square = part(&format!(".{n}"));
                     show(square, n < game.matches.len());
                     if let Some((smooth, text)) = game.matches.get(n) {
-                        let (r, g, b) = if *smooth { GREEN } else { AMBER };
+                        let (r, g, b) = rgb(look.tone(if *smooth { Tone::Good } else { Tone::Warn }));
                         Rborder_set_background(square, r, g, b, 1.0);
                         Rwidget_set_tooltip(square, cstr(text).as_ptr());
                     }

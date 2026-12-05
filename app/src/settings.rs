@@ -1,5 +1,6 @@
 //! Settings shared by the native form and its validation tests.
 use std::path::Path;
+use crate::appearance::{Accent, Theme};
 use crate::push;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -17,13 +18,15 @@ pub struct Form {
     pub overlay: bool,
     /// Shows or hides it, such as Ctrl+Shift+F10. Empty for none.
     pub hotkey: String,
+    pub theme: Theme,
+    pub accent: Accent,
 }
 
 pub const HOTKEY: &str = "Ctrl+Shift+F10";
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into() }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default() }
     }
 }
 
@@ -43,6 +46,8 @@ impl Form {
                 "updates" => f.updates = value != "false" && value != "0",
                 "overlay" => f.overlay = value == "true" || value == "1",
                 "overlay_hotkey" => f.hotkey = value.into(),
+                "theme" => f.theme = Theme::parse(value),
+                "accent" => f.accent = Accent::parse(value),
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 _ => {},
             }
@@ -104,8 +109,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim())
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name())
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -193,6 +198,19 @@ mod tests {
         assert!(Form::parse(&Form { overlay: true, ..valid() }.serialize(true)).overlay);
         // It doesn't need a dashboard.
         assert!(Form::parse(&Form { overlay: true, ..Default::default() }.serialize(false)).overlay);
+    }
+    #[test]
+    fn the_theme_follows_windows_until_chosen_and_is_kept() {
+        let f = Form::parse("url=http://server:8086\n");
+        assert_eq!((f.theme, f.accent), (Theme::System, Accent::Green));
+        let saved = Form { theme: Theme::Light, accent: Accent::Rose, ..valid() }.serialize(true);
+        let f = Form::parse(&saved);
+        assert_eq!((f.theme, f.accent), (Theme::Light, Accent::Rose));
+        // Connecting to a dashboard leaves them alone, and the uploader doesn't mind them.
+        let f = f.with_link("playscope://connect?url=http%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t").unwrap();
+        assert_eq!((f.theme, f.accent), (Theme::Light, Accent::Rose));
+        assert!(push::parse_config(&saved).is_some());
+        assert_eq!(Form::parse("theme=sepia\naccent=\n").theme, Theme::System);
     }
     #[test]
     fn reads_shortcuts() {

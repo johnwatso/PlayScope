@@ -1,0 +1,128 @@
+//! Light or dark, the accent colour, and every colour the windows use in each.
+//! The in-game overlay isn't part of this: it stays black, to be readable over any game.
+//! Pure logic tests run on any OS: rustc --edition 2021 --test app/src/appearance.rs -o /tmp/appearance && /tmp/appearance
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Theme { #[default] System, Dark, Light }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Accent { #[default] Green, Blue, Purple, Rose }
+
+impl Theme {
+    /// In the order Settings lists them.
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Dark, Theme::Light];
+    /// As in push.ini.
+    pub fn name(self) -> &'static str { match self { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" } }
+    pub fn parse(text: &str) -> Self { Self::ALL.into_iter().find(|t| t.name() == text).unwrap_or_default() }
+}
+
+impl Accent {
+    pub const ALL: [Accent; 4] = [Accent::Green, Accent::Blue, Accent::Purple, Accent::Rose];
+    pub fn name(self) -> &'static str { match self { Accent::Green => "green", Accent::Blue => "blue", Accent::Purple => "purple", Accent::Rose => "rose" } }
+    pub fn parse(text: &str) -> Self { Self::ALL.into_iter().find(|a| a.name() == text).unwrap_or_default() }
+}
+
+/// What a colour says. It means the same in every theme and accent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone { Good, Warn, Bad, Quiet, Text }
+
+/// What the windows look like now, with Follow Windows already settled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Look { pub dark: bool, pub accent: Accent }
+
+impl Look {
+    pub fn new(theme: Theme, accent: Accent, system_dark: impl FnOnce() -> bool) -> Self {
+        Look { dark: match theme { Theme::System => system_dark(), Theme::Dark => true, Theme::Light => false }, accent }
+    }
+
+    pub fn tone(self, tone: Tone) -> u32 {
+        match (tone, self.dark) {
+            (Tone::Good, true) => 0x3DD68C, (Tone::Good, false) => 0x167448,
+            (Tone::Warn, true) => 0xE8B23B, (Tone::Warn, false) => 0x8A5A00,
+            (Tone::Bad, true) => 0xF07575, (Tone::Bad, false) => 0xBB303B,
+            (Tone::Quiet, true) => 0x969CA8, (Tone::Quiet, false) => 0x5F6B7C,
+            (Tone::Text, true) => 0xEBEDF2, (Tone::Text, false) => 0x202631,
+        }
+    }
+
+    /// Smaller text that explains.
+    pub fn muted(self) -> u32 { if self.dark { 0xA6ADB9 } else { 0x535F70 } }
+
+    pub fn accent(self) -> u32 {
+        match (self.accent, self.dark) {
+            (Accent::Green, true) => 0x3DD68C, (Accent::Green, false) => 0x167448,
+            (Accent::Blue, true) => 0x8CBCF5, (Accent::Blue, false) => 0x165EAC,
+            (Accent::Purple, true) => 0xC2A7FF, (Accent::Purple, false) => 0x7040B5,
+            (Accent::Rose, true) => 0xF6A4C3, (Accent::Rose, false) => 0xA72E60,
+        }
+    }
+
+    /// On a button of the accent colour.
+    pub fn on_accent(self) -> u32 { if self.dark { 0x000000 } else { 0xFFFFFF } }
+
+    /// Behind a group of things: colour and how solid it is, over what Windows shows behind the window.
+    pub fn card(self) -> (u32, u8) { if self.dark { (0xFFFFFF, 0x0D) } else { (0xFFFFFF, 0xB3) } }
+    pub fn notice(self) -> (u32, u8) { (0xE8B23B, 0x24) }
+    pub fn recap(self) -> (u32, u8) { (self.accent(), if self.dark { 0x24 } else { 0x14 }) }
+}
+
+/// Whether Windows is set to dark for apps. Windows itself counts a missing setting as light.
+#[cfg(windows)]
+pub fn system_dark() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
+    let (mut light, mut size) = (1u32, 4u32);
+    let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut light as *mut u32 as *mut _, &mut size) };
+    result == 0 && light == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn looks() -> impl Iterator<Item = Look> { [true, false].into_iter().flat_map(|dark| Accent::ALL.map(|accent| Look { dark, accent })) }
+    fn channels(c: u32) -> [f64; 3] { [16, 8, 0].map(|s| (c >> s & 255) as f64) }
+    fn over((top, alpha): (u32, u8), under: u32) -> [f64; 3] {
+        let (t, u, a) = (channels(top), channels(under), alpha as f64 / 255.0);
+        [0, 1, 2].map(|i| t[i] * a + u[i] * (1.0 - a))
+    }
+    /// As WCAG measures it.
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let light = |c: [f64; 3]| {
+            let [r, g, b] = c.map(|v| { let v = v / 255.0; if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+    #[test]
+    fn names_survive_and_anything_else_is_the_default() {
+        for t in Theme::ALL { assert_eq!(Theme::parse(t.name()), t) }
+        for a in Accent::ALL { assert_eq!(Accent::parse(a.name()), a) }
+        assert_eq!((Theme::parse("sepia"), Accent::parse("")), (Theme::System, Accent::Green));
+    }
+    #[test]
+    fn only_follow_windows_asks_windows() {
+        let dark = |theme, system: bool| Look::new(theme, Accent::Green, || system).dark;
+        assert_eq!((dark(Theme::System, true), dark(Theme::System, false)), (true, false));
+        assert_eq!((dark(Theme::Dark, false), dark(Theme::Light, true)), (true, false));
+        Look::new(Theme::Light, Accent::Green, || panic!("not needed"));
+    }
+    #[test]
+    fn text_is_readable_on_everything_it_is_on() {
+        for look in looks() {
+            let window = if look.dark { 0x202020 } else { 0xF3F3F3 }; // what Windows 11 shows behind, about
+            for (name, behind) in [("window", (0, 0)), ("card", look.card()), ("recap", look.recap()), ("notice", look.notice())] {
+                let behind = over(behind, window);
+                let mut on = vec![("text", look.tone(Tone::Text)), ("muted", look.muted())];
+                if name != "notice" { on.extend([("warn", look.tone(Tone::Warn)), ("accent", look.accent())]) }
+                if name == "window" || name == "card" { on.extend([("good", look.tone(Tone::Good)), ("bad", look.tone(Tone::Bad)), ("quiet", look.tone(Tone::Quiet))]) }
+                for (what, color) in on {
+                    let c = contrast(channels(color), behind);
+                    assert!(c >= 4.5, "{what} on {name}, {look:?}: {c:.2}");
+                }
+            }
+            assert!(contrast(channels(look.on_accent()), channels(look.accent())) >= 4.5, "button, {look:?}");
+        }
+    }
+}

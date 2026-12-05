@@ -1,6 +1,7 @@
 // PlayScope: tray app that identifies game servers and records gaming performance.
 // UI: Raven (https://github.com/oscar-soirey/Raven), linked statically.
 #![windows_subsystem = "windows"]
+use appearance::{Accent, Look, Theme, Tone};
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::Provider;
 use ferrisetw::schema_locator::SchemaLocator;
@@ -14,6 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+mod appearance;
 mod autostart;
 mod overlay;
 mod perf;
@@ -626,17 +628,17 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps:
     let open = history.is_some();
     let (recap, shelf) = history.unwrap_or_default();
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
-        (true, ..) => (ui::RED, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
-        (_, Some(g), Some(_)) => (ui::GREEN, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
-        (_, Some(g), None) => (ui::AMBER, g.clone(), "Waiting for a match to start".into()),
-        (_, None, _) => (ui::GREY, "Ready".into(), "Play an online match and it is recorded here.".into()),
+        (true, ..) => (Tone::Bad, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
+        (_, Some(g), Some(_)) => (Tone::Good, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
+        (_, Some(g), None) => (Tone::Warn, g.clone(), "Waiting for a match to start".into()),
+        (_, None, _) => (Tone::Quiet, "Ready".into(), "Play an online match and it is recorded here.".into()),
     };
     let upload = match (s.push.enabled, s.push.error.is_empty(), s.push.queued) {
-        (false, ..) => (ui::GREY, "Saved on this PC".into()),
-        (_, true, 0) => (ui::GREEN, "Connected".into()),
-        (_, true, _) => (ui::GREEN, "Sending…".into()),
-        _ if s.push.refused() => (ui::RED, "Server refused, see Settings".into()),
-        _ => (ui::RED, "Can't reach server".into()),
+        (false, ..) => (Tone::Quiet, "Saved on this PC".into()),
+        (_, true, 0) => (Tone::Good, "Connected".into()),
+        (_, true, _) => (Tone::Good, "Sending…".into()),
+        _ if s.push.refused() => (Tone::Bad, "Server refused, see Settings".into()),
+        _ => (Tone::Bad, "Can't reach server".into()),
     };
     let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
     ui::View {
@@ -649,14 +651,18 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps:
             when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
             fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
             network: spikes(m.stalls),
-            network_color: if m.stalls > 0 { ui::AMBER } else { ui::GREY },
+            network_color: if m.stalls > 0 { Tone::Warn } else { Tone::Quiet },
         }).collect(),
     }
 }
 
-fn saved_settings() -> settings::Form {
-    std::fs::read_to_string(data_dir().join("push.ini")).map(|t| settings::Form::parse(&t)).unwrap_or_default()
+/// None if there are none, or they can't be read.
+fn read_settings() -> Option<settings::Form> {
+    std::fs::read_to_string(data_dir().join("push.ini")).ok().map(|text| settings::Form::parse(&text))
 }
+fn saved_settings() -> settings::Form { read_settings().unwrap_or_default() }
+
+fn look(form: &settings::Form) -> Look { Look::new(form.theme, form.accent, appearance::system_dark) }
 
 /// The address the settings window was filled in with, and the dashboard that goes with it.
 static FILLED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
@@ -669,11 +675,16 @@ fn settings_form() -> settings::Form {
         let ptr = Rtext_input_get_text(widget_find(window, name));
         if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
     };
+    fn chosen<T: Copy + Default>(name: &str, all: &[T]) -> T {
+        let index = unsafe { Rcombo_box_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), name)) };
+        usize::try_from(index).ok().and_then(|i| all.get(i).copied()).unwrap_or_default()
+    }
     settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
         updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
         overlay: unsafe { Rcheckbox_is_checked(widget_find(window, "overlay")) != 0 },
         hotkey: text("hotkey"),
+        theme: chosen("theme", &Theme::ALL), accent: chosen("accent", &Accent::ALL),
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
         // Another server has another dashboard.
         dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
@@ -793,6 +804,8 @@ fn fill_settings(form: &settings::Form) {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
         Rcheckbox_set_checked(widget_find(window, "overlay"), form.overlay as i32);
+        Rcombo_box_set_selected(widget_find(window, "theme"), Theme::ALL.iter().position(|t| *t == form.theme).unwrap_or(0) as i32);
+        Rcombo_box_set_selected(widget_find(window, "accent"), Accent::ALL.iter().position(|a| *a == form.accent).unwrap_or(0) as i32);
         for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc), ("hotkey", &form.hotkey)] {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
@@ -967,7 +980,7 @@ fn main() {
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver
-        let mut main_window = ui::Main::create();
+        let mut main_window = ui::Main::create(look(&saved_settings()));
         let window = main_window.window;
         WINDOW.store(window, Ordering::Relaxed);
         let icon = icon_rgba();
@@ -1018,6 +1031,7 @@ fn main() {
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
         let mut overlay_read: Option<Instant> = None;
+        let mut saved = saved_settings();
         let mut hotkey_refused = String::new();
         let mut was_running = (false, false);
         let mut history = None;
@@ -1026,13 +1040,15 @@ fn main() {
             poll_request();
             if overlay_read.map_or(true, |t| t.elapsed() > Duration::from_secs(1)) {
                 overlay_read = Some(Instant::now());
-                let saved = saved_settings();
+                // Missing or unreadable for a moment, as while an editor replaces it, mustn't change anything.
+                if let Some(form) = read_settings() { saved = form }
                 OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
+                main_window.set_look(look(&saved)); // Windows may have changed as well
                 let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };
                 if overlay.set_hotkey(wanted) { hotkey_refused.clear() }
                 else if hotkey_refused != saved.hotkey {
                     log_line(&format!("Another program uses {}, so it doesn't show or hide the overlay", saved.hotkey));
-                    hotkey_refused = saved.hotkey;
+                    hotkey_refused = saved.hotkey.clone();
                 }
             }
             update_overlay(&mut overlay, &status);

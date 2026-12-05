@@ -1,3 +1,6 @@
+#[path = "../src/appearance.rs"]
+#[allow(dead_code)]
+mod appearance;
 #[path = "../src/push.rs"]
 mod push;
 #[path = "../src/settings.rs"]

@@ -1,12 +1,18 @@
 //! Saves a picture of each window, with made-up data, to the folder given.
+#[path = "../../src/appearance.rs"]
+#[allow(dead_code)]
+mod appearance;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
 mod ui;
+use appearance::{Accent, Look, Tone};
 use raven::*;
 use std::io::Write;
 use ui::*;
 
-/// As an uncompressed TGA, over the dark grey that Windows 11 would show behind the window.
+/// As an uncompressed TGA, over the grey that Windows 11 would show behind the window.
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe fn save(window: Rid, path: &str) {
     for _ in 0..40 { Rwait_frame(0.02); }
     capture(window, path);
@@ -16,9 +22,10 @@ unsafe fn capture(window: Rid, path: &str) {
     let (mut w, mut h) = (0, 0);
     let pixels = Rwindow_capture(window, &mut w, &mut h);
     assert!(!pixels.is_null(), "this computer can't capture the window");
+    let behind = if LIGHT.load(std::sync::atomic::Ordering::Relaxed) { 0xF3 } else { 0x20 };
     let mut out = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, w as u8, (w >> 8) as u8, h as u8, (h >> 8) as u8, 24, 0x20];
     for p in std::slice::from_raw_parts(pixels, (w * h * 4) as usize).chunks(4) {
-        let over = |c: u8| (c as u32 + 0x20 * (255 - p[3] as u32) / 255).min(255) as u8;
+        let over = |c: u8| (c as u32 + behind * (255 - p[3] as u32) / 255).min(255) as u8;
         out.extend([over(p[2]), over(p[1]), over(p[0])]);
     }
     Rpixels_free(pixels);
@@ -29,14 +36,14 @@ fn main() {
     let dir = std::env::args().nth(1).expect("a folder to save to");
     let row = |game: &str, when: &str, fps: &str, spikes: u64| Row { game: game.into(), when: when.into(), fps: fps.into(),
         network: match spikes { 0 => "No lag spikes".into(), 1 => "1 lag spike".into(), n => format!("{n} lag spikes") },
-        network_color: if spikes == 0 { GREY } else { AMBER } };
+        network_color: if spikes == 0 { Tone::Quiet } else { Tone::Warn } };
     let recent = vec![row("The Finals", "Today 20:41 · 14 min", "187 fps", 0), row("The Finals", "Today 20:22 · 12 min", "191 fps", 3),
         row("Modern Warfare 4", "Yesterday 22:10 · 9 min", "164 fps", 1), row("Modern Warfare 4", "Yesterday 21:55 · 11 min", "168 fps", 0),
         row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0)];
-    let idle = View { dot: GREY, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
-        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (GREEN, "Connected".into()), dashboard: true, fps_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
+    let idle = View { dot: Tone::Quiet, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
+        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (Tone::Good, "Connected".into()), dashboard: true, fps_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
     let chart = (0..CHART_SECONDS).map(|i| Some(185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 })).collect();
-    let playing = View { dot: GREEN, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
+    let playing = View { dot: Tone::Good, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
         live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart }), idle: false,
         ..idle.clone() };
     let missing = Some(("FPS isn't being recorded. PresentMon, the part that measures it, is missing.".to_string(), true));
@@ -52,14 +59,14 @@ fn main() {
         shelf: vec![game("The Finals", "36 matches · 7 h 20 min", Some(189.0), art("finals.jpg"), SQUARES), game("Modern Warfare 4", "9 matches · 1 h 24 min", Some(166.0), art("cod.jpg"), 9),
             game("A Game With A Very Long Name Indeed", "3 matches · 28 min", None, None, 3)], ..idle.clone() };
     let history_playing = View { history: true, recent: history.recent.clone(), recap: history.recap.clone(), shelf: history.shelf.clone(), week: history.week.clone(), ..playing.clone() };
-    let waiting = View { dot: AMBER, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
-    let first = View { recent: vec![], week: String::new(), upload: (GREY, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
+    let waiting = View { dot: Tone::Warn, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
+    let first = View { recent: vec![], week: String::new(), upload: (Tone::Quiet, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
     let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
     let alone = View { setup: false, ..first.clone() };
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
-        let mut main = Main::create();
-        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps), ("idle", idle), ("idle-no-fps", idle_no_fps), ("recent-matches", history), ("recent-matches-playing", history_playing), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first), ("not-connected", not_connected), ("without-dashboard", alone)] {
+        let mut main = Main::create(Look { dark: true, accent: Accent::Green });
+        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps.clone()), ("idle", idle.clone()), ("idle-no-fps", idle_no_fps), ("recent-matches", history.clone()), ("recent-matches-playing", history_playing), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first.clone()), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             if name == "playing" {
                 for _ in 0..6 { Rwait_frame(0.02); }
@@ -101,6 +108,27 @@ fn main() {
         save(settings, &format!("{dir}/settings-connected.tga"));
         show_details(settings, true);
         save(settings, &format!("{dir}/settings-details.tga"));
+        show_details(settings, false);
+        // Changed while both windows are open, as Save does.
+        for (accent, name) in [(Accent::Green, "green"), (Accent::Blue, "blue"), (Accent::Purple, "purple"), (Accent::Rose, "rose")] {
+            for dark in [true, false] {
+                LIGHT.store(!dark, std::sync::atomic::Ordering::Relaxed);
+                main.set_look(Look { dark, accent });
+                let name = format!("{}-{name}", if dark { "dark" } else { "light" });
+                for (page, view) in [("playing", &no_fps), ("recent-matches", &history), ("first-run", &first), ("idle", &idle)] {
+                    main.update(view.clone());
+                    save(main.window, &format!("{dir}/{name}-{page}.tga"));
+                }
+                Rcombo_box_set_selected(widget_find(settings, "theme"), if dark { 1 } else { 2 });
+                save(settings, &format!("{dir}/{name}-settings.tga"));
+            }
+        }
+        // The chart and its numbers were drawn in the other theme before.
+        main.update(playing.clone());
+        save(main.window, &format!("{dir}/light-playing-again.tga"));
+        main.set_look(Look { dark: true, accent: Accent::Green });
+        LIGHT.store(false, std::sync::atomic::Ordering::Relaxed);
+        save(main.window, &format!("{dir}/dark-playing-again.tga"));
         Rshutdown();
     }
 }

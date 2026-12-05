@@ -67,10 +67,6 @@ Show each game's artwork on the dashboard, in the match lists, sessions and Live
 - The server would download and keep the pictures, so the web page still loads nothing from other sites. It needs a setting to turn this off.
 - Games without artwork get a plain placeholder, or a picture you choose.
 
-### Windows app themes
-
-- Light, dark and follow-device themes in the Windows app, with a choice of accent colours. The dashboard already has these choices.
-
 ### A better-looking Windows app
 
 Improve the design of the main window, settings and first-time setup. The main window is a fixed size today, so look at resizing and high-DPI screens as well.
