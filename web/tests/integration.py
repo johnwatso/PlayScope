@@ -81,3 +81,21 @@ rows = get("/api/compare?by=pc")["rows"]
 assert {r["name"]: r["stutter_per_hour"] for r in rows} == {name: i * 120 for i, name in enumerate(names)}, rows
 assert all(r["stutter_observed_seconds"] == 60 for r in rows), rows
 print("ok: measured stutters, measured zero and per-PC comparison coverage")
+
+# Play sessions retain performance data, with no inferred network rating or statistics.
+play_start = now - 600
+write([f'hopwatch_match,game=Flight,pc=007 session_kind="play",server="offline",minutes=10,fps_avg=80,end_unix={now}i,lost_packets=99i {play_start}',
+       f'hopwatch_second,game=Flight,pc=007,server=offline session_kind="play",fps=80,max_frametime_ms=15,lost_packets=99i {now - 1}'])
+play = get("/api/matches?kind=play")["matches"]
+assert len(play) == 1 and play[0]["game"] == "Flight" and play[0]["fps_avg"] == 80, play
+assert "connection" not in play[0] and "lost_packets" not in play[0], play
+detail = get(f"/api/match/{urllib.parse.quote(str(play[0]['id']))}")
+assert detail["series"]["fps"] == [80] and "lost_packets" not in detail["series"], detail
+assert all(m["game"] != "Flight" for m in get("/api/matches?kind=match")["matches"])
+network = get("/api/network?game=Flight")
+assert network["servers"] == [] and network["regions"] == [], network
+live = next(p for p in get("/api/live")["pcs"] if p["name"] == "007")
+assert live["now"]["session_kind"] == "play" and "lost_packets" not in live["now"], live
+live = get("/api/live/series?pc=007")
+assert live["session_kind"] == "play" and live["series"]["fps"] == [80], live
+print("ok: play sessions, performance-only detail and live data, recording filter")

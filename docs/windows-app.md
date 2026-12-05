@@ -1,6 +1,6 @@
 # Windows app
 
-Runs on each gaming PC, records its matches and sends them to [your dashboard](dashboard.md).
+Runs on each gaming PC, records its matches and chosen play sessions and sends them to [your dashboard](dashboard.md).
 
 ## What the installer includes
 
@@ -29,9 +29,17 @@ PlayScope looks for a new version once a day and installs it when no game is run
 ## Which games are recorded
 
 - Steam games are found from Steam's files on your PC, including other drives. No Steam login or internet lookup is needed.
-- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam, including shortcuts added to Steam, are not.
-- A match starts after three seconds of at least 20 packets a second over public UDP. Offline games, TCP-only games and games with little traffic may not produce matches.
+- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added explicitly under Single-player games in Settings.
+- A match starts after three seconds of at least 20 packets a second over public UDP. Offline games, TCP-only games and games with little traffic need the play-session option below.
 - A launcher or tool inside a game's folder can be recorded as that game.
+
+### Single-player games
+
+In **Settings → Single-player games**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Choose **Save** to apply the list. Select an entry and choose **Remove**, then **Save**, to stop recording it this way.
+
+A play session starts when a chosen game is brought to the front. It continues through alt-tab, and ends when the process exits, the game is removed from the list, or another chosen game is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
+
+Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping, packet-loss statistics or server rating. The app keeps them in recent history even without a dashboard; when connected, the dashboard’s **Recordings** page shows them too. Only games you choose use this mode.
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
@@ -48,7 +56,7 @@ A small black pill at the top of the screen, with CPU and GPU temperature and po
 - It shows while a [recognised game](#which-games-are-recorded) is running, in a match or not, and needs the game's window in front. It also stays while you use a window on another screen. Clicks go through it.
 - **Ctrl+Shift+F10** hides it, and shows it again. It stays hidden until you press it again or PlayScope restarts. To use another shortcut, type it in **Settings** and choose **Save**. Letters and digits need Ctrl or Alt, and F1 to F24, Insert, Delete, Home, End, PageUp and PageDown work alone too. The game doesn't receive the shortcut. Leave it empty for none.
 - Windows tells PlayScope when the shortcut is pressed. PlayScope doesn't watch the keyboard.
-- Outside a match, FPS and temperatures are measured only for the overlay, and only while it is on and not hidden. Nothing is recorded.
+- Outside a recorded match or chosen play session, FPS and temperatures are measured only for the overlay, and only while it is on and not hidden. Nothing is recorded.
 - When a match starts or ends, measuring starts again, so FPS can show a dash for a moment.
 - It is a window of PlayScope's own, on top of the game. Nothing else is installed, and nothing is added to the game. Anti-cheat software could still object to a window on top of a game, so check your game's rules.
 - It can't show over a game in exclusive full screen. Use borderless or windowed mode.
@@ -101,7 +109,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 
 | File | Contents |
 | --- | --- |
-| `matches.csv` | One summary per match |
+| `matches.csv` | One summary per match or play session |
 | `hopwatch-seconds.csv` | Network and performance, second by second |
 | `network-health.csv` | Ping and packet loss |
 | `hopwatch-log.txt` | Servers joined and diagnostic messages |

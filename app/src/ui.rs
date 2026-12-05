@@ -47,6 +47,7 @@ pub struct Live {
     pub loss_pct: f64,
     pub event: String,
     pub chart: Vec<Option<f64>>, // frames in each second, oldest first, at most CHART_SECONDS
+    pub play: bool, // a play session of a chosen game: no network to show
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,7 +55,7 @@ pub struct Row { pub game: String, pub when: String, pub fps: String, pub networ
 
 /// The latest session.
 #[derive(Clone, PartialEq)]
-pub struct Recap { pub when: String, pub summary: String, pub fps: Option<f64>, pub spikes: u64, pub smooth: usize }
+pub struct Recap { pub when: String, pub summary: String, pub fps: Option<f64>, pub spikes: u64, pub smooth: usize, pub network: bool } // network: it had online matches
 
 /// A game and its matches in the last 7 days.
 #[derive(Clone, PartialEq)]
@@ -63,7 +64,7 @@ pub struct Game {
     pub summary: String,
     pub fps: Option<f64>,
     pub art: Option<std::path::PathBuf>,
-    pub matches: Vec<(bool, String)>, // oldest first, at most SQUARES: without lag spikes, and what it says when pointed at
+    pub matches: Vec<(Option<bool>, String)>, // oldest first, at most SQUARES: without lag spikes (None for a play session), and what it says when pointed at
 }
 
 /// Behind the initials of a game without a picture.
@@ -91,7 +92,7 @@ fn theme_xml(look: Look) -> String {
 unsafe fn load_theme(look: Look) { Rtheme_load_from_memory(cstr(&theme_xml(look)).as_ptr(), 0); }
 
 fn tile(name: &str, label: &str) -> String {
-    format!(r##"<VBox Spacing="0" Slot.Fill="1"><Label Name="{name}" Text="–" TextSize="24"/><Label Text="{label}" TextSize="12" Class="muted"/></VBox>"##)
+    format!(r##"<VBox Name="{name}.tile" Spacing="0" Slot.Fill="1"><Label Name="{name}" Text="–" TextSize="24"/><Label Text="{label}" TextSize="12" Class="muted"/></VBox>"##)
 }
 
 fn main_xml() -> String {
@@ -146,7 +147,7 @@ fn main_xml() -> String {
           <Plot Name="chart" Height="112" Visibility="Collapsed" Legend="Hidden"/>
         </VBox>
       </Border>
-      <Border CornerRadius="8" Class="card" Padding="16" Appear="FlyUp" AppearDelay="0.08">
+      <Border Name="network" CornerRadius="8" Class="card" Padding="16" Appear="FlyUp" AppearDelay="0.08">
         <VBox Spacing="10">
           <HBox Spacing="8">{ping}{spikes}{loss}</HBox>
           <Label Name="event" Text="" TextSize="12" Class="muted"/>
@@ -172,7 +173,7 @@ fn main_xml() -> String {
     </Border>
     <HBox Name="recent" Spacing="8">
       <Button Name="back" Text="Back" OnClicked="history.close"/>
-      <Label Text="Recent matches" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Label Text="Recent" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
       <Label Name="week" Text="" TextSize="12" Class="muted" Slot.VAlign="Center"/>
       <Button Name="all" Text="See all" OnClicked="history.open"/>
     </HBox>
@@ -186,9 +187,9 @@ fn main_xml() -> String {
           </VBox>
         </Border>
         {shelf}
-        <Label Name="latest" Text="Latest matches" TextSize="14" Slot.Padding="0,6,0,0" Visibility="Collapsed"/>
+        <Label Name="latest" Text="Latest" TextSize="14" Slot.Padding="0,6,0,0" Visibility="Collapsed"/>
         <Border Name="rows" CornerRadius="8" Class="card" Padding="16,12"><VBox Spacing="10">{rows}</VBox></Border>
-        <Label Name="empty" Text="Matches from the last 7 days appear here." TextSize="13" Class="muted" Wrap="true"/>
+        <Label Name="empty" Text="Matches and play sessions from the last 7 days appear here." TextSize="13" Class="muted" Wrap="true"/>
       </VBox>
     </ScrollBox>
     <HBox Spacing="8">
@@ -234,6 +235,26 @@ const SETTINGS_XML: &str = r##"
         </HBox>
       </VBox>
     </Expander>
+    <Separator/>
+    <Label Text="Single-player games" TextSize="16"/>
+    <Label Text="Online matches are found by themselves. Choose the games to record without one: a play session starts when the game is in front, and lasts until it closes." Wrap="true" TextSize="12" Class="muted"/>
+    <Label Text="Installed on Steam" TextSize="12"/>
+    <HBox Spacing="8">
+      <ComboBox Name="play.steam" Searchable="true" Selected="-1" Slot.Fill="1"/>
+      <Button Text="Add" OnClicked="play.add_steam"/>
+    </HBox>
+    <Label Text="From Xbox, Epic or another store" TextSize="12"/>
+    <Label Text="The game's program, as Task Manager shows it under Details while the game runs." Wrap="true" TextSize="12" Class="muted"/>
+    <HBox Spacing="8">
+      <TextInput Name="play.exe" Placeholder="eldenring.exe" MaxLength="64" Height="34" Slot.Fill="1"/>
+      <TextInput Name="play.name" Placeholder="Name to show" MaxLength="64" Height="34" Slot.Fill="1"/>
+      <Button Text="Add" OnClicked="play.add_program"/>
+    </HBox>
+    <ListView Name="play.list" Height="96"/>
+    <HBox Spacing="8">
+      <Label Name="play.none" Text="No games chosen." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
+      <Button Name="play.remove" Text="Remove" OnClicked="play.remove"/>
+    </HBox>
     <Separator/>
     <Label Text="Appearance" TextSize="16"/>
     <HBox Spacing="8">
@@ -328,6 +349,23 @@ pub fn show_autostart(settings: Rid, on: Option<bool>) {
     }
 }
 
+/// The Steam games to choose from, and the games chosen.
+pub fn show_play(settings: Rid, steam: &[String], chosen: &[String]) {
+    unsafe {
+        let combo = widget_find(settings, "play.steam");
+        Rcombo_box_clear_items(combo);
+        for name in steam { Rcombo_box_add_item(combo, cstr(name).as_ptr()); }
+        Rcombo_box_set_selected(combo, -1);
+        Rwidget_set_enabled(combo, (!steam.is_empty()) as i32);
+        let list = widget_find(settings, "play.list");
+        Rlist_view_clear_items(list);
+        for label in chosen { Rlist_view_add_item(list, cstr(label).as_ptr()); }
+        show(list, !chosen.is_empty());
+        show(widget_find(settings, "play.remove"), !chosen.is_empty());
+        show(widget_find(settings, "play.none"), chosen.is_empty());
+    }
+}
+
 /// Offers the guide to someone who has no dashboard.
 pub fn show_setup(settings: Rid, shown: bool) { unsafe { show(widget_find(settings, "setup"), shown) } }
 
@@ -419,6 +457,7 @@ impl Main {
             set_label(find("subtitle"), &view.subtitle);
             set_label(find("time"), &view.live.as_ref().map(|l| clock(l.seconds)).unwrap_or_default());
             show(find("live"), view.live.is_some() && !view.history);
+            show(find("network"), view.live.as_ref().is_some_and(|l| !l.play));
             if let Some(l) = &view.live {
                 number("fps", l.fps, "");
                 number("low", l.low, "");
@@ -446,6 +485,8 @@ impl Main {
                 set_label(find("recap.spikes"), &r.spikes.to_string());
                 color("recap.spikes", if r.spikes > 0 { Tone::Warn } else { Tone::Text });
                 set_label(find("recap.smooth"), &r.smooth.to_string());
+                show(find("recap.spikes.tile"), r.network);
+                show(find("recap.smooth.tile"), r.network);
             }
             let same_shelf = self.shown.as_ref().is_some_and(|old| old.shelf == view.shelf); // as in each second of a match
             for i in if same_shelf { 0..0 } else { 0..GAMES } {
@@ -469,7 +510,7 @@ impl Main {
                     let square = part(&format!(".{n}"));
                     show(square, n < game.matches.len());
                     if let Some((smooth, text)) = game.matches.get(n) {
-                        let (r, g, b) = rgb(look.tone(if *smooth { Tone::Good } else { Tone::Warn }));
+                        let (r, g, b) = rgb(look.tone(match smooth { Some(true) => Tone::Good, Some(false) => Tone::Warn, None => Tone::Quiet }));
                         Rborder_set_background(square, r, g, b, 1.0);
                         Rwidget_set_tooltip(square, cstr(text).as_ptr());
                     }

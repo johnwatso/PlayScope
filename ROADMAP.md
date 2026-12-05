@@ -14,15 +14,6 @@ Friends could choose to send their matches to your dashboard from their own home
 - The dashboard has no login, so it needs one before it can be opened from outside. Uploads could come first, with the dashboard staying on the home network.
 - Friends can see what is sent before they agree, and can stop at any time. Decide how their existing matches get deleted.
 
-### Single-player games
-
-Record games such as Microsoft Flight Simulator and GTA V, for FPS, frame times, temperatures and tuning.
-
-- A match starts when PlayScope sees steady online game traffic. Offline play needs another way to start and stop, such as the game running in front.
-- Chosen per game, so launchers and tools aren't recorded by accident.
-- Shown as play sessions, without lag, packet loss or server ratings.
-- Games from outside Steam, including the Xbox app and Epic, need to be recognised too.
-
 ### More detail for The Finals
 
 Work with [finals.id](https://finals.id) to add the map and mode to each match, and possibly the result, then filter and compare by them. Map and mode affect FPS, so this would make driver and tuning comparisons fairer.

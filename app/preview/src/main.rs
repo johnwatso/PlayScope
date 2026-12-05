@@ -44,7 +44,7 @@ fn main() {
         recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (Tone::Good, "Connected".into()), dashboard: true, fps_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
     let chart = (0..CHART_SECONDS).map(|i| Some(185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 })).collect();
     let playing = View { dot: Tone::Good, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
-        live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart }), idle: false,
+        live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart, play: false }), idle: false,
         ..idle.clone() };
     let missing = Some(("FPS isn't being recorded. PresentMon, the part that measures it, is missing.".to_string(), true));
     let no_fps = View { fps_notice: missing.clone(), live: playing.live.clone().map(|l| Live { fps: None, low: None, chart: vec![None; 60], ..l }), ..playing.clone() };
@@ -53,12 +53,21 @@ fn main() {
     // Pictures of games aren't PlayScope's to publish, so they are only used from a second folder, if given: finals.jpg and cod.jpg.
     let art = |file: &str| std::env::args().nth(2).map(|d| std::path::Path::new(&d).join(file)).filter(|p| p.is_file());
     let game = |name: &str, summary: &str, fps, art, count: usize| Game { name: name.into(), summary: summary.into(), fps, art,
-        matches: (0..count).map(|i| (i % 5 != 3, format!("Today 20:{i:02} · 12 min · 187 fps · No lag spikes"))).collect() };
+        matches: (0..count).map(|i| (Some(i % 5 != 3), format!("Today 20:{i:02} · 12 min · 187 fps · No lag spikes"))).collect() };
     let history = View { history: true, recent: full, week: "48 matches in 7 days · 9 h 12 min".into(),
-        recap: Some(Recap { when: "Last session · Today".into(), summary: "4 matches, 46 min".into(), fps: Some(178.0), spikes: 4, smooth: 2 }),
+        recap: Some(Recap { when: "Last session · Today".into(), summary: "4 matches, 46 min".into(), fps: Some(178.0), spikes: 4, smooth: 2, network: true }),
         shelf: vec![game("The Finals", "36 matches · 7 h 20 min", Some(189.0), art("finals.jpg"), SQUARES), game("Modern Warfare 4", "9 matches · 1 h 24 min", Some(166.0), art("cod.jpg"), 9),
             game("A Game With A Very Long Name Indeed", "3 matches · 28 min", None, None, 3)], ..idle.clone() };
     let history_playing = View { history: true, recent: history.recent.clone(), recap: history.recap.clone(), shelf: history.shelf.clone(), week: history.week.clone(), ..playing.clone() };
+    // A chosen single-player game: no network card, and play sessions in the lists.
+    let play = View { title: "Microsoft Flight Simulator".into(), subtitle: "Play session".into(),
+        live: playing.live.clone().map(|l| Live { seconds: 3725, ping: None, spikes: 0, loss_pct: 0.0, event: String::new(), play: true, ..l }), ..playing.clone() };
+    let mut play_rows = recent.clone();
+    play_rows.insert(0, Row { game: "Microsoft Flight Simulator".into(), when: "Today 18:02 · 1 h 12 min".into(), fps: "62 fps".into(), network: "Play session".into(), network_color: Tone::Quiet });
+    let play_history = View { recent: play_rows.clone(), week: "1 match, 1 play session in 7 days · 1 h 26 min".into(),
+        recap: Some(Recap { when: "Last session · Today".into(), summary: "1 play session, 1 h 12 min".into(), fps: Some(62.0), spikes: 0, smooth: 0, network: false }),
+        shelf: vec![Game { name: "Microsoft Flight Simulator".into(), summary: "1 play session · 1 h 12 min".into(), fps: Some(62.0), art: None,
+            matches: vec![(None, "Today 18:02 · 1 h 12 min · 62 fps · Play session".into())] }], ..history.clone() };
     let waiting = View { dot: Tone::Warn, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
     let first = View { recent: vec![], week: String::new(), upload: (Tone::Quiet, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
     let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
@@ -66,7 +75,7 @@ fn main() {
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
         let mut main = Main::create(Look { dark: true, accent: Accent::Green });
-        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps.clone()), ("idle", idle.clone()), ("idle-no-fps", idle_no_fps), ("recent-matches", history.clone()), ("recent-matches-playing", history_playing), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first.clone()), ("not-connected", not_connected), ("without-dashboard", alone)] {
+        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps.clone()), ("idle", idle.clone()), ("idle-no-fps", idle_no_fps), ("recent-matches", history.clone()), ("recent-matches-playing", history_playing), ("play-session", play), ("recent-play-sessions", play_history), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first.clone()), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             if name == "playing" {
                 for _ in 0..6 { Rwait_frame(0.02); }
@@ -96,6 +105,7 @@ fn main() {
         Rcheckbox_set_checked(widget_find(settings, "enabled"), 1);
         Rcheckbox_set_checked(widget_find(settings, "updates"), 1);
         show_autostart(settings, Some(true));
+        show_play(settings, &["Cyberpunk 2077".into(), "Elden Ring".into(), "Hades II".into()], &["Microsoft Flight Simulator (Steam)".into(), "Forza Horizon 5 (forzahorizon5.exe)".into()]);
         let warning = warn_about_overlay(settings);
         save(settings, &format!("{dir}/settings-overlay-warning.tga"));
         Rdialog_close(warning, 1);
@@ -104,6 +114,12 @@ fn main() {
         Rcheckbox_set_checked(widget_find(settings, "overlay"), 0);
         set_label(widget_find(settings, "message"), "Filled in from your dashboard. If http://192.168.1.10:8086 is your server, check the name of this PC and choose Save.");
         save(settings, &format!("{dir}/settings.tga"));
+        let scroll = widget_find(settings, "play.steam");
+        Rwidget_scroll_into_view(scroll);
+        for _ in 0..20 { Rwait_frame(0.02); }
+        save(settings, &format!("{dir}/settings-single-player.tga"));
+        show_play(settings, &[], &[]);
+        save(settings, &format!("{dir}/settings-single-player-empty.tga"));
         show_setup(settings, false);
         save(settings, &format!("{dir}/settings-connected.tga"));
         show_details(settings, true);

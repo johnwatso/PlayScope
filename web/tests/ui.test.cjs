@@ -139,3 +139,23 @@ test('stutter charts stay separate from lag spikes and unavailable seconds stay 
   assert.equal(cols[1].k, 'slow_seconds_per_hour');
   assert.equal(cols[0].html({}), '–');
 });
+test('play sessions omit connection stats from summary, details, live view and charts', () => {
+  const summary = run('summaryStats({count:1,play_count:1,match_count:0})');
+  assert.equal(summary.match(/<dt>/g).length, 6);
+  assert.ok(!summary.includes('Lag spikes') && !summary.includes('Lost packets'));
+  assert.ok(!run('matchFacts({session_kind:"play",server:"offline"})').includes('offline'));
+  assert.ok(!run('liveStats({t:[1],fps:[60]},true)').includes('Lag spikes'));
+  const panels = json('timePanels({t:[1],fps:[60],rx_pps:[90],lost_packets:[9],max_rx_gap_ms:[100],spike:[1]}, {play:true,anySpikes:true,anyLost:true})');
+  assert.deepEqual(panels.map((p) => p[0]), ['Frame rate (fps)']);
+  assert.equal(run('recordingCount({count:2,play_count:2,match_count:0})'), '2 play sessions');
+  assert.equal(run('recordingCount({count:2,play_count:1,match_count:1})'), '1 match + 1 play session');
+});
+test('live recording identity changes for kind, game and quick same-game restarts', () => {
+  const held = '{server:"offline",kind:"play",game:"Flight",start:100}';
+  const fresh = '{server:"offline",session_kind:"play",game:"Flight",session_start_unix:100}';
+  assert.equal(run(`sameRecording(${held},${fresh})`), true);
+  for (const change of ['game:"GTA"', 'session_start_unix:101', 'session_kind:"match"']) {
+    assert.equal(run(`sameRecording(${held},{...${fresh},${change}})`), false);
+  }
+  assert.ok(!run('filters(null,true)').includes('f-kind'));
+});

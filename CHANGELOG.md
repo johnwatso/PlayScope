@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎮 Single-player games
+
+- Choose games in the Windows app to record as play sessions, without needing online match traffic. Sessions start when a chosen game is brought to the front, continue through alt-tab and end when it exits, is removed from the selection or another chosen game is brought to the front. Games from other stores can be added explicitly.
+- The dashboard’s **Recordings** page and recording-type filter show online matches and play sessions. Play sessions keep FPS, frame times, sensors, tuning and stutters, without network ratings or stats; their time never dilutes online network averages.
+
 ### 📉 Frame stutters
 
 - The Windows app counts unusually slow frames during matches and records a likely GPU or CPU/game cause only when that part’s busy time jumps in the same frame. Other causes stay unclear. Missing frame capture is kept separate from a measured zero.

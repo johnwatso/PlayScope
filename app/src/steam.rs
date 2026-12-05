@@ -157,18 +157,30 @@ impl Catalog {
         self.roots = roots.to_vec();
     }
 
+    /// The game's Steam app id, by the name PlayScope records it under. Never 0.
+    pub fn app_id(&self, game: &str) -> Option<u32> {
+        match game {
+            // PlayScope's own names for these.
+            "The Finals" => Some(2073850),
+            "Modern Warfare 4" => Some(1938090), // the Call of Duty app, which starts it
+            _ => app_number(&self.games.iter().find(|g| g.name == game)?.app),
+        }
+    }
+
+    /// Every installed game with an app id, by name, to choose from.
+    pub fn installed(&self) -> Vec<(u32, String)> {
+        let mut list: Vec<(u32, String)> = self.games.iter().filter_map(|g| Some((app_number(&g.app)?, g.name.clone()))).collect();
+        list.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+        list.dedup_by_key(|g| g.0);
+        list
+    }
+
     /// The tall picture Steam keeps of a game for its library, if it has one. Nothing is downloaded.
     pub fn artwork(&self, game: &str) -> Option<PathBuf> {
-        let app = match game {
-            // PlayScope's own names for these.
-            "The Finals" => "2073850",
-            "Modern Warfare 4" => "1938090", // the Call of Duty app, which starts it
-            _ => self.games.iter().find(|g| g.name == game)?.app.as_str(),
-        };
-        if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) { return None }
+        let app = self.app_id(game)?.to_string();
         self.roots.iter().find_map(|root| {
             let cache = root.join("appcache/librarycache");
-            let folder = cache.join(app);
+            let folder = cache.join(&app);
             let inside = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir());
             // Steam has moved and renamed these over the years.
             std::iter::once(folder.clone()).chain(inside)
@@ -179,10 +191,32 @@ impl Catalog {
     }
 
     pub fn game_for_path(&self, exe: &Path) -> Option<&str> {
+        self.install_for_path(exe).map(|g| g.name.as_str())
+    }
+
+    /// The installed game a program belongs to, and its app id, if it has one.
+    pub fn app_for_path(&self, exe: &Path) -> Option<(&str, Option<u32>)> {
+        self.install_for_path(exe).map(|g| (g.name.as_str(), app_number(&g.app)))
+    }
+
+    fn install_for_path(&self, exe: &Path) -> Option<&Game> {
         let exe = normalized(exe);
         self.games.iter().find(|g| exe.strip_prefix(&g.directory).is_some_and(|s| s.starts_with('\\')))
-            .map(|g| g.name.as_str())
     }
+}
+
+fn app_number(app: &str) -> Option<u32> {
+    app.parse::<u32>().ok().filter(|n| *n > 0 && app.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Launchers, crash reporters, installers and anti-cheat services that games ship beside their own program.
+/// A play session only starts for the game itself.
+pub fn is_tool(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    let exe = exe.rsplit(['\\', '/']).next().unwrap_or_default();
+    ["launcher", "crash", "setup", "redist", "uninst", "install", "updater", "patcher", "anticheat", "easyanticheat", "beservice",
+     "battleye", "prereq", "dxwebsetup", "vcredist", "vc_redist", "dotnet", "bugreport", "errorreport", "report", "cefprocess", "webhelper"]
+        .iter().any(|word| exe.contains(word))
 }
 
 #[cfg(windows)]
@@ -318,5 +352,20 @@ mod tests {
         catalog.load(&[root.join("missing")]);
         assert!(catalog.games.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn app_ids_choices_and_tools() {
+        let game = |name: &str, app: &str, dir: &str| Game { directory: dir.into(), name: name.into(), app: app.into() };
+        let catalog = Catalog { games: vec![game("Zeta", "20", r"c:\s\common\zeta"), game("alpha", "10", r"c:\s\common\alpha"),
+            game("Broken", "x1", r"c:\s\common\broken"), game("Zero", "0", r"c:\s\common\zero")], ..Default::default() };
+        assert_eq!(catalog.installed(), [(10, "alpha".to_string()), (20, "Zeta".to_string())]);
+        assert_eq!((catalog.app_id("Zeta"), catalog.app_id("Broken"), catalog.app_id("Zero"), catalog.app_id("The Finals")), (Some(20), None, None, Some(2073850)));
+        assert_eq!(catalog.app_for_path(Path::new(r"C:\s\common\Zeta\bin\zeta.exe")), Some(("Zeta", Some(20))));
+        assert_eq!(catalog.app_for_path(Path::new(r"C:\s\common\Broken\b.exe")), Some(("Broken", None)));
+        for tool in ["Launcher.exe", r"C:\g\UnityCrashHandler64.exe", "EasyAntiCheat_EOS_Setup.exe", "BEService_x64.exe", "vc_redist.x64.exe", "CrashReportClient.exe"] {
+            assert!(is_tool(tool), "{tool}");
+        }
+        for game in ["eldenring.exe", "Cyberpunk2077.exe", "FlightSimulator.exe", "start_protected_game.exe"] { assert!(!is_tool(game), "{game}") }
     }
 }

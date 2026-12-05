@@ -20,13 +20,99 @@ pub struct Form {
     pub hotkey: String,
     pub theme: Theme,
     pub accent: Accent,
+    /// Games recorded as play sessions while they run, instead of as online matches.
+    pub play: Vec<PlayGame>,
+}
+
+/// A game chosen for play sessions: a Steam install by its app id, or a program of another store by its file name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayGame {
+    Steam { app: u32, name: String },
+    Program { exe: String, name: String },
+}
+
+/// More than anyone plays, and the settings file stays small.
+pub const PLAY_GAMES: usize = 50;
+
+/// Launchers, stores and tools: never a game, so they can't be added by name.
+const NOT_GAMES: &[&str] = &["steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "xboxpcapp.exe",
+    "gamingservices.exe", "xboxapp.exe", "battle.net.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe", "upc.exe",
+    "galaxyclient.exe", "riotclientservices.exe", "explorer.exe", "playscope.exe", "presentmon.exe", "discord.exe", "obs64.exe",
+    "chrome.exe", "msedge.exe", "firefox.exe", "taskmgr.exe", "cmd.exe", "powershell.exe"];
+
+/// For a name shown and kept in comma-separated files: one line, no commas, quotes or bars.
+fn clean_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() || matches!(c, ',' | '"' | '|') { ' ' } else { c }).collect::<String>()
+        .split_whitespace().collect::<Vec<_>>().join(" ").chars().take(64).collect()
+}
+
+impl PlayGame {
+    /// A program of another store, by its file name as Task Manager shows it, such as eldenring.exe.
+    pub fn program(exe: &str, name: &str) -> Result<Self, String> {
+        let exe = exe.trim().trim_matches('"');
+        let exe = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase();
+        if exe.is_empty() { return Err("Enter the game's program, such as eldenring.exe.".into()) }
+        if !exe.ends_with(".exe") || exe.len() <= 4 || exe.len() > 64 || exe.chars().any(|c| c.is_control() || matches!(c, ',' | '"' | '|' | ':' | '*' | '?' | '<' | '>')) {
+            return Err("Enter the game's program as Task Manager shows it under Details, such as eldenring.exe.".into())
+        }
+        if NOT_GAMES.contains(&exe.as_str()) { return Err(format!("{exe} isn't a game, so it can't be recorded.")) }
+        let name = match clean_name(name) { n if n.is_empty() => clean_name(&exe[..exe.len() - 4]), n => n };
+        Ok(PlayGame::Program { exe, name })
+    }
+
+    pub fn steam(app: u32, name: &str) -> Option<Self> {
+        let name = clean_name(name);
+        (app > 0 && !name.is_empty()).then_some(PlayGame::Steam { app, name })
+    }
+
+    /// Stays the same when the name changes: what a play session remembers it was started by.
+    pub fn key(&self) -> String {
+        match self { PlayGame::Steam { app, .. } => format!("steam:{app}"), PlayGame::Program { exe, .. } => format!("exe:{exe}") }
+    }
+
+    pub fn name(&self) -> &str { match self { PlayGame::Steam { name, .. } | PlayGame::Program { name, .. } => name } }
+
+    /// The same game, whatever it is called.
+    pub fn same(&self, other: &PlayGame) -> bool {
+        match (self, other) {
+            (PlayGame::Steam { app: a, .. }, PlayGame::Steam { app: b, .. }) => a == b,
+            (PlayGame::Program { exe: a, .. }, PlayGame::Program { exe: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    /// What it is in the list of chosen games.
+    pub fn label(&self) -> String {
+        match self { PlayGame::Steam { name, .. } => format!("{name} (Steam)"), PlayGame::Program { exe, name } => format!("{name} ({exe})") }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let mut parts = value.splitn(3, '|');
+        match (parts.next()?.trim(), parts.next()?.trim(), parts.next().unwrap_or("")) {
+            ("steam", app, name) => PlayGame::steam(app.parse().ok()?, name),
+            ("exe", exe, name) => PlayGame::program(exe, name).ok(),
+            _ => None,
+        }
+    }
+
+    fn serialize(&self) -> String {
+        match self { PlayGame::Steam { app, name } => format!("steam|{app}|{name}"), PlayGame::Program { exe, name } => format!("exe|{exe}|{name}") }
+    }
+}
+
+/// Adds a game unless it is there already. Err says why not.
+pub fn add_play(list: &mut Vec<PlayGame>, game: PlayGame) -> Result<(), String> {
+    if list.iter().any(|g| g.same(&game)) { return Err(format!("{} is already in the list.", game.name())) }
+    if list.len() >= PLAY_GAMES { return Err(format!("At most {PLAY_GAMES} games can be chosen.")) }
+    list.push(game);
+    Ok(())
 }
 
 pub const HOTKEY: &str = "Ctrl+Shift+F10";
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default() }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default(), play: Vec::new() }
     }
 }
 
@@ -49,6 +135,7 @@ impl Form {
                 "theme" => f.theme = Theme::parse(value),
                 "accent" => f.accent = Accent::parse(value),
                 "pc" if !value.is_empty() => f.pc = value.into(),
+                "play" => if let Some(game) = PlayGame::parse(value) { let _ = add_play(&mut f.play, game); },
                 _ => {},
             }
         }
@@ -111,6 +198,7 @@ impl Form {
     fn serialize(&self, enabled: bool) -> String {
         format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\n",
             self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name())
+            + &self.play.iter().map(|g| format!("play={}\r\n", g.serialize())).collect::<String>()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -281,5 +369,33 @@ mod tests {
         assert_eq!(saved.config().unwrap().token, "test=token");
         assert_eq!(saved.url, "http://192.168.1.10:8086");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chosen_games_are_kept_and_checked() {
+        let mut play = Vec::new();
+        add_play(&mut play, PlayGame::steam(1250410, "Microsoft Flight Simulator").unwrap()).unwrap();
+        add_play(&mut play, PlayGame::program(r"C:\Games\ELDEN RING\Game\EldenRing.exe", "").unwrap()).unwrap();
+        add_play(&mut play, PlayGame::program("FlightSimulator2024.exe", "Flight, \"Sim\" | 2024").unwrap()).unwrap();
+        assert!(add_play(&mut play, PlayGame::program("eldenring.exe", "Another name").unwrap()).is_err());
+        assert!(add_play(&mut play, PlayGame::steam(1250410, "Renamed").unwrap()).is_err());
+        let f = Form { play: play.clone(), ..valid() };
+        let back = Form::parse(&f.serialize(true));
+        assert_eq!(back.play, play);
+        assert_eq!(back.play[1], PlayGame::Program { exe: "eldenring.exe".into(), name: "eldenring".into() });
+        assert_eq!(back.play[2].name(), "Flight Sim 2024");
+        assert_eq!((back.play[0].key(), back.play[1].key()), ("steam:1250410".to_string(), "exe:eldenring.exe".to_string()));
+        assert_eq!(back.play[0].label(), "Microsoft Flight Simulator (Steam)");
+        // Old files have none, and broken lines are left out.
+        assert!(Form::parse("url=http://server:8086\n").play.is_empty());
+        assert_eq!(Form::parse("play=steam|0|Zero\nplay=steam|x|X\nplay=exe|steam.exe|Steam\nplay=other|1|A\nplay=exe|a.exe|A\n").play,
+            [PlayGame::Program { exe: "a.exe".into(), name: "A".into() }]);
+        // Launchers, stores, and anything that isn't a program name.
+        for exe in ["", "game", ".exe", "Steam.exe", "EpicGamesLauncher.exe", "XboxPcApp.exe", "a,b.exe", "a|b.exe"] {
+            assert!(PlayGame::program(exe, "").is_err(), "{exe}");
+        }
+        assert!(PlayGame::steam(10, " , ").is_none());
+        let mut full: Vec<PlayGame> = (1..=PLAY_GAMES as u32).map(|n| PlayGame::steam(n, "G").unwrap()).collect();
+        assert!(add_play(&mut full, PlayGame::steam(9999, "G").unwrap()).is_err());
     }
 }

@@ -24,6 +24,10 @@ pub struct Match {
     pub ping_sum_ms: u64,
     pub health_samples: u64,
     pub healthy_samples: u64,
+    /// A play session of a chosen game, which has no network numbers.
+    pub play: bool,
+    /// The game's Steam app id, when the Steam catalog knows it.
+    pub steam_app: Option<u32>,
     probe_rx: u64,
     probe_lost: u64,
     hist: Vec<u32>,           // per-second rx counts seen, the most common = the server's tick rate
@@ -35,9 +39,17 @@ impl Match {
     pub fn new(start: String, game: &str, server: String) -> Self {
         Match { start, game: game.to_owned(), server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
                 rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0,
-                health_samples: 0, healthy_samples: 0, probe_rx: 0, probe_lost: 0,
+                health_samples: 0, healthy_samples: 0, play: false, steam_app: None, probe_rx: 0, probe_lost: 0,
                 hist: vec![0; 256], prev: [None; 3], skip: false }
     }
+    /// A play session: the server is the "offline" sentinel and there is no network to judge.
+    pub fn play(start: String, game: &str) -> Self {
+        Match { play: true, ..Match::new(start, game, OFFLINE.into()) }
+    }
+    /// A second of a play session.
+    pub fn add_play(&mut self) { self.secs += 1 }
+    /// "play" or "match", as the files and the dashboard call it.
+    pub fn kind(&self) -> &'static str { if self.play { "play" } else { "match" } }
     pub fn add(&mut self, rx: u64, gap_ms: u64) {
         self.secs += 1;
         self.rx_packets += rx;
@@ -88,6 +100,7 @@ impl Match {
 
     pub const HEADER: &'static str = "start,game,server,minutes,stalls,worst_stall_ms,loss_events,lost_packets";
     pub fn row(&self) -> String {
+        if self.play { return format!("{},{},{},{:.1},,,,", self.start, self.game, self.server, self.secs as f64 / 60.0) }
         format!("{},{},{},{:.1},{},{},{},{}", self.start, self.game, self.server, self.secs as f64 / 60.0,
             self.stalls, self.worst_ms, self.loss_events, self.lost)
     }
@@ -109,15 +122,17 @@ pub fn prune(text: &str, cutoff: &str) -> String {
 
 /// A finished match, as shown in the window.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Recent { pub start: String, pub game: String, pub minutes: f64, pub stalls: u64, pub lost: u64, pub fps: Option<f64> }
+pub struct Recent { pub start: String, pub game: String, pub minutes: f64, pub stalls: u64, pub lost: u64, pub fps: Option<f64>, pub play: bool }
 
 /// The matches in matches.csv at or after `cutoff`, newest first.
 pub fn recent(matches_csv: &str, cutoff: &str) -> Vec<Recent> {
     let mut out: Vec<Recent> = prune(matches_csv, cutoff).lines().filter(|l| l.as_bytes()[0].is_ascii_digit()).filter_map(|line| {
         let f: Vec<&str> = line.split(',').collect();
         let number = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
-        Some(Recent { start: f.first()?.to_string(), game: f.get(1)?.to_string(), minutes: number(3)?, stalls: number(4)? as u64,
-            lost: number(7).unwrap_or(0.0) as u64, fps: number(8) })
+        // session_kind is the last column. Older rows, and online matches, are matches.
+        let play = f.last() == Some(&"play");
+        Some(Recent { start: f.first()?.to_string(), game: f.get(1)?.to_string(), minutes: number(3)?,
+            stalls: if play { 0 } else { number(4)? as u64 }, lost: number(7).unwrap_or(0.0) as u64, fps: number(8), play })
     }).collect();
     out.reverse();
     out
@@ -148,6 +163,40 @@ pub fn by_game(recent: &[Recent]) -> Vec<(&str, Vec<&Recent>)> {
 pub fn average_fps<'a>(matches: impl IntoIterator<Item = &'a Recent>) -> Option<f64> {
     let (sum, minutes) = matches.into_iter().filter_map(|m| Some((m.fps?, m.minutes.max(0.1)))).fold((0.0, 0.0), |(s, t), (fps, min)| (s + fps * min, t + min));
     (minutes > 0.0).then(|| sum / minutes)
+}
+
+/// What a play session sends and keeps as its server, so it is never mistaken for an address.
+pub const OFFLINE: &str = "offline";
+
+/// A chosen game's process.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing { pub pid: u32, pub exe: String, pub game: String, pub steam_app: Option<u32>, pub choice: String }
+
+#[derive(Debug, PartialEq)]
+pub enum PlayChange { Started(Playing), Ended(Playing) }
+
+/// One play session at a time. It starts when a chosen game is in front, and lasts while that process runs,
+/// whatever is in front meanwhile. It ends when the process closes or the game is no longer chosen,
+/// or when another chosen game comes to the front.
+#[derive(Default)]
+pub struct PlayTracker { pub now: Option<Playing> }
+
+impl PlayTracker {
+    /// Once a second. `front`: the chosen game in front, if one is. `running`: whether a process still runs that program.
+    /// `chosen`: whether a choice is still in the list.
+    pub fn step(&mut self, front: Option<Playing>, running: impl Fn(u32, &str) -> bool, chosen: impl Fn(&str) -> bool) -> Vec<PlayChange> {
+        let mut changes = Vec::new();
+        if let Some(now) = self.now.take() {
+            let other = front.as_ref().is_some_and(|f| f.pid != now.pid);
+            if running(now.pid, &now.exe) && chosen(&now.choice) && !other { self.now = Some(now); return changes }
+            changes.push(PlayChange::Ended(now));
+        }
+        if let Some(front) = front.filter(|f| chosen(&f.choice)) {
+            self.now = Some(front.clone());
+            changes.push(PlayChange::Started(front));
+        }
+        changes
+    }
 }
 
 #[cfg(test)]
@@ -238,7 +287,7 @@ mod tests {
 
     #[test]
     fn sessions_games_and_averages() {
-        let m = |start: &str, game: &str, minutes: f64, fps: Option<f64>| Recent { start: start.into(), game: game.into(), minutes, stalls: 0, lost: 0, fps };
+        let m = |start: &str, game: &str, minutes: f64, fps: Option<f64>| Recent { start: start.into(), game: game.into(), minutes, stalls: 0, lost: 0, fps, play: false };
         let clock = |s: &str| s.parse::<f64>().ok();
         // 60 minutes' break, then 120 (still the same session), then 121.
         let list = [m("1000", "A", 10.0, Some(100.0)), m("920", "B", 20.0, None), m("790", "A", 10.0, Some(200.0)), m("659", "A", 10.0, Some(50.0))];
@@ -261,5 +310,46 @@ mod tests {
         assert_eq!(r.iter().map(|m| m.game.as_str()).collect::<Vec<_>>(), ["COD", "Finals"]);
         assert_eq!((r[0].fps, r[1].fps, r[1].minutes, r[1].stalls, r[1].lost), (None, Some(187.4), 12.5, 3, 4));
         assert!(recent(&csv, "2026-11-22 00:00:00").is_empty() && recent("", "").is_empty());
+    }
+
+    #[test]
+    fn play_rows_are_read_back_as_play_sessions() {
+        let mut m = Match::play("2026-12-05 10:00:00".into(), "Elden Ring");
+        for _ in 0..90 { m.add_play() }
+        assert_eq!((m.server.as_str(), m.kind(), m.row().as_str()), (OFFLINE, "play", "2026-12-05 10:00:00,Elden Ring,offline,1.5,,,,"));
+        let csv = format!("{}\n{},60.0,,play\n2026-12-05 11:00:00,COD,1.1.1.1:1,8.0,2,90,0,0,120.0,match\n2026-12-05 12:00:00,Old,1.1.1.1:1,8.0,0,0,0,0,99.0", Match::HEADER, m.row());
+        let r = recent(&csv, "2026-12-01 00:00:00");
+        assert_eq!(r.iter().map(|m| (m.game.as_str(), m.play, m.stalls)).collect::<Vec<_>>(), [("Old", false, 0), ("COD", false, 2), ("Elden Ring", true, 0)]);
+        assert_eq!(r[2].fps, Some(60.0));
+    }
+
+    fn playing(pid: u32, choice: &str) -> Playing {
+        Playing { pid, exe: format!("{pid}.exe"), game: choice.into(), steam_app: None, choice: choice.into() }
+    }
+
+    #[test]
+    fn a_play_session_lasts_while_its_process_runs() {
+        let mut t = PlayTracker::default();
+        let chosen = |c: &str| c == "a" || c == "b";
+        assert!(t.step(None, |_, _| true, chosen).is_empty()); // nothing in front
+        assert_eq!(t.step(Some(playing(1, "a")), |_, _| true, chosen), [PlayChange::Started(playing(1, "a"))]);
+        // Alt-tab to anything else, or back again: the same session.
+        assert!(t.step(None, |_, _| true, chosen).is_empty());
+        assert!(t.step(Some(playing(1, "a")), |_, _| true, chosen).is_empty());
+        // Another chosen game comes to the front: one ends and the other starts.
+        assert_eq!(t.step(Some(playing(2, "b")), |_, _| true, chosen), [PlayChange::Ended(playing(1, "a")), PlayChange::Started(playing(2, "b"))]);
+        // The process closes, or a new one took its number.
+        assert_eq!(t.step(None, |pid, exe| pid != 2 || exe != "2.exe", chosen), [PlayChange::Ended(playing(2, "b"))]);
+        assert!(t.now.is_none());
+    }
+
+    #[test]
+    fn opting_out_ends_the_session_and_does_not_start_another() {
+        let mut t = PlayTracker::default();
+        t.step(Some(playing(1, "a")), |_, _| true, |_| true);
+        assert_eq!(t.step(Some(playing(1, "a")), |_, _| true, |c| c != "a"), [PlayChange::Ended(playing(1, "a"))]);
+        assert!(t.step(Some(playing(1, "a")), |_, _| true, |c| c != "a").is_empty());
+        // Unchosen games in front never start one.
+        assert!(t.step(Some(playing(3, "c")), |_, _| true, |c| c == "a").is_empty() && t.now.is_none());
     }
 }

@@ -7,7 +7,7 @@
 const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const state = {
-  days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
+  kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
   compare: { game: "", region: "", profile: "", gpu_driver: "" }, baseline: {},
   pcs: [], live: [], connect: {},
@@ -50,6 +50,8 @@ function delta(a, b, higherIsBetter = true) {
   return `<span class="delta ${(p > 0) === higherIsBetter ? "better" : "worse"}">${p > 0 ? "+" : "−"}${Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0)}%</span>`;
 }
 const href = (...parts) => `#/${parts.map((p) => encodeURIComponent(p)).join("/")}`;
+const isPlay = (r) => r.session_kind === "play";
+const recordingCount = (s) => s.play_count ? (s.match_count ? `${plural(s.match_count, "match", "matches")} + ${plural(s.play_count, "play session")}` : plural(s.play_count, "play session")) : plural(s.count, "match", "matches");
 const multiPc = () => state.pcs.length > 1;
 const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="muted">–</span>`);
 
@@ -82,15 +84,18 @@ const pageHead = (title, sub, controls = "", back = "") =>
   `${back}<div class="head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>${controls}</div>`;
 const RANGE_NAMES = { 1: "Last 24 hours", 7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", all: "All time" };
 const RANGES = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["all", "All"]];
-const filters = (games) => `<div class="controls">
+const filters = (games, network = false) => `<div class="controls">
+  ${network ? "" : `<select id="f-kind" aria-label="Recording type">${options([["", "All recordings"], ["match", "Online matches"], ["play", "Play sessions"]], state.kind)}</select>`}
   ${games && (games.length > 1 || state.game) ? `<select id="f-game" aria-label="Game">${options([["", "All games"], ...games.map((g) => [g, g])], state.game)}</select>` : ""}
   <div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
 function bindFilters() {
+  const kind = document.getElementById("f-kind");
+  if (kind) kind.onchange = () => { state.kind = kind.value; store("kind", state.kind); refresh(); };
   document.querySelectorAll("#f-days button").forEach((b) => b.onclick = () => { state.days = b.dataset.v; store("days", state.days); refresh(); });
   const game = document.getElementById("f-game");
   if (game) game.onchange = () => { state.game = game.value; refresh(); };
 }
-const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, ...extra }).filter(([, v]) => v)).toString();
+const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, kind: state.kind, ...extra }).filter(([, v]) => v)).toString();
 const uploadUrl = (c, host) => c.url || `http://${host}:8086`;
 const connectLink = (c, host, dashboard) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
@@ -151,8 +156,8 @@ const COL = {
   low: { k: "fps_1pct_low", label: "1% low", html: (r) => f0(r.fps_1pct_low) },
   hotspot: { k: "gpu_hotspot_max", label: "GPU hotspot", html: (r) => unit(f0(r.gpu_hotspot_max), "°"), sm: false },
   latency: { k: "pc_latency_ms", label: "PC latency", opt: true, html: (r) => unit(f1(r.pc_latency_ms), " ms"), sm: false },
-  spikes: { k: "spikes_per_hour", label: "Lag spikes", html: (r) => every(r.spikes_per_hour) },
-  lost: { k: "lost_per_hour", label: "Lost packets / h", html: (r) => f0(r.lost_per_hour) },
+  spikes: { k: "spikes_per_hour", label: "Lag spikes", opt: true, html: (r) => every(r.spikes_per_hour) },
+  lost: { k: "lost_per_hour", label: "Lost packets / h", opt: true, html: (r) => f0(r.lost_per_hour) },
   worst: { k: "worst_gap_ms", label: "Longest spike", html: (r) => (r.worst_gap_ms ? `${f0(r.worst_gap_ms)} ms` : "–"), sm: false },
   loss: { k: "loss", label: "Packet loss", opt: true, v: (r) => r.network_metrics.loss_pct, html: (r) => unit(f2(r.network_metrics.loss_pct), "%") },
   ping: { k: "ping", label: "Ping", opt: true, v: (r) => r.network_metrics.ping_ms, html: (r) => unit(f0(r.network_metrics.ping_ms), " ms") },
@@ -160,12 +165,13 @@ const COL = {
 };
 const matchColumns = () => [
   { k: "start", label: "Started", l: true, html: (m) => when(m.start) }, COL.pc(),
-  { k: "game", label: "Game", l: true }, { k: "region", label: "Region", l: true, html: (m) => esc(m.region || "Unknown") },
+  { k: "game", label: "Game", l: true }, { k: "session_kind", label: "Type", l: true, html: (m) => isPlay(m) ? "Play session" : "Online match" },
+  { k: "region", label: "Region", l: true, opt: true, v: (m) => isPlay(m) ? null : m.region || "Unknown", html: (m) => isPlay(m) ? "–" : esc(m.region || "Unknown") },
   { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
   { k: "pm_pc_latency_ms_avg", label: "PC latency", opt: true, html: (m) => unit(f1(m.pm_pc_latency_ms_avg), " ms"), sm: false }, COL.hotspot,
-  { k: "connection", label: "Connection", l: true, v: (m) => ({ smooth: 0, some: 1, rough: 2 })[m.connection], html: (m) => rating(m.connection) },
-  { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) },
-  { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) },
+  { k: "connection", label: "Connection", l: true, opt: true, v: (m) => ({ smooth: 0, some: 1, rough: 2 })[m.connection], html: (m) => rating(m.connection) },
+  { k: "spikes", label: "Lag spikes", opt: true, v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) },
+  { k: "lost_packets", label: "Lost packets", opt: true, html: (m) => f0(m.lost_packets) },
   { k: "profile", label: "Profile", l: true, html: (m) => profileText(m.profile), sm: false },
   { k: "gpu_driver", label: "Driver", l: true, sm: false },
 ];
@@ -252,7 +258,7 @@ function drawHeader(error) {
   el.innerHTML = error ? "Can’t reach the database"
     : playing.length > 1 ? `<a href="#/live">${playing.length} PCs playing</a>`
     : playing.length ? `<a href="#/live">${esc(playing[0].now.game)} · ${f0(playing[0].now.fps)} fps</a>`
-    : last ? `Last match ${ago(last.last)}` : "";
+    : last ? `Last recording ${ago(last.last)}` : "";
   document.querySelector('#nav [data-page="live"]').classList.toggle("on", playing.length > 0);
   const names = state.pcs.map((p) => p.name), box = document.getElementById("pc");
   const wanted = names.join("\n") + `\n${state.pc}`;
@@ -274,7 +280,7 @@ async function loadPcs() {
 }
 /** Returns whether a match has started or ended since the last look. */
 async function loadLive() {
-  const names = () => state.live.map((p) => p.name).join("\n"), before = names();
+  const names = () => state.live.map((p) => [p.name, p.now.game, p.now.session_kind, p.now.server, p.now.session_start_unix].join("|")).join("\n"), before = names();
   state.live = (await api("/api/live")).pcs;
   if (before === names()) return false;
   await loadPcs();
@@ -325,17 +331,17 @@ const summaryStats = (s, against) => stats([
   ["GPU hotspot peak", f0(s.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(s.cpu_temp_max), "°C")}`],
   ["GPU power", f0(s.gpu_power_avg), "W", `CPU ${unit(f0(s.cpu_power_avg), " W")}`],
   ["GPU clock", f0(s.gpu_clock_avg), "MHz", isNum(s.gpu_voltage_avg) ? `Average ${f2(s.gpu_voltage_avg)} V` : ""],
-  ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
-  ["Lost packets", f0(s.lost_per_hour), "per hour", `${f0(s.lost_packets)} in all`],
+  ...(s.match_count === 0 ? [] : [["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
+  ["Lost packets", f0(s.lost_per_hour), "per hour", `${f0(s.lost_packets)} in all`]]),
 ]);
 
 async function viewOverview() {
   const d = await api(`/api/overview?${query({ game: state.game })}`), s = d.summary;
   return {
     title: "Overview",
-    html: `${pageHead("Overview", s.count ? `${plural(s.count, "match", "matches")}, ${dur(s.minutes)} played` : "", filters(d.games))}${livePanels()}
+    html: `${pageHead("Overview", s.count ? `${recordingCount(s)}, ${dur(s.minutes)} played` : "", filters(d.games))}${livePanels()}
       ${d.sessions.length ? latestSession(d.sessions[0]) : ""}
-      ${s.count ? `<div class="section-head"><h2>${RANGE_NAMES[state.days]}</h2></div>${summaryStats(s)}` : nothing("No matches in this range.")}
+      ${s.count ? `<div class="section-head"><h2>${RANGE_NAMES[state.days]}</h2></div>${summaryStats(s)}` : nothing("No recordings in this range.")}
       ${d.sessions.length ? `<section class="section"><div class="section-head"><h2>Sessions</h2><span class="muted small">${d.sessions.length === 30 ? "Latest 30. " : ""}A break of ${d.session_gap_min} minutes starts a new one</span></div><div id="sessions"></div></section>` : ""}`,
     mount() {
       bindFilters(); drawLive();
@@ -344,18 +350,18 @@ async function viewOverview() {
       dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", link: (r) => href("session", r.id), cols: [
         { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}–${clock(r.end)}` }, COL.pc(),
         { k: "games", label: "Games", l: true, v: (r) => r.games.join(), html: (r) => esc(r.games.join(", ")) },
-        { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Matches" },
-        { k: "trend", label: "FPS by match", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches), sm: false },
+        { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Recordings" },
+        { k: "trend", label: "FPS by recording", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches), sm: false },
         COL.fps, COL.low, COL.latency, COL.hotspot, COL.spikes, COL.lost] });
     },
   };
 }
 const latestSession = (s) => `<section class="panel latest"><div>
   <p class="muted small">Latest session</p><h2>${esc(s.games.join(", "))}</h2>
-  <p class="muted">${day(s.start)}, ${clock(s.start)}–${clock(s.end)}<br>${plural(s.count, "match", "matches")}, ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p>
+  <p class="muted">${day(s.start)}, ${clock(s.start)}–${clock(s.end)}<br>${recordingCount(s)}, ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p>
   <p class="fps">${f0(s.fps_avg)}<small>average FPS</small></p>
   <a href="${href("session", s.id)}">View session →</a></div>
-  <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each match in the latest session"></div></section>`;
+  <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div></section>`;
 /** Average and 1% low for each match of a session. Click a bar to open its match. */
 function sessionChart(id, s) {
   const ms = s.matches;
@@ -372,11 +378,11 @@ async function viewSession([id]) {
   const s = await api(`/api/session/${encodeURIComponent(id)}`), p = s.previous, ms = s.matches;
   return {
     title: `Session, ${day(s.start)}`, page: "overview",
-    html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${plural(s.count, "match", "matches")}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
+    html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${recordingCount(s)}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
       ${summaryStats(s, p)}
       ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${href("session", p.id)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
-      <section class="panel section"><h3>FPS by match</h3><div class="chart" id="c-session"></div></section>
-      <section class="section"><div class="section-head"><h2>Matches</h2></div><div id="matches"></div></section>`,
+      <section class="panel section"><h3>FPS by recording</h3><div class="chart" id="c-session"></div></section>
+      <section class="section"><div class="section-head"><h2>Recordings</h2></div><div id="matches"></div></section>`,
     mount() {
       sessionChart("c-session", s);
       dataTable(document.getElementById("matches"), { rows: ms, key: "start", asc: true, link: matchLink, cols: matchColumns() });
@@ -387,8 +393,8 @@ async function viewSession([id]) {
 async function viewMatches() {
   const d = await api(`/api/matches?${query({ game: state.game })}`);
   return {
-    title: "Matches",
-    html: `${pageHead("Matches", d.matches.length ? plural(d.matches.length, "match", "matches") : "", filters(d.games))}${d.matches.length ? `<div id="matches"></div>` : nothing("No matches in this range.")}`,
+    title: "Recordings",
+    html: `${pageHead("Recordings", d.matches.length ? plural(d.matches.length, "recording") : "", filters(d.games))}${d.matches.length ? `<div id="matches"></div>` : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
       if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(), limit: innerWidth <= 700 ? 15 : 100 });
@@ -445,7 +451,7 @@ function matchFacts(m) {
     ["GPU clock, average / max", pair(m.gpu_clock_avg, m.gpu_clock_max, f0, " MHz")], ["GPU memory clock", unit(f0(m.gpu_mem_clock_avg), " MHz")], ["CPU effective clock", unit(f0(m.cpu_clock_eff_avg), " MHz")],
     ["GPU voltage, average / max", pair(m.gpu_voltage_avg, m.gpu_voltage_max, f2, " V")], ["CPU VID, average / max", pair(m.cpu_vid_max_avg, m.cpu_vid_max_max, f2, " V")],
     ["GPU fan, average / max", pair(m.gpu_fan_rpm_avg, m.gpu_fan_rpm_max, f0, " rpm")],
-    ["Server", m.server], ["Hosting", [m.region_provider, m.region_code].filter(Boolean).join(", ")], ["Times packets were lost", f0(m.loss_events)],
+    ["Server", isPlay(m) ? null : m.server], ["Hosting", [m.region_provider, m.region_code].filter(Boolean).join(", ")], ["Times packets were lost", f0(m.loss_events)],
     ["Packet loss", unit(f2(m.loss_pct), "%")], ["Times this PC froze", isNum(m.pc_freezes) ? f0(m.pc_freezes) : null],
     ["Ping, average", m.ping_samples > 0 ? `${f0(m.ping_sum_ms / m.ping_samples)} ms` : null],
   ]);
@@ -464,7 +470,7 @@ function pcFacts(m) {
 }
 
 /** The per-second charts, for a finished match or one in progress. Each is [title, what it shows, series, options]. */
-function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String }) {
+function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, play = false }) {
   const t = (s.t || []).map((x) => x * 1000);
   const has = (k) => (s[k] || []).some(isNum);
   const col = (k) => (s[k] || []).map((v, i) => [t[i], isNum(v) ? v : null]);
@@ -495,27 +501,27 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String }) {
     // One panel per fan group of four, so a colour is never reused within a chart.
     ...[0, 4].map((from) => ["Fans (rpm)", "", lines(fanList.slice(from, from + 4).map((i, n) => [fanName(i), `fan_${i}_rpm`, n])), {}]),
     ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0]]), {}],
-  ].filter(([, , series]) => series.length);
+  ].filter(([title, , series]) => series.length && !(play && ["Lag spikes (ms)", "Packets from the server (per second)", "Lost packets (per second)"].includes(title)));
 }
 const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
 
 async function viewMatch([id]) {
   const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
-  const panels = timePanels(s, { anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
+  const panels = timePanels(s, { play: isPlay(m), anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: "matches",
-    html: `${pageHead(`${esc(m.game)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Matches</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${esc(m.game)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Recordings</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
-        ["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
-        ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])}
+        ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
+        ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
       ${stutterPanel(m)}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
-      <section class="panel section"><h3 style="margin-bottom:8px">Match details</h3>${matchFacts(m)}</section>
-      <section class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">PC at match start</h3>${pcFacts(m)}</section>
+      <section class="panel section"><h3 style="margin-bottom:8px">${isPlay(m) ? "Play session" : "Match"} details</h3>${matchFacts(m)}</section>
+      <section class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">PC at recording start</h3>${pcFacts(m)}</section>
       <details class="panel"><summary>Every PresentMon metric</summary><div id="raw"></div></details>`,
     mount() {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
@@ -542,10 +548,10 @@ async function viewLive([name]) {
   const tabs = playing.length > 1 || (playing.length && !p) ? `<div class="seg" role="group" aria-label="PC">${playing.map((o) => `<a href="${href("live", o.name)}" ${o === p ? 'aria-current="true"' : ""}>${esc(o.name)}</a>`).join("")}</div>` : "";
   if (!p) {
     const last = (await api(`/api/matches?${new URLSearchParams({ days: "all", pc: name || state.pc })}`)).matches[0];
-    return { title: "Live", html: `${pageHead("Live", "", tabs)}<div class="empty"><p>${name ? `${esc(name)} isn’t in a match.` : "No match in progress."} This page starts by itself when one begins.</p>
-      ${last ? `<p>Last match: <a href="${matchLink(last)}">${esc(last.game)}${last.region ? ` in ${esc(last.region)}` : ""}, ${when(last.start)}</a></p>` : ""}</div>`, mount() {} };
+    return { title: "Live", html: `${pageHead("Live", "", tabs)}<div class="empty"><p>${name ? `${esc(name)} isn’t recording a game.` : "No recording in progress."} This page starts by itself when one begins.</p>
+      ${last ? `<p>Last ${isPlay(last) ? "play session" : "match"}: <a href="${matchLink(last)}">${esc(last.game)}${last.region ? ` in ${esc(last.region)}` : ""}, ${when(last.start)}</a></p>` : ""}</div>`, mount() {} };
   }
-  const d = await liveSeries(p.name), next = { name: p.name, server: d.server, series: d.series, arrived: Date.now() };
+  const d = await liveSeries(p.name), next = { name: p.name, server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: d.series, arrived: Date.now() };
   return {
     title: `Live: ${p.now.game}`,
     html: `${pageHead(`${esc(p.now.game)}${p.now.region ? ` in ${esc(p.now.region)}` : ""}`, `<span id="live-state"></span>`, `<div class="controls">${tabs}<div class="seg" id="live-span" role="group" aria-label="Time shown">${LIVE_SPANS.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.liveSpan === v}">${l}</button>`).join("")}</div></div>`)}
@@ -558,6 +564,7 @@ async function viewLive([name]) {
     },
   };
 }
+const sameRecording = (held, fresh) => held.server === fresh.server && held.kind === fresh.session_kind && held.game === fresh.game && held.start === fresh.session_start_unix;
 /** Fetches only the seconds that are new. Runs on every poll while the Live page is open. */
 async function feedLive() {
   const f = feed;
@@ -566,30 +573,30 @@ async function feedLive() {
   if (f !== feed || !f.el.isConnected) return; // moved on while this was loading
   const fresh = d.series.t || [];
   if (fresh.length) {
-    if (held.length && (d.server !== f.server || fresh[0] - held.at(-1) > 60)) return refresh(); // a new match
-    Object.assign(f, { server: d.server, series: appendSeries(f.series, d.series, fresh.at(-1) - state.liveSpan * 60), arrived: Date.now() });
+    if (held.length && (!sameRecording(f, d) || fresh[0] - held.at(-1) > 60)) return refresh(); // a new match
+    Object.assign(f, { server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: appendSeries(f.series, d.series, fresh.at(-1) - state.liveSpan * 60), arrived: Date.now() });
   }
   drawFeed(fresh.length > 0);
 }
-function liveStats(s) {
+function liveStats(s, play = false) {
   const list = (k) => (s[k] || []).filter(isNum), sum = (k) => list(k).reduce((a, b) => a + b, 0), now = (k) => list(k).at(-1);
   const t = s.t || [], span = t.length ? t.at(-1) - t[0] + 1 : 0, shown = `In the last ${span < 60 ? `${span}s` : dur(span / 60)}`, fps = list("fps");
   return stats([["FPS", f0(now("fps")), "", fps.length ? `Average ${f0(sum("fps") / fps.length)}` : ""], ["PC latency", f1(now("pm_pc_latency_ms")), "ms"],
     ["GPU hotspot", f0(now("gpu_hotspot")), "°C", `CPU ${unit(f0(now("cpu_temp")), "°C")}`],
-    ["Lag spikes", f0(sum("spike")), "", shown], ["Lost packets", f0(sum("lost_packets")), "", shown]]);
+    ...(play ? [] : [["Lag spikes", f0(sum("spike")), "", shown], ["Lost packets", f0(sum("lost_packets")), "", shown]])]);
 }
 function drawFeed(changed = true) {
   const f = feed, quiet = Math.round((Date.now() - f.arrived) / 1000);
   document.getElementById("live-state").innerHTML = quiet > 10 ? `Waiting for data from ${esc(f.name)}. Last update ${quiet}s ago.` : `<span class="rating smooth">Live from ${esc(f.name)}</span>`;
   if (!changed) return;
-  const s = f.series, panels = timePanels(s, { anySpikes: true, anyLost: true }), shape = panels.map(([title, , series]) => title + series.map((l) => l.name)).join();
+  const s = f.series, panels = timePanels(s, { play: f.kind === "play", anySpikes: true, anyLost: true }), shape = panels.map(([title, , series]) => title + series.map((l) => l.name)).join();
   if (f.shape !== shape) { // a metric appeared or went away
     (f.charts || []).forEach((c) => { c.dispose(); charts.splice(charts.indexOf(c), 1); });
     f.el.innerHTML = `<div id="live-stats"></div>${panelGrid(panels)}`;
     f.charts = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, o));
     f.shape = shape;
   }
-  document.getElementById("live-stats").innerHTML = liveStats(s);
+  document.getElementById("live-stats").innerHTML = liveStats(s, f.kind === "play");
   const end = (s.t?.at(-1) || 0) * 1000, x = { min: Math.max((s.t?.[0] || 0) * 1000, end - state.liveSpan * 60000), max: end };
   f.charts.forEach((c, i) => c.setOption({ xAxis: x, series: panels[i][2] }));
 }
@@ -614,9 +621,9 @@ async function viewGames() {
   const d = await api(`/api/games?${query()}`);
   return {
     title: "Games",
-    html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Match by match"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
-      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${esc(g.game)}</h2><span class="muted small">${plural(g.count, "match", "matches")}, ${dur(g.minutes)}, last played ${day(g.last)} · <a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
-        ${summaryStats(g)}<div class="panel" style="margin-top:12px"><h3>FPS by match</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No matches in this range.")}`,
+    html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Recording by recording"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
+      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${esc(g.game)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · <a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
+        ${summaryStats(g)}<div class="panel" style="margin-top:12px"><h3>FPS by recording</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
       document.querySelectorAll("#axis button").forEach((b) => b.onclick = () => { state.gameAxis = b.dataset.v; store("gameAxis", state.gameAxis); refresh(); });
@@ -643,7 +650,7 @@ async function viewNetwork() {
   const d = await api(`/api/network?${query({ game: state.game, ...state.rules })}`), found = d.regions.filter((r) => r.finding);
   return {
     title: "Network",
-    html: `${pageHead("Network", "", filters(d.games))}
+    html: `${pageHead("Network", "", filters(d.games, true))}
       ${d.regions.length ? `${found.length ? `<div class="note">${found.map(findingText).join("")}</div>` : ""}
       <section><div class="section-head"><h2>Regions</h2><span class="muted small">A lag spike is a moment the game server goes quiet. <a href="#/help">More</a></span></div><div id="regions"></div></section>
       <section class="section"><div class="section-head"><h2>Servers</h2><div class="controls"><label class="check"><input type="checkbox" id="flagged"> Only ones to watch</label><input type="search" id="search" aria-label="Find a server" placeholder="IP, game or region"></div></div><div id="servers"></div></section>
@@ -683,10 +690,10 @@ const serverConcern = (s) => s.assessment.priority * 1e6 + (s.flag_reasons?.leng
 async function viewServer([game, ip]) {
   const d = await api(`/api/network?${query({ game, ...state.rules })}`);
   const s = d.servers.find((x) => x.server_ip === ip), a = s?.assessment, back = `<a class="back" href="#/network">← Network</a>`;
-  if (!s) return { title: ip, page: "network", html: `${pageHead(esc(ip), esc(game), filters(), back)}<p class="empty">No matches on this server in this range.</p>`, mount: bindFilters };
+  if (!s) return { title: ip, page: "network", html: `${pageHead(esc(ip), esc(game), filters(null, true), back)}<p class="empty">No matches on this server in this range.</p>`, mount: bindFilters };
   return {
     title: ip, page: "network",
-    html: `${pageHead(esc(ip), [game, s.region || "Unknown region", s.region_provider].filter(Boolean).map(esc).join(" · "), filters(), back)}
+    html: `${pageHead(esc(ip), [game, s.region || "Unknown region", s.region_provider].filter(Boolean).map(esc).join(" · "), filters(null, true), back)}
       <div class="note"><p><b>${verdict(a)}</b></p>${a.reasons.map((r) => `<p>${esc(r)}</p>`).join("")}${s.flag_reasons.map((r) => `<p>${esc(r)}</p>`).join("")}</div>
       ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
         ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", f0(s.network_metrics.ping_ms), "ms", s.network_metrics.ping_ms == null ? "Not recorded" : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
@@ -696,7 +703,7 @@ async function viewServer([game, ip]) {
       bindFilters();
       const started = { k: "start", label: "Started", l: true, html: (m) => when(m.start) };
       dataTable(document.getElementById("matches"), { rows: s.recent_matches, key: "start", link: matchLink, cols: [started, COL.pc(), { k: "minutes", label: "Length", html: (m) => dur(m.minutes) },
-        { k: "connection", label: "Connection", l: true, html: (m) => rating(m.connection) }, { k: "spikes", label: "Lag spikes", v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) }, { k: "lost_packets", label: "Lost packets", html: (m) => f0(m.lost_packets) }, COL.fps] });
+        { k: "connection", label: "Connection", l: true, opt: true, html: (m) => rating(m.connection) }, { k: "spikes", label: "Lag spikes", opt: true, v: (m) => perHour(m.spikes, m.minutes), html: (m) => every(perHour(m.spikes, m.minutes)) }, { k: "lost_packets", label: "Lost packets", opt: true, html: (m) => f0(m.lost_packets) }, COL.fps] });
       if (a.peer_matches.length) dataTable(document.getElementById("peers"), { rows: a.peer_matches, key: "start", link: matchLink, cols: [started, { k: "server_ip", label: "Server", l: true }, { k: "loss_pct", label: "Packet loss", html: (m) => `${f2(m.loss_pct)}%` }] });
     },
   };
@@ -733,7 +740,7 @@ async function viewCompare([by = "driver", game]) {
       ${mixed ? `<div class="note"><p>These rows mix matches from more than one PC. Choose a PC at the top of the page for a fair comparison.</p></div>` : ""}
       ${rows.length === 1 ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
       ${rows.length > 1 ? `<section class="panel" style="margin-bottom:16px"><h3>FPS by ${noun}</h3><div class="chart tall" id="c-compare"></div></section>` : ""}
-      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No matches in this range.")}`,
+      ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Map, mode and graphics settings aren’t recorded, so play a few similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
       const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onchange = () => { fn(el.value); refresh(); }; };
@@ -742,7 +749,7 @@ async function viewCompare([by = "driver", game]) {
       document.querySelectorAll("[data-held]").forEach((el) => el.onchange = () => { state.compare[el.dataset.held] = el.value; refresh(); });
       if (rows.length > 1) chart("c-compare", [["Average", "fps_avg"], ["1% low", "fps_1pct_low"], ["0.1% low", "fps_01pct_low"]].map(([n, k], i) => bar(n, rows.map((r) => r[k]), i)), { x: categories(rows.map((r) => r.name)), fromZero: true });
       if (rows.length) dataTable(document.getElementById("rows"), { rows, key: "first", asc: true, cols: [
-        { k: "name", label: title, l: true }, { k: "count", label: "Matches" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
+        { k: "name", label: title, l: true }, { k: "count", label: "Recordings" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
         cell("fps_avg", "Avg FPS", f0, "", true), cell("fps_1pct_low", "1% low", f0, "", true), cell("fps_01pct_low", "0.1% low", f0, "", true), cell("pc_latency_ms", "PC latency", f1, " ms", false),
         ...stutterCompareCols(),
         cell("gpu_clock_avg", "GPU clock", f0, " MHz"), cell("gpu_voltage_avg", "GPU voltage", fixed(3), " V"), cell("gpu_power_avg", "GPU power", f0, " W", false), cell("gpu_hotspot_avg", "Hotspot avg", f0, "°", false),

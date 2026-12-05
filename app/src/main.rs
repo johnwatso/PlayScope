@@ -213,34 +213,45 @@ const SECONDS_HEADER: &str = "time,server,rx_pps,tx_pps,max_rx_gap_ms,max_tx_gap
     fps_displayed,dropped_frames,gpu_busy_ms,cpu_busy_ms,display_latency_ms,present_mode,\
     gpu_voltage,gpu_mem_clock,gpu_fan_rpm,cpu_clock,cpu_clock_eff,cpu_vid_max,\
     gpu_fan_pct,gpu_memory_temp,ram_load,sensor_poll_ms,fan_1_rpm,fan_2_rpm,fan_3_rpm,fan_4_rpm,fan_5_rpm,fan_6_rpm,fan_7_rpm,fan_8_rpm";
-fn seconds_header() -> String { format!("{SECONDS_HEADER},{}", perf::STUTTER_COLUMNS) }
+fn seconds_header() -> String { format!("{SECONDS_HEADER},{},session_kind", perf::STUTTER_COLUMNS) }
 
 // Display-side numbers from PresentMon (column names differ a little between versions, so try each).
 const PM_DISPLAY_MS: &[&str] = &["pm_between_display_change_ms"];
 const PM_LATENCY: &[&str] = &["pm_display_latency", "pm_display_latency_ms", "pm_until_displayed_ms"];
 fn fps_from_ms(ms: Option<f64>) -> Option<f64> { ms.filter(|m| *m > 0.0).map(|m| 1000.0 / m) }
-fn pps_row(ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, p: &perf::Second) {
+/// A second of network numbers. Play sessions have none.
+#[derive(Clone, Copy)]
+struct Net { rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, ping: Option<Option<u32>> }
+
+fn pps_row(ip: &str, net: Option<Net>, kind: &str, p: &perf::Second) {
+    let network = net.map_or(",,,".into(), |n| format!("{},{},{},{}", n.rx, n.tx, n.gap, n.tx_gap));
     let sensors: Vec<String> = perf::SENSORS.iter().map(|k| perf::fmt1(p.sensors.get(*k).copied())).collect();
     let extra: Vec<String> = perf::SENSORS_EXTRA.iter().map(|k| perf::fmt_sensor(k, p.sensors.get(*k).copied())).collect();
     let pm = &p.pm;
     let has_pm = pm.frames > 0;
-    append("hopwatch-seconds.csv", &seconds_header(), &(format!("{},{ip},{rx},{tx},{gap},{tx_gap},{},{},{},{},{},{},{},{},{}", now_str(),
+    append("hopwatch-seconds.csv", &seconds_header(), &(format!("{},{ip},{network},{},{},{},{},{},{},{},{},{}", now_str(),
         perf::fmt1(p.fps), perf::fmt1(p.max_ms.map(|v| v as f64)), sensors.join(","),
         perf::fmt1(fps_from_ms(pm.mean(PM_DISPLAY_MS))), if has_pm { pm.dropped.to_string() } else { String::new() },
         perf::fmt1(pm.mean(&["pm_gpu_busy_ms"])), perf::fmt1(pm.mean(&["pm_cpu_busy_ms"])), perf::fmt1(pm.mean(PM_LATENCY)),
-        pm.text("pm_present_mode").unwrap_or("").replace(',', " ")) + "," + &extra.join(",") + "," + &p.stutters.csv()));
+        pm.text("pm_present_mode").unwrap_or("").replace(',', " ")) + "," + &extra.join(",") + "," + &p.stutters.csv() + "," + kind));
 }
 
 // Same second, live to InfluxDB (when push.ini is set up).
-fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, p: &perf::Second, ping: Option<Option<u32>>) {
+// A play session (no network numbers) sends session_kind="play", the "offline" server and no region.
+// session_start_unix is the match or play session's start, the timestamp of its hopwatch_match, so a quick restart is a new session.
+fn push_second(g: &str, ip: &str, net: Option<Net>, steam_app: Option<u32>, session_start: i64, p: &perf::Second) {
     use push::F::*;
     let region = ip.parse::<std::net::SocketAddr>().ok().and_then(|a| region(g, a.ip())).unwrap_or_default();
-    let mut f = vec![("rx_pps", Some(I(rx as i64))), ("tx_pps", Some(I(tx as i64))), ("max_rx_gap_ms", Some(I(gap as i64))),
-        ("max_tx_gap_ms", Some(I(tx_gap as i64))), ("stall", Some(I(stall as i64))), ("lost_packets", Some(I(lost as i64))),
-        ("fps", p.fps.map(N)), ("max_frametime_ms", p.max_ms.map(|v| N(v as f64)))];
-    if let Some(result) = ping {
-        f.push(("ping_attempt", Some(I(1))));
-        f.push(("ping_ms", result.map(|ms| N(ms as f64))));
+    let mut f = vec![("fps", p.fps.map(N)), ("max_frametime_ms", p.max_ms.map(|v| N(v as f64))),
+        ("session_kind", net.is_none().then_some(S("play"))), ("steam_appid", steam_app.map(|a| I(a as i64))),
+        ("session_start_unix", Some(I(session_start)))];
+    if let Some(n) = net {
+        f.extend([("rx_pps", Some(I(n.rx as i64))), ("tx_pps", Some(I(n.tx as i64))), ("max_rx_gap_ms", Some(I(n.gap as i64))),
+            ("max_tx_gap_ms", Some(I(n.tx_gap as i64))), ("stall", Some(I(n.stall as i64))), ("lost_packets", Some(I(n.lost as i64)))]);
+        if let Some(result) = n.ping {
+            f.push(("ping_attempt", Some(I(1))));
+            f.push(("ping_ms", result.map(|ms| N(ms as f64))));
+        }
     }
     for k in perf::all_sensors() { f.push((k, p.sensors.get(k).map(|v| N(*v)))) }
     // Every PresentMon column: mean as pm_x, worst as pm_x_max, text columns as their most common value.
@@ -264,7 +275,7 @@ fn push_second(g: &str, ip: &str, rx: u64, tx: u64, gap: u64, tx_gap: u64, stall
 const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_temp_max,gpu_hotspot_max,gpu_power_avg,gpu_driver,\
     fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,gpu_settings"; // gpu_settings held a label in versions up to 0.6.0
 const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
-fn matches_header() -> String { format!("{}{PERF_HEADER},{}", week::Match::HEADER, perf::STUTTER_COLUMNS) }
+fn matches_header() -> String { format!("{}{PERF_HEADER},{},session_kind", week::Match::HEADER, perf::STUTTER_COLUMNS) }
 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     if m.secs < 60 { return }
@@ -283,11 +294,11 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     let dropped_pct = (frames > 0).then(|| dropped as f64 * 100.0 / frames as f64);
     let stutters = p.map(|p| p.stutters).unwrap_or_default();
     let mode = p.and_then(|p| p.pm_mode("pm_present_mode")).unwrap_or_default().replace(',', " ");
-    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings},{}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
+    append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings},{},{}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
-        perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY)), stutters.csv()));
-    append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
-        m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples));
+        perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY)), stutters.csv(), m.kind()));
+    if !m.play { append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
+        m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples)); }
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
@@ -296,9 +307,19 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
         .filter_map(|(k, v)| Some((k, v?))).collect();
     let modes: Vec<(String, String)> = p.map(|p| p.pm_text_keys().into_iter().filter_map(|k| Some((format!("{k}_mode"), p.pm_mode(&k)?))).collect())
         .unwrap_or_default();
+    // A play session leaves out every network number. Online matches send them, and no session_kind, as before.
+    let network = if m.play { vec![] } else { vec![
+        ("stalls", Some(I(m.stalls as i64))), ("worst_stall_ms", Some(I(m.worst_ms as i64))), ("loss_events", Some(I(m.loss_events as i64))),
+        ("lost_packets", Some(I(m.lost as i64))), ("rx_packets", Some(I(m.rx_packets as i64))),
+        ("ping_attempts", Some(I(m.ping_attempts as i64))), ("ping_samples", Some(I(m.ping_samples as i64))),
+        ("ping_sum_ms", Some(I(m.ping_sum_ms as i64))),
+        ("network_health_samples", Some(I(m.health_samples as i64))),
+        ("network_healthy_samples", Some(I(m.healthy_samples as i64))),
+        ("network_health_version", Some(I(1))),
+    ] };
     pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region)], &[
-        ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))), ("stalls", Some(I(m.stalls as i64))),
-        ("worst_stall_ms", Some(I(m.worst_ms as i64))), ("loss_events", Some(I(m.loss_events as i64))), ("lost_packets", Some(I(m.lost as i64))),
+        ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))),
+        ("session_kind", m.play.then_some(S("play"))), ("steam_appid", m.steam_app.map(|a| I(a as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
         ("cpu_temp_max", peak("cpu_temp").map(N)), ("gpu_temp_max", peak("gpu_temp").map(N)), ("gpu_hotspot_max", peak("gpu_hotspot").map(N)),
         ("gpu_power_avg", gpu_power.map(N)), ("gpu_driver", (!driver.is_empty()).then_some(S(&driver))), ("gpu", (!gpu.is_empty()).then_some(S(&gpu))),
@@ -306,13 +327,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
         ("pm_dropped", (frames > 0).then_some(I(dropped as i64))), ("dropped_pct", dropped_pct.map(N)),
         ("end_unix", Some(I(start_unix + m.secs as i64))),
         ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
-        ("rx_packets", Some(I(m.rx_packets as i64))),
-        ("ping_attempts", Some(I(m.ping_attempts as i64))), ("ping_samples", Some(I(m.ping_samples as i64))),
-        ("ping_sum_ms", Some(I(m.ping_sum_ms as i64))),
-        ("network_health_samples", Some(I(m.health_samples as i64))),
-        ("network_healthy_samples", Some(I(m.healthy_samples as i64))),
-        ("network_health_version", Some(I(1))),
-    ].into_iter().chain(sensor_avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
+    ].into_iter().chain(network).chain(sensor_avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(avgs.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
      .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .chain(stutters.fields().into_iter().map(|(k, n)| (k, Some(I(n as i64)))))
@@ -370,13 +385,14 @@ struct Screen {
 }
 
 impl Screen {
-    /// The game in front, or the last one that was for as long as it runs.
-    fn find(&mut self, processes: &HashMap<u32, String>, steam: &steam::Catalog) {
+    /// The game in front, or the last one that was for as long as it runs. A program chosen for play sessions counts too.
+    fn find(&mut self, processes: &HashMap<u32, String>, steam: &steam::Catalog, choices: &[settings::PlayGame]) {
         let front = overlay::front_process();
         let before = self.game.as_ref().map(|g| g.0);
         if self.game.as_ref().is_some_and(|(pid, exe, _)| processes.get(pid) != Some(exe)) { self.game = None }
         if self.game.as_ref().map(|g| g.0) != Some(front) {
-            if let (Some(exe), Some(game)) = (processes.get(&front), game_of(front, processes, steam)) { self.game = Some((front, exe.clone(), game)) }
+            let chosen = || choice_for(front, processes, steam, choices).filter(|(_, tool)| !tool).map(|(p, _)| p.game);
+            if let (Some(exe), Some(game)) = (processes.get(&front), game_of(front, processes, steam).or_else(chosen)) { self.game = Some((front, exe.clone(), game)) }
         }
         if self.game.as_ref().map(|g| g.0) != before { self.session = None; self.latest = Default::default() }
     }
@@ -410,19 +426,59 @@ impl Screen {
     }
 }
 
-// Once a second: pick the busiest public endpoint of a running game.
+/// The games chosen for play sessions, as last read from the settings.
+static PLAY_CHOICES: Mutex<Vec<settings::PlayGame>> = Mutex::new(Vec::new());
+
+/// The chosen game a process belongs to, and whether it is one of the tools a game ships beside it (its launcher and so on).
+fn choice_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog, choices: &[settings::PlayGame]) -> Option<(week::Playing, bool)> {
+    let exe = processes.get(&pid)?;
+    let lower = exe.to_lowercase();
+    let path = || steam::process_path(pid);
+    for choice in choices {
+        if let settings::PlayGame::Program { exe: wanted, name } = choice {
+            if *wanted == lower {
+                let steam_app = path().and_then(|p| steam.app_for_path(&p).and_then(|g| g.1));
+                return Some((week::Playing { pid, exe: exe.clone(), game: name.clone(), steam_app, choice: choice.key() }, false))
+            }
+        }
+    }
+    if !choices.iter().any(|c| matches!(c, settings::PlayGame::Steam { .. })) { return None }
+    let path = path()?;
+    let (game, app) = steam.app_for_path(&path)?;
+    let choice = choices.iter().find(|c| matches!(c, settings::PlayGame::Steam { app: a, .. } if Some(*a) == app))?;
+    Some((week::Playing { pid, exe: exe.clone(), game: game.into(), steam_app: app, choice: choice.key() }, steam::is_tool(&lower)))
+}
+
+/// Starts measuring a new match or play session on the game's process.
+fn start_recording(m: &week::Match, pid: u32, fps_reported: &mut Option<perf::FpsProblem>, screen: &mut Screen) -> perf::Session {
+    let label = format!("{} {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"), m.game);
+    RESTART_FPS.store(false, Ordering::Relaxed);
+    *fps_reported = None;
+    { let mut notice = FPS_NOTICE.lock().unwrap(); if !notice.fixing { notice.text.clear() } }
+    screen.session = None; // first: both use the same trace
+    perf::Session::start(&exe_dir(), &data_dir(), pid, &label)
+}
+
+/// Back to waiting, as after a match.
+fn reset_status(s: &mut Status) {
+    let (error, push, on_screen) = (s.error, std::mem::take(&mut s.push), s.on_screen);
+    *s = Status { error, push, recent: recent_matches(), on_screen, ..Default::default() };
+}
+
+// Once a second: a chosen game's play session, or else the busiest public endpoint of a running game.
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut probe = ping::Probe::new();
     let mut steam = steam::Catalog::default();
     let mut last_logged: Option<(String, IpAddr, u16)> = None;
     let mut streak: (Option<(String, IpAddr, u16)>, u32) = (None, 0);
-    let mut current: Option<week::Match> = None;
+    let mut current: Option<week::Match> = None; // the match or play session being recorded
     let mut pruned_at: Option<Instant> = None;
     let mut match_seen = Instant::now(); // last second the match server was the busy endpoint
     let mut perf_s: Option<perf::Session> = None; // FPS + sensors for the current match
     let mut start_unix = 0i64;
     let mut fps_reported: Option<perf::FpsProblem> = None;
     let mut screen = Screen::default();
+    let mut play = week::PlayTracker::default();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
@@ -433,7 +489,10 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         let snap: Vec<_> = counts.lock().unwrap().drain().collect();
         steam.refresh();
         let processes = process_names();
-        screen.find(&processes, &steam);
+        let choices = PLAY_CHOICES.lock().unwrap().clone();
+        screen.find(&processes, &steam, &choices);
+        let front = choice_for(overlay::front_process(), &processes, &steam, &choices).filter(|(_, tool)| !tool).map(|(game, _)| game);
+        let changes = play.step(front, |pid, exe| processes.get(&pid).is_some_and(|e| e == exe), |key| choices.iter().any(|c| c.key() == key));
         let mut this_second = None;
         // Cache only within this sample: PIDs can be reused after a game exits,
         // and a previously unknown process can become identifiable after a catalog refresh.
@@ -443,13 +502,54 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         for (k, (rx, tx, gap, tx_gap)) in snap {
             rxtx.insert(k, (rx, tx, gap, tx_gap));
             let pkts = rx + tx;
-            let game = names.entry(k.pid).or_insert_with(|| game_of(k.pid, &processes, &steam)).clone();
+            // Chosen games are recorded as play sessions, so their traffic never makes a match.
+            let game = names.entry(k.pid).or_insert_with(|| if choice_for(k.pid, &processes, &steam, &choices).is_some() { None } else { game_of(k.pid, &processes, &steam) }).clone();
             if let Some(g) = game {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
             }
         }
         let mut s = status.lock().unwrap();
         s.push = pusher().state.lock().unwrap().clone();
+        for change in changes {
+            match change {
+                week::PlayChange::Ended(p) => {
+                    log_line(&format!("{:<17} play session ended", p.game));
+                    if let Some(m) = current.take_if(|m| m.play) { finish_match(m, perf_s.take(), start_unix) }
+                    reset_status(&mut s);
+                }
+                week::PlayChange::Started(p) => {
+                    log_line(&format!("{:<17} play session", p.game));
+                    probe.stop();
+                    if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix) }
+                    let mut m = week::Match::play(now_str(), &p.game);
+                    m.steam_app = p.steam_app;
+                    perf_s = Some(start_recording(&m, p.pid, &mut fps_reported, &mut screen));
+                    start_unix = chrono::Utc::now().timestamp();
+                    current = Some(m);
+                    (streak, last_logged) = ((None, 0), None);
+                    reset_status(&mut s);
+                    s.game = Some(p.game);
+                    s.live = Some(ui::Live { play: true, ..Default::default() });
+                }
+            }
+        }
+        if let Some(m) = current.as_mut().filter(|m| m.play) {
+            let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
+            if let Some(p) = perf_s.as_mut() { watch_fps(p, &mut fps_reported) }
+            pps_row(week::OFFLINE, None, m.kind(), &ps);
+            push_second(&m.game, week::OFFLINE, None, m.steam_app, start_unix, &ps);
+            m.add_play();
+            this_second = Some(readings(ps.fps, &ps.sensors));
+            let live = s.live.get_or_insert_with(Default::default);
+            live.play = true;
+            live.seconds = m.secs;
+            live.fps = ps.fps;
+            live.low = perf_s.as_ref().filter(|p| p.frames.n > 500).and_then(|p| p.frames.low_fps(1.0));
+            live.gpu_temp = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")).copied();
+            live.cpu_temp = ps.sensors.get("cpu_temp").copied();
+            live.chart.push(ps.fps);
+            if live.chart.len() > ui::CHART_SECONDS { live.chart.remove(0); }
+        } else {
         match best {
             Some((g, k, pkts)) => {
                 // Log only once it has been the busy endpoint for 3s straight at 20+ pkt/s, so brief
@@ -467,20 +567,16 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     // A new server means a new match.
                     if current.as_ref().map_or(true, |m| m.game != g || m.server != ip) {
                         if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix); s.recent = recent_matches(); }
-                        current = Some(week::Match::new(now_str(), &g, ip.clone()));
+                        let mut m = week::Match::new(now_str(), &g, ip.clone());
+                        m.steam_app = steam.app_id(&g);
                         probe.start(k.ip);
-                        let label = format!("{} {g}", chrono::Local::now().format("%Y-%m-%d %H%M%S"));
-                        RESTART_FPS.store(false, Ordering::Relaxed);
-                        fps_reported = None;
-                        { let mut notice = FPS_NOTICE.lock().unwrap(); if !notice.fixing { notice.text.clear() } }
-                        screen.session = None; // first: both use the same trace
-                        perf_s = Some(perf::Session::start(&exe_dir(), &data_dir(), k.pid, &label));
+                        perf_s = Some(start_recording(&m, k.pid, &mut fps_reported, &mut screen));
+                        current = Some(m);
                         start_unix = chrono::Utc::now().timestamp();
                         s.live = Some(ui::Live { event: "No lag spikes or lost packets so far".into(), ..Default::default() });
                     }
                     let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
                     if let Some(p) = perf_s.as_mut() { watch_fps(p, &mut fps_reported) }
-                    pps_row(&ip, rx, tx, gap, tx_gap, &ps);
                     match_seen = Instant::now();
                     let m = current.as_mut().unwrap();
                     let (stalls, lost) = (m.stalls, m.lost);
@@ -488,7 +584,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let probe_results = probe.poll();
                     for result in &probe_results { m.add_probe(*result); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
-                    push_second(&g, &ip, rx, tx, gap, tx_gap, week::is_stall(rx, gap), m.lost - lost, &ps, probe_results.last().copied());
+                    let net = Net { rx, tx, gap, tx_gap, stall: week::is_stall(rx, gap), lost: m.lost - lost, ping: probe_results.last().copied() };
+                    pps_row(&ip, Some(net), m.kind(), &ps);
+                    push_second(&g, &ip, Some(net), m.steam_app, start_unix, &ps);
                     let t = chrono::Local::now().format("%H:%M:%S");
                     this_second = Some(readings(ps.fps, &ps.sensors));
                     let live = s.live.get_or_insert_with(Default::default);
@@ -518,11 +616,11 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 if s.last_traffic.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) {
                     probe.stop();
                     if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix) }
-                    let (error, push) = (s.error, std::mem::take(&mut s.push));
-                    *s = Status { error, push, recent: recent_matches(), on_screen: s.on_screen, ..Default::default() }; // left the match / closed the game
+                    reset_status(&mut s); // left the match / closed the game
                     names.clear();
                 }
             }
+        }
         }
         drop(s); // starting PresentMon takes a moment
         // Between matches the last one stays open for a while, so look without adding to it.
@@ -552,8 +650,15 @@ fn minutes(m: f64) -> String {
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
 }
 
+fn network_text(m: &week::Recent) -> String { if m.play { "Play session".into() } else { spikes(m.stalls) } }
 fn spikes(n: u64) -> String { match n { 0 => "No lag spikes".into(), 1 => "1 lag spike".into(), n => format!("{n} lag spikes") } }
 fn matches(n: usize) -> String { if n == 1 { "1 match".into() } else { format!("{n} matches") } }
+/// "3 matches", "1 play session" or "2 matches, 1 play session".
+fn sessions<'a>(list: impl IntoIterator<Item = &'a week::Recent>) -> String {
+    let (plays, online) = list.into_iter().fold((0, 0), |(p, o), m| if m.play { (p + 1, o) } else { (p, o + 1) });
+    let plays = match plays { 0 => None, 1 => Some("1 play session".to_string()), n => Some(format!("{n} play sessions")) };
+    match (online, plays) { (0, Some(p)) => p, (n, None) => matches(n), (n, Some(p)) => format!("{}, {p}", matches(n)) }
+}
 
 /// The latest session, and each game with its picture from Steam.
 fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
@@ -562,20 +667,22 @@ fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
     let total = |list: &mut dyn Iterator<Item = &week::Recent>| minutes(list.map(|m| m.minutes).sum());
     let recap = session.last().map(|first| ui::Recap {
         when: when(&first.start).split(' ').next().map(|day| format!("Last session · {day}")).unwrap_or_default(),
-        summary: format!("{}, {}", matches(session.len()), total(&mut session.iter())),
+        summary: format!("{}, {}", sessions(session), total(&mut session.iter())),
         fps: week::average_fps(session),
-        spikes: session.iter().map(|m| m.stalls).sum(),
-        smooth: session.iter().filter(|m| m.stalls == 0).count(),
+        // Play sessions have no network to judge.
+        spikes: session.iter().filter(|m| !m.play).map(|m| m.stalls).sum(),
+        smooth: session.iter().filter(|m| !m.play && m.stalls == 0).count(),
+        network: session.iter().any(|m| !m.play),
     });
     let mut steam = steam::Catalog::default();
     steam.refresh();
     let shelf = week::by_game(recent).into_iter().take(ui::GAMES).map(|(game, list)| ui::Game {
         name: game.into(),
-        summary: format!("{} · {}", matches(list.len()), total(&mut list.iter().copied())),
+        summary: format!("{} · {}", sessions(list.iter().copied()), total(&mut list.iter().copied())),
         fps: week::average_fps(list.iter().copied()),
         art: steam.artwork(game),
-        matches: list.iter().take(ui::SQUARES).rev().map(|m| (m.stalls == 0,
-            format!("{} · {}{} · {}", when(&m.start), minutes(m.minutes), m.fps.map_or(String::new(), |f| format!(" · {f:.0} fps")), spikes(m.stalls)))).collect(),
+        matches: list.iter().take(ui::SQUARES).rev().map(|m| ((!m.play).then_some(m.stalls == 0),
+            format!("{} · {}{} · {}", when(&m.start), minutes(m.minutes), m.fps.map_or(String::new(), |f| format!(" · {f:.0} fps")), network_text(m)))).collect(),
     }).collect();
     (recap, shelf)
 }
@@ -633,9 +740,10 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps:
     let (recap, shelf) = history.unwrap_or_default();
     let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
         (true, ..) => (Tone::Bad, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
+        (_, Some(g), Some(l)) if l.play => (Tone::Good, g.clone(), "Play session".into()),
         (_, Some(g), Some(_)) => (Tone::Good, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
         (_, Some(g), None) => (Tone::Warn, g.clone(), "Waiting for a match to start".into()),
-        (_, None, _) => (Tone::Quiet, "Ready".into(), "Play an online match and it is recorded here.".into()),
+        (_, None, _) => (Tone::Quiet, "Ready".into(), "Play an online match, or a game chosen in Settings, and it is recorded here.".into()),
     };
     let upload = match (s.push.enabled, s.push.error.is_empty(), s.push.queued) {
         (false, ..) => (Tone::Quiet, "Saved on this PC".into()),
@@ -649,13 +757,13 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps:
         recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard,
         fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
         setup, idle, history: open,
-        week: match s.recent.len() { 0 => String::new(), 1 => format!("1 match in 7 days · {total}"), n => format!("{n} matches in 7 days · {total}") },
+        week: if s.recent.is_empty() { String::new() } else { format!("{} in 7 days · {total}", sessions(&s.recent)) },
         recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
             game: m.game.clone(),
             when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
             fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
-            network: spikes(m.stalls),
-            network_color: if m.stalls > 0 { Tone::Warn } else { Tone::Quiet },
+            network: network_text(m),
+            network_color: if m.stalls > 0 && !m.play { Tone::Warn } else { Tone::Quiet },
         }).collect(),
     }
 }
@@ -692,6 +800,8 @@ fn settings_form() -> settings::Form {
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
         // Another server has another dashboard.
         dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
+        // Chosen games are saved as they are added and removed.
+        play: PLAY_CHOICES.lock().unwrap().clone(),
     }
 }
 
@@ -740,6 +850,76 @@ fn switch_overlay(on: bool) {
             settings_message(&error)
         }
     }
+}
+
+/// The installed Steam games offered in Settings, in the order shown.
+static STEAM_GAMES: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+
+fn fill_play(play: &[settings::PlayGame]) {
+    let mut steam = steam::Catalog::default();
+    steam.refresh();
+    let offered: Vec<(u32, String)> = steam.installed().into_iter()
+        .filter(|(app, _)| !play.iter().any(|g| matches!(g, settings::PlayGame::Steam { app: a, .. } if a == app))).collect();
+    let names: Vec<String> = offered.iter().map(|g| g.1.clone()).collect();
+    ui::show_play(SETTINGS_WINDOW.load(Ordering::Relaxed), &names, &play.iter().map(|g| g.label()).collect::<Vec<_>>());
+    *STEAM_GAMES.lock().unwrap() = offered;
+}
+
+/// Adding or removing a game works at once, like the overlay's switch. Everything else in the form still waits for Save.
+fn change_play(change: impl FnOnce(&mut Vec<settings::PlayGame>) -> Result<String, String>) -> bool {
+    let path = data_dir().join("push.ini");
+    let saved = match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(settings::Form::parse(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(settings::Form::default()),
+        Err(e) => Err(format!("Could not read settings: {e}")), // saving now would lose them
+    };
+    let result = saved.and_then(|mut form| {
+        let message = change(&mut form.play)?;
+        form.save(&path)?;
+        *PLAY_CHOICES.lock().unwrap() = form.play.clone();
+        fill_play(&form.play);
+        Ok(message)
+    });
+    settings_message(result.as_ref().unwrap_or_else(|e| e));
+    result.is_ok()
+}
+
+fn add_play(game: settings::PlayGame) -> bool {
+    let name = game.name().to_string();
+    change_play(|list| settings::add_play(list, game).map(|_| format!("{name} is recorded as play sessions from now on, starting the next time it is in front.")))
+}
+
+fn add_steam_game() {
+    let index = unsafe { Rcombo_box_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "play.steam")) };
+    let chosen = usize::try_from(index).ok().and_then(|i| STEAM_GAMES.lock().unwrap().get(i).cloned());
+    match chosen.and_then(|(app, name)| settings::PlayGame::steam(app, &name)) {
+        Some(game) => { add_play(game); }
+        None => settings_message("Choose a Steam game first."),
+    }
+}
+
+fn add_program_game() {
+    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    let text = |name| unsafe {
+        let ptr = Rtext_input_get_text(widget_find(window, name));
+        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+    };
+    match settings::PlayGame::program(&text("play.exe"), &text("play.name")) {
+        Ok(game) => if add_play(game) {
+            for name in ["play.exe", "play.name"] { unsafe { Rtext_input_set_text(widget_find(window, name), cstr("").as_ptr()) } }
+        },
+        Err(error) => settings_message(&error),
+    }
+}
+
+fn remove_play_game() {
+    let index = unsafe { Rlist_view_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "play.list")) };
+    let Ok(index) = usize::try_from(index) else { settings_message("Choose a game in the list first."); return };
+    let _ = change_play(|list| {
+        if index >= list.len() { return Err("Choose a game in the list first.".into()) }
+        let game = list.remove(index);
+        Ok(format!("{} is no longer recorded as play sessions. A session already running ends now.", game.name()))
+    });
 }
 
 /// Whether PlayScope starts at sign-in. None for a copy outside Program Files, which can't.
@@ -873,6 +1053,7 @@ fn show_settings() {
             }
         };
         fill_settings(&form);
+        fill_play(&form.play);
         ui::show_autostart(window, autostart_state());
         if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
             // Why uploads aren't working, if they aren't.
@@ -978,6 +1159,7 @@ fn main() {
     regions::start_refresh(&data_dir());
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
+    *PLAY_CHOICES.lock().unwrap() = saved_settings().play;
     let trace = start_trace(counts.clone()).ok();
     status.lock().unwrap().error = trace.is_none();
     { let s = status.clone(); std::thread::spawn(move || sampler(counts, s)); }
@@ -1026,6 +1208,9 @@ fn main() {
         action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
         action_bind("setup.skip", |_, _| skip_setup());
         action_bind("fps.fix", |_, _| fix_fps());
+        action_bind("play.add_steam", |_, _| add_steam_game());
+        action_bind("play.add_program", |_, _| add_program_game());
+        action_bind("play.remove", |_, _| remove_play_game());
         if !exe_dir().join("PresentMon.exe").exists() {
             FPS_NOTICE.lock().unwrap().text = format!("FPS isn't being recorded. {}", perf::FpsProblem::Missing);
         }
@@ -1046,6 +1231,7 @@ fn main() {
                 overlay_read = Some(Instant::now());
                 // Missing or unreadable for a moment, as while an editor replaces it, mustn't change anything.
                 if let Some(form) = read_settings() { saved = form }
+                *PLAY_CHOICES.lock().unwrap() = saved.play.clone();
                 OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
                 main_window.set_look(look(&saved)); // Windows may have changed as well
                 let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };

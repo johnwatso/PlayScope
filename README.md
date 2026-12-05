@@ -1,6 +1,6 @@
 # PlayScope
 
-PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs. It also shows frame stutters separately from connection lag, with possible causes when the frame data supports them.
+PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. You can also choose single-player games to record as play sessions. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs. It also shows frame stutters separately from connection lag, with possible causes when the frame data supports them.
 
 <img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
 
@@ -27,7 +27,7 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
 3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, and it says whether it connected.
 
-Now play an online match. Steam games are recognised automatically. Repeat on each gaming PC, giving each its own name.
+Now play an online match. Steam games are recognised automatically. For single-player games, choose them under **Single-player games** in the Windows app’s settings. Repeat on each gaming PC, giving each its own name.
 
 <img src="docs/window.png" width="440" alt="The PlayScope window during a match: FPS, temperatures, ping, lag spikes and recent matches">
 

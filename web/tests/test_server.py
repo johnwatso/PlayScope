@@ -393,9 +393,9 @@ class PcTests(unittest.TestCase):
             (0, 0, "1.1.1.1:1", 1, {}), (5, 0, "2.2.2.2:1", 2, {}), (8, 0, "2.2.2.2:1", 3, {}), (8, 1, "2.2.2.2:1", 99, {"pc": "Other"}), (8, 1, "2.2.2.2:1", 4, {"pc": "LUMI"})]]
         with patch.object(server, "DEFAULT_PC", "Lumi"), patch.object(server, "flux", side_effect=lambda _: [dict(r) for r in rows]), \
                 patch.object(server.time, "time", return_value=1796083682):
-            self.assertEqual(server.live_series("Lumi", 10, 0), {"server": "2.2.2.2:1", "series": {"fps": [3, 4], "t": [1796083680, 1796083681], "spike": [0, 0], "pc_freeze": [0, 0]}})
+            self.assertEqual(server.live_series("Lumi", 10, 0), {"server": "2.2.2.2:1", "session_kind": "match", "game": None, "session_start_unix": None, "series": {"fps": [3, 4], "t": [1796083680, 1796083681], "session_kind": ["match", "match"], "spike": [0, 0], "pc_freeze": [0, 0]}})
             self.assertEqual(server.live_series("Lumi", 10, 1796083680)["series"]["fps"], [4])
-            self.assertEqual(server.live_series("Nobody", 10, 0), {"server": None, "series": {}})
+            self.assertEqual(server.live_series("Nobody", 10, 0), {"server": None, "session_kind": None, "game": None, "session_start_unix": None, "series": {}})
 
     def test_names_that_look_like_numbers_stay_text(self):
         import io

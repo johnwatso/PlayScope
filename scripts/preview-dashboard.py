@@ -24,11 +24,11 @@ rnd = random.Random(7)
 MATCHES, SECONDS = [], []
 PCS = {"Desk": dict(gpu="AMD Radeon RX 9070 XT", cpu="AMD Ryzen 7 9800X3D", speed=1.0, hot=76),
        "Living room": dict(gpu="NVIDIA GeForce RTX 4070", cpu="AMD Ryzen 5 7600", speed=0.72, hot=70)}
-GAMES = {"The Finals": 190, "Counter-Strike 2": 310, "Apex Legends": 225}
+GAMES = {"The Finals": 190, "Counter-Strike 2": 310, "Apex Legends": 225, "Microsoft Flight Simulator": 70}
 iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
+def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool = False) -> int:
     """Adds one match and its seconds. Returns when it ended."""
     spec, length = PCS[pc], rnd.randint(11, 19) * 60
     base = GAMES[game] * spec["speed"] * (0.95 if old else 1) * rnd.uniform(0.87, 1.07)
@@ -68,6 +68,12 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
     if not old:
         MATCHES[-1].update(stutter_version=1, **{k: sum(s[k] for s in secs) for k in
             ("stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")})
+    if offline:
+        MATCHES[-1].update(session_kind="play", server="offline", region="")
+        server.recordings.clean(MATCHES[-1])
+        for row in secs:
+            row.update(session_kind="play", server="offline", region="")
+            server.recordings.clean(row)
     SECONDS.extend(secs)
     return start + length
 
@@ -75,10 +81,10 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool) -> int:
 evening = datetime.datetime.now().replace(hour=19, minute=40, second=0, microsecond=0)
 for days, pc, games, count in [(21, "Desk", ["Apex Legends"], 4), (18, "Living room", ["The Finals"], 3), (15, "Desk", ["The Finals"], 6),
                                (12, "Desk", ["Counter-Strike 2"], 5), (9, "Living room", ["Apex Legends"], 4), (6, "Desk", ["The Finals", "Apex Legends"], 6),
-                               (4, "Desk", ["Counter-Strike 2"], 4), (2, "Living room", ["The Finals"], 5), (1, "Desk", ["The Finals"], 7)]:
+                               (4, "Desk", ["Counter-Strike 2"], 4), (3, "Desk", ["Microsoft Flight Simulator"], 1), (2, "Living room", ["The Finals"], 5), (1, "Desk", ["The Finals"], 7)]:
     t = int((evening - datetime.timedelta(days=days)).timestamp()) + rnd.randint(0, 50) * 60
     for n in range(count):
-        t = play(t, pc, games[n * len(games) // count], rough=rnd.random() < 0.12, old=days > 10) + rnd.randint(90, 300)
+        t = play(t, pc, games[n * len(games) // count], rough=rnd.random() < 0.12, old=days > 10, offline=games[n * len(games) // count] == "Microsoft Flight Simulator") + rnd.randint(90, 300)
 
 
 def flux(query: str) -> list[dict]:
