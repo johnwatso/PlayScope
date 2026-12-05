@@ -10,6 +10,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - Turn game artwork on or off on the dashboard's new **Settings** page, which replaces **Updates** at the bottom of each page and also holds the update settings. The choice applies to everyone using the dashboard. `GAME_ARTWORK=false` in `.env` still keeps artwork off whatever is chosen there.
 
+### 🐛 Bug fixes
+
+- The Windows app's update window shows what's new in readable colours in both dark and light Windows themes. Before, the text could be hard or impossible to read in dark mode.
+
 ## 0.9.0 - 2026-12-05
 
 PlayScope 0.9.0 records display settings and FreeSync status, adds game artwork, single-player play sessions, frame stutter counts and light themes, and makes the in-game overlay show whenever a game is running.

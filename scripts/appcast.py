@@ -51,6 +51,30 @@ def notes_html(notes: str) -> str:
     return "\n".join(out + ["</ul>"] * in_list)
 
 
+# WinSparkle shows the notes in a web view whose background can follow the dark Windows theme while the text stays black,
+# so the page sets both itself. Without prefers-color-scheme support (the older Internet Explorer view) it stays light.
+NOTES_STYLE = """
+html { background: #ffffff; color: #1b1b1b; }
+body { font: 14px/1.45 "Segoe UI", system-ui, sans-serif; margin: 12px 16px; }
+h3 { font-size: 15px; margin: 16px 0 4px; }
+ul { margin: 4px 0; padding-left: 20px; }
+li { margin: 3px 0; }
+a { color: #0a5cc2; }
+code { font: 13px Consolas, monospace; background: #eeeeee; padding: 0 3px; border-radius: 3px; }
+@media (prefers-color-scheme: dark) {
+  html { background: #202020; color: #e8e8e8; }
+  a { color: #75b6ff; }
+  code { background: #333333; }
+}
+"""
+
+
+def notes_page(body: str) -> str:
+    """The notes as a whole page with its own colours, readable in both Windows themes."""
+    return ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
+            f"<style>{NOTES_STYLE}</style></head><body>\n{body}\n</body></html>")
+
+
 def feed(version: str, url: str, signature: str, length: int, notes: str) -> str:
     # /S installs without questions, keeping the parts already chosen; /UPDATE starts PlayScope again afterwards.
     return f"""<?xml version="1.0" encoding="utf-8"?>
@@ -77,7 +101,7 @@ def main(args):
     if public_key(key) != expected:
         sys.exit("This key does not match PUBLIC_KEY in app/src/updates.rs. Installed copies would refuse the update.")
     notes = changelog.section((changelog.ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version)
-    print(feed(version, f"{DOWNLOADS}/v{version}/{installer.name}", sign(key, installer), installer.stat().st_size, notes_html(notes)), end="")
+    print(feed(version, f"{DOWNLOADS}/v{version}/{installer.name}", sign(key, installer), installer.stat().st_size, notes_page(notes_html(notes))), end="")
 
 
 if __name__ == "__main__":

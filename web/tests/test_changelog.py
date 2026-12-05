@@ -35,5 +35,14 @@ class Changelog(unittest.TestCase):
                          '<h3>🐛 Bug fixes</h3>\n<ul>\n<li><a href="https://e.com">x</a></li>\n</ul>')
 
 
+    def test_update_window_notes_set_their_own_colours_for_both_themes(self):
+        page = appcast.notes_page("<p>New.</p>")
+        self.assertTrue(page.startswith("<!DOCTYPE html>") and "<body>\n<p>New.</p>\n</body>" in page)
+        light, dark = page.split("@media (prefers-color-scheme: dark)")
+        for part in (light, dark):
+            self.assertRegex(part, r"html \{ background: #[0-9a-f]{6}; color: #[0-9a-f]{6}; \}")
+        self.assertIn('content="light dark"', page)
+
+
 if __name__ == "__main__":
     unittest.main()
