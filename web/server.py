@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import regions
 import stutters
 import recordings
+import artwork
 
 
 def secret(name: str) -> str:
@@ -51,6 +52,7 @@ LIVE_WINDOW = int(os.environ.get("LIVE_WINDOW_S", "60"))  # newest row younger t
 DEFAULT_PC = os.environ.get("DEFAULT_PC_NAME", "").strip() or "Gaming PC"  # name for rows uploaded before PCs were tagged
 STATIC = Path(__file__).parent / "static"
 DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
+ARTWORK = artwork.Cache(DATA / "artwork", enabled=os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no"))
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -182,6 +184,8 @@ def normalise(m: dict) -> dict:
     sent = m.get("profile")
     m["profile"] = str((sent if m.get("tuning_source") == "manual" else None) or tuning_label(m) or sent or "unlabelled")
     regions.enrich(m)
+    m["steam_appid"] = artwork.app_id(m.get("steam_appid"))
+    m["artwork_url"] = ARTWORK.url(m["steam_appid"])
     return recordings.clean(m)
 
 
@@ -399,6 +403,8 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
     for k, g in groups.items():
         row = dict(zip(keys, k))
         row.update(summary(g))
+        art = next((m for m in sorted(g, key=lambda m: -m["start"]) if m.get("artwork_url")), {})
+        row["artwork_url"] = art.get("artwork_url")
         row["first"] = min(m["start"] for m in g)
         row["last"] = max(m["start"] for m in g)
         row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"]] for m in g]
@@ -481,6 +487,8 @@ def live() -> dict:
     for r in newest.values():
         regions.enrich(r)
         recordings.clean(r)
+        r["steam_appid"] = artwork.app_id(r.get("steam_appid"))
+        r["artwork_url"] = ARTWORK.url(r["steam_appid"])
     return {"pcs": [{"name": name, "now": r, "history": history.get(name, [])} for name, r in sorted(newest.items())]}
 
 
@@ -837,7 +845,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
-            if u.path == "/api/network":
+            if u.path.startswith("/artwork/steam/"):
+                value = u.path.removeprefix("/artwork/steam/")
+                app = artwork.app_id(value[:-4]) if value.endswith(".jpg") else None
+                if app is None or not ARTWORK.enabled:
+                    return self.send(404, b"Artwork not available", "text/plain")
+                data = ARTWORK.read(app)
+                return self.send(200, data or artwork.PLACEHOLDER, "image/jpeg" if data else "image/svg+xml", "private, max-age=86400" if data else "private, max-age=5")
+            elif u.path == "/api/network":
                 minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
                 spikes = max(1.0, min(1000000.0, float(p.get("spikes", [ROUGH_SPIKES])[0])))
                 loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))

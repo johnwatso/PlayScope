@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 os.environ["CONNECT_BUTTON"] = "false"
+os.environ.setdefault("PLAYSCOPE_DATA_DIR", str(Path(tempfile.gettempdir()) / "playscope-dashboard-preview"))
 sys.path.insert(0, str(Path(__file__).parents[1] / "web"))
 import server
 
@@ -74,6 +75,10 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool =
         for row in secs:
             row.update(session_kind="play", server="offline", region="")
             server.recordings.clean(row)
+    app = {"The Finals": 2073850, "Counter-Strike 2": 730, "Apex Legends": 1172470, "Microsoft Flight Simulator": 1250410}[game]
+    MATCHES[-1]["steam_appid"] = app
+    for row in secs:
+        row["steam_appid"] = app
     SECONDS.extend(secs)
     return start + length
 

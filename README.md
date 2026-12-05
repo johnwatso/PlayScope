@@ -41,6 +41,8 @@ Both parts update themselves once a day. You can turn that off in the Windows ap
 
 Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: at the bottom of each dashboard page, and in the Windows app's settings.
 
+Game thumbnails are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
+
 ## More
 
 - [Windows app](docs/windows-app.md): settings, files, graphics card settings, and fixes when a game, FPS or sensors are missing

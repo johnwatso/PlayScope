@@ -60,7 +60,15 @@ The first start makes up the database's password and admin token, then creates a
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
 - Anyone who can open it can see the upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
 - The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
-- The web page loads nothing from other sites. The server asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+- The web page loads nothing from other sites. The server downloads game thumbnails from Steam unless `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+
+## Game artwork
+
+Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Older recordings without one, non-Steam games and games without available art show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
+
+The server downloads thumbnails over HTTPS from Steam’s image service and serves them locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume, refreshed after 30 days and limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
+
+To disable downloads and show initials instead, set `GAME_ARTWORK=false` in `.env` and recreate the web container with `docker compose up -d`. This needs the updated `compose.yaml`; run the README’s install command again or replace the Compose file first. It does not delete cached files.
 
 ## Play sessions
 

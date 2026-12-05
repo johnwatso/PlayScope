@@ -40,14 +40,6 @@ The Windows app has an optional overlay of its own, with CPU, GPU and FPS.
 - Add 1% low, ping and packet loss, with a choice of what appears, where and how big.
 - It can't show over games in exclusive full screen. Programs that can, such as RTSS, hook into the game to draw, so PlayScope won't use them.
 
-### Game thumbnails
-
-Show each game's artwork on the dashboard, in the match lists, sessions and Live page.
-
-- Steam games can be looked up by their Steam app ID, which the Windows app can already find on the PC but doesn't send.
-- The server would download and keep the pictures, so the web page still loads nothing from other sites. It needs a setting to turn this off.
-- Games without artwork get a plain placeholder, or a picture you choose.
-
 ### A better-looking Windows app
 
 Improve the design of the main window, settings and first-time setup. The main window is a fixed size today, so look at resizing and high-DPI screens as well.

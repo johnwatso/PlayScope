@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🖼️ Game artwork
+
+- The dashboard shows Steam game thumbnails in recordings, sessions, Games and Live. The Windows app now sends the Steam app ID with new recordings; games without a known ID or available artwork show initials.
+- The server downloads and keeps artwork locally. Browsers contact only your dashboard. Set **GAME_ARTWORK=false** in `.env` to turn downloads and artwork display off. `compose.yaml` and `.env.example` changed; download the updated Compose file or rerun the README’s install command to use this setting.
+
 ### 🎮 Single-player games
 
 - Choose games in the Windows app to record as play sessions, without needing online match traffic. Sessions start when a chosen game is brought to the front, continue through alt-tab and end when it exits, is removed from the selection or another chosen game is brought to the front. Games from other stores can be added explicitly.

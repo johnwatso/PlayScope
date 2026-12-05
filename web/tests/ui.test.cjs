@@ -159,3 +159,11 @@ test('live recording identity changes for kind, game and quick same-game restart
   }
   assert.ok(!run('filters(null,true)').includes('f-kind'));
 });
+test('game thumbnails use only local cached artwork and keep escaped names or initials', () => {
+  const html = run('gameLabel({game:"The <Finals>",artwork_url:"/artwork/steam/2073850.jpg"})');
+  assert.ok(html.includes('src="/artwork/steam/2073850.jpg"') && html.includes('The &lt;Finals&gt;'));
+  assert.ok(run('gameLabel({game:"No artwork"})').includes('NA'));
+  for (const url of ['https://example.com/art.jpg', '/artwork/steam/../a.jpg', '/artwork/steam/0.jpg']) {
+    assert.ok(!run(`gameLabel({game:"A",artwork_url:${JSON.stringify(url)}})`).includes('<img'));
+  }
+});
