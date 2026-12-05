@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-05
+
+PlayScope 0.9.0 records display settings and FreeSync status, adds game artwork, single-player play sessions, frame stutter counts and light themes, and makes the in-game overlay show whenever a game is running.
+
 ### 📊 Display stats
 
 - The Windows app records output resolution, refresh rate, game window size, Windows HDR where available, and the V-Sync interval requested by the game. Output changes during a recording are flagged; these readings do not reveal the game’s internal render resolution or frame cap.
