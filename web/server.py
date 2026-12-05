@@ -197,13 +197,34 @@ def normalise(m: dict) -> dict:
     return recordings.clean(m)
 
 
+# Game name -> (start, Steam app ID) of its newest recording that has one. Recordings from Windows apps before 0.9.0
+# have no ID, so they show the artwork of a later recording of the same game.
+GAME_APPS: dict[str, tuple[int, int]] = {}
+
+
+def learn_apps(ms: list[dict]) -> None:
+    for m in ms:
+        if m.get("steam_appid") and m.get("game") and m["start"] >= GAME_APPS.get(m["game"], (0, 0))[0]:
+            GAME_APPS[m["game"]] = (m["start"], m["steam_appid"])
+
+
+def borrow_artwork(m: dict) -> None:
+    """Artwork for a recording without a Steam app ID, from a later recording of the same game."""
+    if not m.get("artwork_url") and not m.get("steam_appid") and m.get("game") in GAME_APPS:
+        m["artwork_url"] = ARTWORK.url(GAME_APPS[m["game"]][1])
+
+
 def recorded(days: float | None = None) -> list[dict]:
     rng = f"-{int(days * 86400)}s" if days else "0"
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
       |> filter(fn: (r) => r._measurement == "hopwatch_match")
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
-    return [normalise(m) for m in rows]
+    ms = [normalise(m) for m in rows]
+    learn_apps(ms)
+    for m in ms:
+        borrow_artwork(m)
+    return ms
 
 
 def matches(days: float | None = None) -> list[dict]:
@@ -457,6 +478,7 @@ def match_detail(mid: str) -> dict | None:
     if not ms:
         return None
     m = normalise(ms[0])
+    borrow_artwork(m)
     secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and r.game == {q(m["game"])} and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
@@ -499,6 +521,7 @@ def live() -> dict:
         recordings.clean(r)
         r["steam_appid"] = artwork.app_id(r.get("steam_appid"))
         r["artwork_url"] = ARTWORK.url(r["steam_appid"])
+        borrow_artwork(r)
     return {"pcs": [{"name": name, "now": r, "history": history.get(name, [])} for name, r in sorted(newest.items())]}
 
 

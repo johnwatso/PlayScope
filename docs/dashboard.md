@@ -70,7 +70,7 @@ The first start makes up the database's password and admin token, then creates a
 
 ## Game artwork
 
-Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Older recordings without one, non-Steam games and games without available art show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
+Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. Games never recorded with one, non-Steam games and games without available art show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
 
 The server downloads thumbnails over HTTPS from Steam’s image service and serves them locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume, refreshed after 30 days and limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
 

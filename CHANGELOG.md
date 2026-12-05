@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🖼️ Game artwork
+
+- Older recordings in the dashboard now show game artwork too, once the same game has been recorded by Windows app 0.9.0 or later. Before, only recordings that carried a Steam app ID themselves showed it.
+
 ## 0.9.1 - 2026-12-05
 
 PlayScope 0.9.1 adds a Settings page to the dashboard for turning game artwork on or off, and makes the Windows app's update window readable in dark mode.

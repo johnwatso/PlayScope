@@ -204,6 +204,26 @@ class UpdateSettingsTests(unittest.TestCase):
         (self.data / "updater-status").write_text(f"checking {int(time.time())}\n")
         self.assertTrue(server.updater_info()["available"])
 
+class BorrowedArtworkTests(unittest.TestCase):
+    def test_recordings_without_an_id_use_the_newest_one_of_the_same_game(self):
+        from unittest.mock import patch
+        cache = server.artwork.Cache(tempfile.gettempdir(), downloader=lambda _: b"")
+        with patch.object(server, "GAME_APPS", {}), patch.object(server, "ARTWORK", cache), patch.object(cache, "_queue", mock.Mock()):
+            old = [{"game": "The Finals", "start": 100, "steam_appid": None, "artwork_url": None},
+                   {"game": "Modern Warfare 4", "start": 150, "steam_appid": None, "artwork_url": None}]
+            new = [{"game": "The Finals", "start": 200, "steam_appid": 2073850, "artwork_url": "/artwork/steam/2073850.jpg"},
+                   {"game": "The Finals", "start": 50, "steam_appid": 1, "artwork_url": "/artwork/steam/1.jpg"}]
+            server.learn_apps(new)
+            for m in old:
+                server.borrow_artwork(m)
+            self.assertEqual(old[0]["artwork_url"], "/artwork/steam/2073850.jpg")
+            self.assertIsNone(old[0]["steam_appid"])  # the recording itself still says what was sent
+            self.assertIsNone(old[1]["artwork_url"])
+            cache.enabled = False
+            off = {"game": "The Finals", "start": 100, "steam_appid": None, "artwork_url": None}
+            server.borrow_artwork(off)
+            self.assertIsNone(off["artwork_url"])
+
 class ArtworkSettingTests(unittest.TestCase):
     """The Settings page switches artwork for everyone; GAME_ARTWORK=false on the server keeps it off."""
     def setUp(self):
