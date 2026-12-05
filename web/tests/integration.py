@@ -19,8 +19,9 @@ second = "fps={fps},max_rx_gap_ms=60i,stall=1i {t}"
 # The same match second on two tagged PCs and one collector from before PCs had names.
 PCS = {"": 240.0, ",pc=Living\\ room": 150.0, ",pc=007": 90.0}
 lines = []
+match_series = lambda tag: f"hopwatch_match{tag},game=The\\ Finals,region=Test"
 for tag, fps in PCS.items():
-    lines.append(f"hopwatch_match{tag},game=The\\ Finals,region=Test " + match.format(fps=fps, end=start + 600, start=start))
+    lines.append(match_series(tag) + " " + match.format(fps=fps, end=start + 600, start=start))
     for t in (start + 1, start + 2, now - 2):
         lines.append(f"hopwatch_second{tag},game=The\\ Finals,server=8.8.8.8:7000 " + second.format(fps=fps, t=t))
 query = urllib.parse.urlencode({"org": server.ORG, "bucket": server.BUCKET, "precision": "s"})
@@ -68,7 +69,7 @@ print("ok: three PCs, one second, no collisions")
 for index, (tag, _) in enumerate(PCS.items()):
     count = index * 2
     fields = f"stutter_version=1i,stutter_count={count}i,stutter_gpu={count}i,stutter_cpu=0i,stutter_unclear=0i,stutter_observed_frames=6000i,stutter_observed_seconds=60i,stutter_observed_ms=60000i"
-    write([f"hopwatch_match{tag},game=The\\ Finals {fields} {start}"])
+    write([f"{match_series(tag)} {fields} {start}"])
 for index, (name, _) in enumerate(names.items()):
     m = next(m for m in get("/api/matches")["matches"] if m["pc"] == name and m["start"] == start)
     assert m["stutters"]["method"] == "per-frame", m
