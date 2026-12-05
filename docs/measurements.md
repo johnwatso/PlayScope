@@ -62,6 +62,19 @@ The match page shows counts and a timeline. **Compare** shows stutters per hour 
 
 Older matches can show **Slow seconds (estimate)**. The dashboard compares each second’s longest frame against recent average frame times (up to five preceding seconds, needing at least three), using the same three frame-time limits. Gaps or missing frame data reset that baseline. This counts seconds containing a long frame, cannot count individual stutters or identify their cause, and is kept separate from measured counts in comparisons. Matches without enough data show **Not recorded**.
 
+## Match insights
+
+Each match page starts with up to five short sentences worked out from that match's own figures. Each appears only when its data was recorded:
+
+- Which part set the frame rate, from how much of each frame the CPU and GPU were busy for. Both at 85% or more is evenly matched; neither means something else, such as a frame rate cap, V-Sync or the game, limited FPS.
+- A GPU hotspot of 100°C or more, or a CPU of 90°C or more.
+- A rough connection, in online matches only.
+- Uneven frame times, when the 1% low is under half the average, or steady ones, at 70% or more.
+- No frame stutters in at least three minutes of checked frames, or 30 or more an hour.
+- An average FPS more than 10% above the refresh rate, and time below or inside the monitor's FreeSync range when at least half the frame time was checked.
+
+These limits are judgements, not rules from the hardware makers.
+
 ## Packet loss and ping
 
 Packet loss is worked out from gaps in the traffic: `estimated missing ÷ (received + estimated missing) × 100`. The game doesn't confirm it, and a gap alone doesn't prove what caused it.

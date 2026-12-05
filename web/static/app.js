@@ -409,14 +409,68 @@ async function viewMatches() {
   };
 }
 
+/** How much of each frame the CPU and GPU were busy for, 0 to 1, or null without the data. */
+function busyShares(m) {
+  const frame = 1000 / m.fps_avg, share = (v) => (isNum(v) && isFinite(frame) && frame > 0 ? Math.min(1, v / frame) : null);
+  const gpu = share(m.pm_gpu_busy_ms_avg), cpu = share(m.pm_cpu_busy_ms_avg);
+  return gpu == null || cpu == null ? null : { gpu, cpu };
+}
 /** Which part of the PC held the frame rate back, from how much of each frame it was busy for. */
 function bottleneck(m) {
-  const frame = 1000 / m.fps_avg, share = (v) => (isNum(v) && isFinite(frame) ? Math.min(1, v / frame) : null);
-  const gpu = share(m.pm_gpu_busy_ms_avg), cpu = share(m.pm_cpu_busy_ms_avg);
-  if (gpu == null || cpu == null) return null;
+  const b = busyShares(m);
+  if (!b) return null;
+  const { gpu, cpu } = b;
   const who = gpu >= 0.85 && cpu >= 0.85 ? "CPU and GPU about equally" : gpu >= 0.85 ? "GPU" : cpu >= 0.85 ? "CPU" : "Neither (a frame cap, or a mix)";
   return `${who}. Busy for ${f0(cpu * 100)}% (CPU) and ${f0(gpu * 100)}% (GPU) of each frame`;
 }
+/** A few plain sentences about the match, from figures already on the page. Each is [tone, text]; nothing is guessed when data is missing. */
+function insights(m) {
+  const out = [], pct = (v) => `${f0(v * 100)}%`;
+  const b = busyShares(m);
+  if (b) {
+    const { gpu, cpu } = b, busy = `CPU ${pct(cpu)}, GPU ${pct(gpu)} of each frame`;
+    if (gpu >= 0.85 && cpu >= 0.85) out.push(["info", `The CPU and GPU were evenly matched: both were busy for almost all of each frame (${busy}).`]);
+    else if (gpu >= 0.85) out.push(["info", `The GPU set the frame rate${cpu >= 0.7 ? ", with the CPU not far behind" : ""} (${busy}).`]);
+    else if (cpu >= 0.85) out.push(["info", `The CPU or the game set the frame rate${gpu >= 0.7 ? ", with the GPU not far behind" : ""} (${busy}).`]);
+    else out.push(["info", `Neither the CPU nor the GPU was busy for most of each frame (${busy}), so something else limited FPS, such as a frame rate cap, V-Sync or the game itself.`]);
+  }
+  if (isNum(m.gpu_hotspot_max) && m.gpu_hotspot_max >= 100) out.push(["warn", `The GPU hotspot peaked at ${f0(m.gpu_hotspot_max)}°C. Many graphics cards slow down to protect themselves at around 105–110°C.`]);
+  if (isNum(m.cpu_temp_max) && m.cpu_temp_max >= 90) out.push(["warn", `The CPU peaked at ${f0(m.cpu_temp_max)}°C, close to where many CPUs slow down to protect themselves.`]);
+  if (!isPlay(m) && m.connection === "rough") {
+    const rate = perHour(m.spikes, m.minutes);
+    out.push(["warn", `The connection was rough${isNum(rate) && rate > 0 ? `, with ${f0(rate)} lag spikes an hour` : ""}${isNum(m.loss_pct) && m.loss_pct >= 1 ? ` and ${f2(m.loss_pct)}% packet loss` : ""}.`]);
+  }
+  if (isNum(m.fps_avg) && m.fps_avg > 0 && isNum(m.fps_1pct_low)) {
+    const ratio = m.fps_1pct_low / m.fps_avg;
+    if (ratio < 0.5) out.push(["warn", `Frame times were uneven: the 1% low (${f0(m.fps_1pct_low)} fps) was less than half the average (${f0(m.fps_avg)} fps).`]);
+    else if (ratio >= 0.7) out.push(["good", `Frame times were steady: the 1% low (${f0(m.fps_1pct_low)} fps) was ${f0(ratio * 100)}% of the average.`]);
+  }
+  const st = m.stutters;
+  if (st?.method === "per-frame" && st.observed_seconds >= 180) {
+    if (st.count === 0) out.push(["good", `No frame stutters in ${f0(st.observed_seconds / 60)} minutes of checked frames.`]);
+    else if (st.per_hour >= 30) {
+      const cause = st.gpu > st.count / 2 ? ", mostly when the GPU was busy" : st.cpu > st.count / 2 ? ", mostly when the CPU or game was busy" : "";
+      out.push(["warn", `Frame stutters were frequent: ${f0(st.per_hour)} an hour${cause}.`]);
+    }
+  }
+  const d = m.display;
+  if (d && !d.mixed && isNum(d.refresh_hz) && isNum(m.fps_avg) && m.fps_avg > d.refresh_hz * 1.1)
+    out.push(["info", `Average FPS (${f0(m.fps_avg)}) was above the ${f0(d.refresh_hz)} Hz refresh rate. Extra frames can still lower latency, but the screen refreshes ${f0(d.refresh_hz)} times a second.`]);
+  const r = d?.range;
+  if (r && isNum(r.coverage_pct) && r.coverage_pct >= 50) {
+    if (r.below_pct >= 25) out.push(["warn", `FPS was below the monitor’s FreeSync range for ${f0(r.below_pct)}% of checked frame time.`]);
+    else if (r.in_range_pct >= 90) out.push(["good", `FPS stayed inside the monitor’s FreeSync range for ${f0(r.in_range_pct)}% of checked frame time.`]);
+  }
+  // The balance line first, then problems, then the rest; five at most.
+  const order = { warn: 0, info: 1, good: 2 };
+  return b ? [out[0], ...out.slice(1).sort((x, y) => order[x[0]] - order[y[0]])].slice(0, 5) : out.sort((x, y) => order[x[0]] - order[y[0]]).slice(0, 5);
+}
+const INSIGHT_LABELS = { warn: "Worth a look", info: "Note", good: "Good" };
+const insightsPanel = (m) => {
+  const list = insights(m);
+  return list.length ? `<section class="panel section insights"><h2>Insights</h2><ul>${list.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
+    <p class="muted small">Worked out from this match’s own figures. <a href="#/help">What the numbers mean</a></p></section>` : "";
+};
 const pair = (a, b, f, u) => (isNum(a) || isNum(b) ? `${f(a)} / ${f(b)}${u}` : null);
 // The app names fans "chip / fan", such as "Nuvoton NCT6701D / Chipset / Disk". Only the fan's own name is shown, unless two share it.
 const shortFan = (name) => (name || "").replace(/^.*? \/ /, "");
@@ -554,6 +608,7 @@ async function viewMatch([id]) {
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
         ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
+      ${insightsPanel(m)}
       ${displayPanel(m)}
       ${stutterPanel(m)}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
@@ -883,6 +938,7 @@ async function viewUpdates() {
 
 async function viewHelp() {
   return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
+    <h2>Insights</h2><p>Each match page starts with a few sentences worked out from that match’s own figures: which part of the PC set the frame rate, high temperatures, a rough connection, how steady frame times were, frame stutters, and FPS against the monitor’s refresh rate and FreeSync range. A sentence only appears when its data was recorded. The limits behind them, such as 85% busy or 100°C, are judgements.</p>
     <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for at least 100 milliseconds, and at least three times longer than the usual wait between updates. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
     <p>“Every 1m 12s” is how often they happened on average. At most one is counted per second. “Longest” is the longest the server was quiet for.</p>
     <p>Some gaps aren’t counted: the first and last 15 seconds of a match, moments when the server changes how often it sends updates (such as the end of a round), and moments when a frame hung on your PC in the same second. Those last ones are shown on the match page as “This PC froze”. The 100 millisecond limit is a judgement, so a spike won’t always be something you felt.</p>

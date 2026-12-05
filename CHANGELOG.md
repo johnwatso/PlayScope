@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 💡 Match insights
+
+- Each match page in the dashboard starts with a short **Insights** list, such as whether the CPU and GPU were evenly matched or which one set the frame rate, high temperatures, a rough connection, steady or uneven frame times, frame stutters, and FPS against the refresh rate and FreeSync range.
+
 ## 0.9.2 - 2026-12-05
 
 PlayScope 0.9.2 shows game artwork on older dashboard recordings once the same game has been recorded by a newer Windows app.

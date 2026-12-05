@@ -114,6 +114,32 @@ test('the artwork setting can only be changed when the server allows it', () => 
   const locked = run('artworkPanel({allowed:false,on:false})');
   assert.ok(!locked.includes('<input') && locked.includes('GAME_ARTWORK=false'));
 });
+test('insights say which part set the frame rate, and nothing when data is missing', () => {
+  const ins = (m) => JSON.parse(run(`JSON.stringify(insights(${JSON.stringify(m)}))`));
+  assert.deepEqual(ins({}), []);
+  // 100 fps is 10 ms a frame.
+  assert.match(ins({ fps_avg: 100, pm_gpu_busy_ms_avg: 9.5, pm_cpu_busy_ms_avg: 9 })[0][1], /evenly matched.*CPU 90%, GPU 95%/);
+  assert.match(ins({ fps_avg: 100, pm_gpu_busy_ms_avg: 9.8, pm_cpu_busy_ms_avg: 4 })[0][1], /^The GPU set the frame rate \(/);
+  assert.match(ins({ fps_avg: 100, pm_gpu_busy_ms_avg: 9.8, pm_cpu_busy_ms_avg: 7.5 })[0][1], /not far behind/);
+  assert.match(ins({ fps_avg: 100, pm_gpu_busy_ms_avg: 3, pm_cpu_busy_ms_avg: 9.9 })[0][1], /^The CPU or the game/);
+  assert.match(ins({ fps_avg: 100, pm_gpu_busy_ms_avg: 5, pm_cpu_busy_ms_avg: 5 })[0][1], /Neither/);
+});
+test('insights put the balance first, then problems, and stay short', () => {
+  const ins = (m) => JSON.parse(run(`JSON.stringify(insights(${JSON.stringify(m)}))`));
+  const busy = { fps_avg: 200, fps_1pct_low: 180, pm_gpu_busy_ms_avg: 4.9, pm_cpu_busy_ms_avg: 2, gpu_hotspot_max: 104, cpu_temp_max: 92,
+    connection: "rough", spikes: 30, minutes: 30, loss_pct: 0.2, display: { refresh_hz: 144, mixed: false, range: { coverage_pct: 80, in_range_pct: 10, below_pct: 0 } },
+    stutters: { method: "per-frame", count: 0, observed_seconds: 1800 } };
+  const list = ins(busy);
+  assert.equal(list.length, 5);
+  assert.match(list[0][1], /GPU set the frame rate/);
+  assert.deepEqual(list.slice(1, 4).map(([tone]) => tone), ["warn", "warn", "warn"]);
+  assert.ok(list.some(([, text]) => /60 lag spikes an hour\.$/.test(text)));
+  assert.ok(!ins({ ...busy, session_kind: "play" }).some(([, text]) => /connection/.test(text)));
+  assert.match(ins({ fps_avg: 100, fps_1pct_low: 40 })[0][1], /uneven/);
+  assert.match(ins({ fps_avg: 100, fps_1pct_low: 60 }).join(), /^$/);
+  assert.equal(run('insightsPanel({})'), '');
+  assert.ok(run('insightsPanel({fps_avg:100,fps_1pct_low:40})').includes('<li class="warn"><span class="sr">Worth a look: </span>'));
+});
 test('the summary has eight tiles, so its rows are always full', () => {
   const html = run('summaryStats({fps_avg:200,gpu_busy_pct:80,gpu_power_avg:260,cpu_power_avg:90,lost_packets:12,lost_per_hour:6})');
   assert.equal(html.match(/<dt>/g).length, 8);
