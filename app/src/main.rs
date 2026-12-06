@@ -481,6 +481,17 @@ fn reset_status(s: &mut Status) {
 
 // Once a second: a chosen game's play session, or else the busiest public endpoint of a running game.
 static STOP_SAMPLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UPDATE_GATE: version::InstallGate = version::InstallGate::new();
+fn prepare_update() -> bool {
+    if !UPDATE_GATE.prepare(Duration::from_secs(15)) {
+        log_line("Update postponed: the recording did not finish saving within 15 seconds");
+        return false;
+    }
+    pusher().park();
+    true
+}
+fn cancel_prepared_update() { UPDATE_GATE.cancel() }
+fn update_prepared() -> bool { UPDATE_GATE.requested() }
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut probe = ping::Probe::new();
     let mut steam = steam::Catalog::default();
@@ -499,6 +510,18 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         if STOP_SAMPLER.load(Ordering::Relaxed) {
             if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
             break;
+        }
+        if UPDATE_GATE.requested() {
+            if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
+            perf_s = None;
+            screen.session = None;
+            play = Default::default();
+            streak = (None, 0);
+            last_logged = None;
+            probe.stop();
+            reset_status(&mut status.lock().unwrap());
+            UPDATE_GATE.acknowledge();
+            continue;
         }
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             prune_files();
@@ -1291,7 +1314,7 @@ fn main() {
                     if saved_settings().updates { updates::look_for_update() }
                 }
                 // Not while someone is filling in the settings, which would be lost.
-                if !playing && !is_shown(SETTINGS_WINDOW.load(Ordering::Relaxed)) && updates::FOUND.swap(false, Ordering::Relaxed) {
+                if !playing && !updater.manual_active() && !is_shown(SETTINGS_WINDOW.load(Ordering::Relaxed)) && updates::FOUND.swap(false, Ordering::Relaxed) {
                     log_line("Installing an update");
                     updater.install()
                 }
@@ -1311,6 +1334,7 @@ fn main() {
             shown = Some(now);
         }
         STOP_SAMPLER.store(true, Ordering::Relaxed);
+        UPDATE_GATE.cancel();
         let _ = sampler_thread.join(); // finish the active recording before an update or normal quit
         perf::stop_pm_session();
         pusher().park(); // rows still waiting for the next upload are sent next time

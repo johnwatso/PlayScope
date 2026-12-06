@@ -17,7 +17,7 @@ PlayScope 0.11.0 adds GPU and CPU metric graphs, links overview cards to their g
 
 ### 🐛 Bug fixes
 
-- The Windows app allows manually installing an update while a game is open. Automatic installation still waits for the game to close. Active recordings are saved before PlayScope exits for an update or a normal quit.
+- The Windows app allows manually installing an update while a game is open. Automatic installation still waits for the game to close. Active recordings are saved before installation starts or PlayScope quits. If installation fails to start, recording resumes as a new recording.
 - The dashboard’s hamburger button is on the left, beside the navigation drawer. Choosing a page closes the menu even when that page is already open.
 
 ## 0.10.1 - 2026-12-06

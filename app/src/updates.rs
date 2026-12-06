@@ -23,8 +23,14 @@ pub static QUIT: AtomicBool = AtomicBool::new(false);
 type Run = unsafe extern "C" fn();
 pub struct Updater { check: Run, install: Run, cleanup: Run }
 
-unsafe extern "C" fn can_shut_down() -> c_int { crate::version::may_close_for_update(PLAYING.load(Ordering::Relaxed), MANUAL.load(Ordering::Relaxed)) as c_int }
+unsafe extern "C" fn can_shut_down() -> c_int {
+    (crate::version::may_close_for_update(PLAYING.load(Ordering::Relaxed), MANUAL.load(Ordering::Relaxed)) && crate::prepare_update()) as c_int
+}
 unsafe extern "C" fn shut_down() { QUIT.store(true, Ordering::Relaxed) }
+unsafe extern "C" fn update_error() { MANUAL.store(false, Ordering::Relaxed); crate::cancel_prepared_update() }
+unsafe extern "C" fn update_dismissed() {
+    if !crate::update_prepared() { MANUAL.store(false, Ordering::Relaxed) }
+}
 
 impl Updater {
     pub fn start(dir: &Path) -> Option<Updater> {
@@ -40,6 +46,9 @@ impl Updater {
             let set_automatic = get!("win_sparkle_set_automatic_check_for_updates", unsafe extern "C" fn(c_int));
             let on_can_shut_down = get!("win_sparkle_set_can_shutdown_callback", unsafe extern "C" fn(unsafe extern "C" fn() -> c_int));
             let on_shut_down = get!("win_sparkle_set_shutdown_request_callback", unsafe extern "C" fn(Run));
+            let on_error = get!("win_sparkle_set_error_callback", unsafe extern "C" fn(Run));
+            let on_dismissed = get!("win_sparkle_set_update_dismissed_callback", unsafe extern "C" fn(Run));
+            let on_cancelled = get!("win_sparkle_set_update_cancelled_callback", unsafe extern "C" fn(Run));
             let init = get!("win_sparkle_init", Run);
             let updater = Updater {
                 check: get!("win_sparkle_check_update_with_ui", Run),
@@ -51,6 +60,9 @@ impl Updater {
             set_details(wide("PlayScope").as_ptr(), wide("PlayScope").as_ptr(), wide(env!("CARGO_PKG_VERSION")).as_ptr());
             on_can_shut_down(can_shut_down);
             on_shut_down(shut_down);
+            on_error(update_error);
+            on_dismissed(update_dismissed);
+            on_cancelled(update_error);
             set_automatic(0);
             init();
             Some(updater)
@@ -58,6 +70,7 @@ impl Updater {
     }
     /// Says so if there is nothing new.
     pub fn check(&self) { MANUAL.store(true, Ordering::Relaxed); unsafe { (self.check)() } }
+    pub fn manual_active(&self) -> bool { MANUAL.load(Ordering::Relaxed) }
     /// Downloads the update, checks its signature and runs it, showing only progress.
     pub fn install(&self) { MANUAL.store(false, Ordering::Relaxed); unsafe { (self.install)() } }
 }
