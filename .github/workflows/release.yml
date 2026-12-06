@@ -88,7 +88,9 @@ jobs:
       - name: Validate dashboard JavaScript
         run: |
           node --check web/static/app.js
-          node --test web/tests/ui.test.cjs
+          node --check web/static/appearance.js
+          node --check web/static/locations.js
+          node --test web/tests/*.test.cjs
       - name: Build and test the Docker installation
         run: |
           docker build -t playscope:test .

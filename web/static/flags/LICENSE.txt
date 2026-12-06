@@ -1,0 +1,8 @@
+Flag images in this folder are unmodified graphics from Twemoji v14.0.2
+(https://github.com/twitter/twemoji/tree/v14.0.2/assets/svg),
+Copyright 2020 Twitter, Inc and other contributors.
+
+They are licensed under CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/
+
+Each file is renamed to its lowercase ISO 3166-1 alpha-2 country code
+(for example 1f1e6-1f1fa.svg is au.svg).

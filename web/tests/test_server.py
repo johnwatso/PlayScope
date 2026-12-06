@@ -10,6 +10,7 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location("playscope_server", Path(__file__).parents[1] / "server.py")
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
+server.ICONS.enabled = False  # Icon tests install an isolated cache; other tests never contact Steam.
 
 
 def match(mid, **overrides):
@@ -305,6 +306,7 @@ class ArtworkSettingTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.data = Path(folder.name)
         for name, value in (("DATA", self.data), ("ARTWORK", server.artwork.Cache(self.data / "artwork", downloader=lambda _: b"")),
+                            ("ICONS", server.artwork.Cache(self.data / "icons", downloader=lambda _: b"", url_prefix="/artwork/steam-icons")),
                             ("ARTWORK_ALLOWED", True)):
             p = patch.object(server, name, value)
             p.start()

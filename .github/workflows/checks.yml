@@ -48,6 +48,7 @@ jobs:
           python3 -m unittest discover -s web/tests -v
           node --check web/static/app.js
           node --check web/static/appearance.js
+          node --check web/static/locations.js
           node --test web/tests/*.test.cjs
       - name: Test several PCs against InfluxDB
         env:

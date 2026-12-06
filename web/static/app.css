@@ -192,7 +192,7 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; accent-color: var
 .latest-summary p { color: var(--muted); font-size: 12px; line-height: 1.4; }
 .latest-summary :is(h2, p) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .latest-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.latest-title .game-art { width: 34px; height: 18px; border-radius: 4px; font-size: 10px; }
+.latest-title .game-art { width: 24px; height: 24px; border-radius: 5px; font-size: 10px; }
 .latest-score { flex: none; display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: color-mix(in srgb, var(--raised) 50%, transparent); white-space: nowrap; }
 .latest-score strong { font-size: 30px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .latest-score span { color: var(--muted); font-size: 11px; font-weight: 500; }
@@ -203,7 +203,7 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; accent-color: var
 .game-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(64px, .75fr) auto; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .game-row:first-of-type { border-top: 0; }
 .game-row > .game-label { min-width: 0; gap: 8px; font-size: 13px; font-weight: 500; }
-.game-row .game-art { width: 40px; height: 24px; border-radius: 4px; font-size: 10px; }
+.game-row .game-art { width: 28px; height: 28px; border-radius: 4px; font-size: 10px; }
 .game-row > .game-label > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-share { display: grid; gap: 4px; min-width: 0; }
 .game-row-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; color: var(--muted); font-size: var(--xs); line-height: 1.3; font-variant-numeric: tabular-nums; }
@@ -232,7 +232,7 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; accent-color: var
 .recent-table a:hover { text-decoration: none; }
 .session-game-list { position: relative; display: inline-flex; vertical-align: middle; }
 .game-extra { position: absolute; bottom: -5px; right: -5px; min-width: 17px; height: 16px; padding: 0 2px; display: inline-flex; align-items: center; justify-content: center; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font-size: 9px; font-weight: 600; line-height: 1; }
-.recent-table .game-art { width: 34px; height: 18px; border-radius: 4px; font-size: 10px; }
+.recent-table .game-art { width: 24px; height: 24px; border-radius: 5px; font-size: 10px; }
 .recent-table .bars { width: 70px; height: 18px; }
 .recent-table tr[data-href]:hover td, .recent-table tr:focus-within td { background: color-mix(in srgb, var(--accent) 7%, var(--raised)); }
 details.session-history { margin-top: 14px; padding: 0; }
@@ -303,11 +303,11 @@ details[open] > summary { margin-bottom: 12px; }
 .chart-tooltip-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .chart-tooltip-row strong { margin-left: auto; padding-left: 16px; font-variant-numeric: tabular-nums; }
 
-/* Cached artwork is decorative; the game name remains text beside it. */
+/* Square Steam App Icons are decorative; the game name remains text beside it. */
 .game-label { display: inline-flex; align-items: center; gap: 9px; vertical-align: middle; max-width: 100%; }
-.game-art { display: inline-flex; position: relative; flex: none; align-items: center; justify-content: center; width: 52px; height: 25px; overflow: hidden; border-radius: var(--r); background: var(--raised); color: var(--muted); font-size: var(--xs); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
-.game-art.large { width: 92px; height: 43px; font-size: var(--md); }
-.game-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.game-art { display: inline-flex; position: relative; flex: none; align-items: center; justify-content: center; width: 26px; height: 26px; overflow: hidden; border-radius: var(--r); background: var(--raised); color: var(--muted); font-size: var(--xs); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
+.game-art.large { width: 42px; height: 42px; font-size: var(--md); }
+.game-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 h1 .game-label { vertical-align: middle; }
 .settings-head { margin: 24px 0 8px; }
 .insights ul { list-style: none; margin: 8px 0 10px; padding: 0; display: grid; gap: 6px; }
@@ -398,7 +398,7 @@ h1 .game-label { vertical-align: middle; }
   .recent-table :is(th, td) { padding-left: 3px; padding-right: 3px; }
   .recent-table .bars { width: 44px; }
   .label-wide { display: none; } .label-short { display: inline; }
-  .recent-table .game-art { width: 28px; height: 15px; }
+  .recent-table .game-art { width: 24px; height: 24px; }
   .stats { gap: 8px; }
   .stats, .stats.of6, .stats.of8 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats > div { padding: 12px; }
@@ -416,7 +416,7 @@ h1 .game-label { vertical-align: middle; }
   .table tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .table td.hide-sm { display: none; }
   .table td:is([data-label="Game"], [data-label="Games"]) { grid-column: 1 / -1; }
-  .game-art.large { width: 70px; height: 33px; }
+  .game-art.large { width: 36px; height: 36px; }
 }
 /* Hover feedback eases in; turned off below for people who ask for less motion. */
 nav a, .settings-link, .icon-btn, .text-btn, .btn, .seg :is(button, a), select, input, .menu-toggle, th button, tr[data-href] td { transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease; }
@@ -432,3 +432,7 @@ nav a, .settings-link, .icon-btn, .text-btn, .btn, .seg :is(button, a), select, 
   .game-share { grid-column: 1 / -1; grid-row: 2; margin-left: 48px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Bundled flags render consistently on Windows as well as emoji-capable platforms. */
+.region-label { display: inline-flex; align-items: center; gap: 6px; vertical-align: baseline; max-width: 100%; }
+.region-flag { display: inline-block; flex: none; width: 18px; height: 14px; object-fit: contain; }

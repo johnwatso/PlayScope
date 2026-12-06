@@ -56,6 +56,7 @@ DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
 # GAME_ARTWORK=false in .env turns artwork off for good; otherwise the dashboard's Settings page decides.
 ARTWORK_ALLOWED = os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no")
 ARTWORK = artwork.Cache(DATA / "artwork", enabled=ARTWORK_ALLOWED)
+ICONS = artwork.Cache(DATA / "artwork" / "icons", enabled=ARTWORK_ALLOWED, downloader=artwork.download_icon, url_prefix="/artwork/steam-icons")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -193,6 +194,7 @@ def normalise(m: dict) -> dict:
     regions.enrich(m)
     m["steam_appid"] = artwork.app_id(m.get("steam_appid"))
     m["artwork_url"] = ARTWORK.url(m["steam_appid"])
+    m["icon_url"] = ICONS.url(m["steam_appid"])
     m["display"] = display.for_match(m)
     return recordings.clean(m)
 
@@ -209,9 +211,13 @@ def learn_apps(ms: list[dict]) -> None:
 
 
 def borrow_artwork(m: dict) -> None:
-    """Artwork for a recording without a Steam app ID, from a later recording of the same game."""
+    """Resolve display images for legacy recordings without changing their recorded Steam ID."""
     if not m.get("artwork_url") and not m.get("steam_appid") and m.get("game") in GAME_APPS:
         m["artwork_url"] = ARTWORK.url(GAME_APPS[m["game"]][1])
+    if not m.get("icon_url") and not m.get("steam_appid"):
+        # Only presentation metadata is backfilled; the original recording keeps its missing ID.
+        app = GAME_APPS.get(m.get("game"), (0, None))[1] or artwork.LEGACY_ICON_APPS.get(m.get("game"))
+        m["icon_url"] = ICONS.url(app)
 
 
 def recorded(days: float | None = None) -> list[dict]:
@@ -435,6 +441,7 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
         row.update(summary(g))
         art = next((m for m in sorted(g, key=lambda m: -m["start"]) if m.get("artwork_url")), {})
         row["artwork_url"] = art.get("artwork_url")
+        row["icon_url"] = next((m["icon_url"] for m in sorted(g, key=lambda m: -m["start"]) if m.get("icon_url")), None)
         row["first"] = min(m["start"] for m in g)
         row["last"] = max(m["start"] for m in g)
         row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"]] for m in g]
@@ -521,6 +528,7 @@ def live() -> dict:
         recordings.clean(r)
         r["steam_appid"] = artwork.app_id(r.get("steam_appid"))
         r["artwork_url"] = ARTWORK.url(r["steam_appid"])
+        r["icon_url"] = ICONS.url(r["steam_appid"])
         borrow_artwork(r)
     return {"pcs": [{"name": name, "now": r, "history": history.get(name, [])} for name, r in sorted(newest.items())]}
 
@@ -842,14 +850,14 @@ def load_artwork_setting() -> None:
         saved = (DATA / "game-artwork").read_text().strip()
     except OSError:
         saved = ""
-    ARTWORK.enabled = ARTWORK_ALLOWED and saved != "off"
+    ARTWORK.enabled = ICONS.enabled = ARTWORK_ALLOWED and saved != "off"
 
 
 def change_artwork(on: bool) -> None:
     new = DATA / "game-artwork.new"
     new.write_text("on" if on else "off")
     new.replace(DATA / "game-artwork")
-    ARTWORK.enabled = on
+    ARTWORK.enabled = ICONS.enabled = on
 
 
 def check_for_updates() -> None:
@@ -942,12 +950,15 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
-            if u.path.startswith("/artwork/steam/"):
-                value = u.path.removeprefix("/artwork/steam/")
+            if u.path.startswith(("/artwork/steam/", "/artwork/steam-icons/")):
+                icons = u.path.startswith("/artwork/steam-icons/")
+                cache = ICONS if icons else ARTWORK
+                prefix = "/artwork/steam-icons/" if icons else "/artwork/steam/"
+                value = u.path.removeprefix(prefix)
                 app = artwork.app_id(value[:-4]) if value.endswith(".jpg") else None
-                if app is None or not ARTWORK.enabled:
+                if app is None or not cache.enabled:
                     return self.send(404, b"Artwork not available", "text/plain")
-                data = ARTWORK.read(app)
+                data = cache.read(app)
                 return self.send(200, data or artwork.PLACEHOLDER, "image/jpeg" if data else "image/svg+xml", "private, max-age=86400" if data else "private, max-age=5")
             elif u.path == "/api/network":
                 minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))

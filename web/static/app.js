@@ -50,14 +50,22 @@ function delta(a, b, higherIsBetter = true) {
   return `<span class="delta ${(p > 0) === higherIsBetter ? "better" : "worse"}">${p > 0 ? "+" : "−"}${Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0)}%</span>`;
 }
 const href = (...parts) => `#/${parts.map((p) => encodeURIComponent(p)).join("/")}`;
+const countryNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(undefined, {type: "region"}) : null;
+/** Presentation only: never change provider labels, filter values or the recorded location. */
+function regionLabel(value) {
+  const label = String(value || "Unknown"), locations = typeof PlayScopeLocations === "undefined" ? null : PlayScopeLocations;
+  const code = locations?.countryCode(label), url = locations?.flagUrl(label);
+  return `<span class="region-label">${url ? `<img class="region-flag" src="${url}" width="18" height="14" alt="${esc(countryNames?.of(code) || code)}" decoding="async">` : ""}${esc(label)}</span>`;
+}
 const isPlay = (r) => r.session_kind === "play";
+const gameIconUrl = (r) => typeof r.icon_url === "string" && /^\/artwork\/steam-icons\/[1-9][0-9]{0,9}\.jpg$/.test(r.icon_url) ? r.icon_url : "";
 const gameArtwork = (r, large = false) => {
   const initials = String(r.game || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((s) => [...s][0]).join("").toUpperCase();
-  const url = typeof r.artwork_url === "string" && /^\/artwork\/steam\/[1-9][0-9]{0,9}\.jpg$/.test(r.artwork_url) ? r.artwork_url : "";
+  const url = gameIconUrl(r);
   return `<span class="game-art${large ? " large" : ""}" aria-hidden="true">${esc(initials)}${url ? `<img src="${esc(url)}" data-art-src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
 };
 const gameLabel = (r, large = false) => `<span class="game-label" title="${esc(r.game)}">${gameArtwork(r, large)}<span>${esc(r.game)}</span></span>`;
-const sessionArtwork = (s, game) => s.matches.find((m) => m.game === game && typeof m.artwork_url === "string" && /^\/artwork\/steam\/[1-9][0-9]{0,9}\.jpg$/.test(m.artwork_url)) || s.matches.find((m) => m.game === game) || {game};
+const sessionArtwork = (s, game) => s.matches.find((m) => m.game === game && gameIconUrl(m)) || s.matches.find((m) => m.game === game) || {game};
 const sessionGames = (s) => s.games.map((game) => gameLabel(sessionArtwork(s, game))).join(" ");
 const recordingCount = (s) => s.play_count ? (s.match_count ? `${plural(s.match_count, "match", "matches")} + ${plural(s.play_count, "play session")}` : plural(s.play_count, "play session")) : plural(s.count, "match", "matches");
 const multiPc = () => state.pcs.length > 1;
@@ -203,7 +211,7 @@ const COL = {
 const matchColumns = () => [
   { k: "start", label: "Started", l: true, html: (m) => when(m.start) }, COL.pc(),
   { k: "game", label: "Game", l: true, html: gameLabel }, { k: "session_kind", label: "Type", l: true, html: (m) => isPlay(m) ? "Play session" : "Online match" },
-  { k: "region", label: "Region", l: true, opt: true, v: (m) => isPlay(m) ? null : m.region || "Unknown", html: (m) => isPlay(m) ? "–" : esc(m.region || "Unknown") },
+  { k: "region", label: "Region", l: true, opt: true, v: (m) => isPlay(m) ? null : m.region || "Unknown", html: (m) => isPlay(m) ? "–" : regionLabel(m.region || "Unknown") },
   { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
   { k: "pm_pc_latency_ms_avg", label: "PC latency", opt: true, html: (m) => unit(f1(m.pm_pc_latency_ms_avg), " ms"), sm: false }, COL.hotspot,
   { k: "connection", label: "Connection", l: true, opt: true, v: (m) => ({ smooth: 0, some: 1, rough: 2 })[m.connection], html: (m) => rating(m.connection) },
@@ -360,7 +368,7 @@ function drawLive() {
     el.querySelector(".fps").innerHTML = `${f0(n.fps)}<small>fps</small>`;
     el.querySelector(".now").innerHTML = [["Game", n.game], ["Server", n.region], ["Longest frame", unit(f1(n.max_frametime_ms), " ms")], ["PC latency", unit(f1(n.pm_pc_latency_ms), " ms")],
       ["GPU hotspot", unit(f0(n.gpu_hotspot), "°")], ["CPU", unit(f0(n.cpu_temp), "°")], ["GPU power", unit(f0(n.gpu_power), " W")]]
-      .filter(([, v]) => v && v !== "–").map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("");
+      .filter(([, v]) => v && v !== "–").map(([k, v]) => `<span>${k} <b>${k === "Server" ? regionLabel(v) : esc(v)}</b></span>`).join("");
     const series = [line("FPS", p.history.map((r) => [r[0] * 1000, r[1]]), 0)];
     const c = charts.find((c) => c.getDom().id === `live-${i}`);
     if (c) c.setOption({ series }); else chart(`live-${i}`, series, { ticks: 1 });
@@ -713,7 +721,7 @@ async function viewMatch([id]) {
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: "matches",
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${esc(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Recordings</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Recordings</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
@@ -753,12 +761,12 @@ async function viewLive([name]) {
   if (!p) {
     const last = (await api(`/api/matches?${new URLSearchParams({ days: "all", pc: name || state.pc })}`)).matches[0];
     return { title: "Live", html: `${pageHead("Live", "", tabs)}<div class="empty"><p>${name ? `${esc(name)} isn’t recording a game.` : "No recording in progress."} This page starts by itself when one begins.</p>
-      ${last ? `<p>Last ${isPlay(last) ? "play session" : "match"}: <a href="${matchLink(last)}">${esc(last.game)}${last.region ? ` in ${esc(last.region)}` : ""}, ${when(last.start)}</a></p>` : ""}</div>`, mount() {} };
+      ${last ? `<p>Last ${isPlay(last) ? "play session" : "match"}: <a href="${matchLink(last)}">${esc(last.game)}${last.region ? ` in ${regionLabel(last.region)}` : ""}, ${when(last.start)}</a></p>` : ""}</div>`, mount() {} };
   }
   const d = await liveSeries(p.name), next = { name: p.name, server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: d.series, arrived: Date.now() };
   return {
     title: `Live: ${p.now.game}`,
-    html: `${pageHead(`${gameLabel(p.now, true)}${p.now.region ? ` in ${esc(p.now.region)}` : ""}`, `<span id="live-state"></span>`, `<div class="controls">${tabs}<div class="seg" id="live-span" role="group" aria-label="Time shown">${LIVE_SPANS.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.liveSpan === v}">${l}</button>`).join("")}</div></div>`)}
+    html: `${pageHead(`${gameLabel(p.now, true)}${p.now.region ? ` in ${regionLabel(p.now.region)}` : ""}`, `<span id="live-state"></span>`, `<div class="controls">${tabs}<div class="seg" id="live-span" role="group" aria-label="Time shown">${LIVE_SPANS.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.liveSpan === v}">${l}</button>`).join("")}</div></div>`)}
       <div id="live-body"></div>`,
     mount() {
       feed = next;
@@ -849,7 +857,7 @@ function trendPoints(rows, index, gap) {
   });
 }
 
-const findingText = (r) => `<p><b>${esc(r.game)}</b> loses far more packets in <b>${esc(r.region)}</b>: ${f0(r.lost_per_hour)} an hour, against ${f0(r.finding.lost_per_hour)} in ${esc(r.finding.region)} (${r.count} and ${r.finding.count} matches).${r.finding.worst_match_share >= 33 ? ` One match accounts for ${r.finding.worst_match_share}% of that, but it still stands out without it.` : ""}</p>`;
+const findingText = (r) => `<p><b>${esc(r.game)}</b> loses far more packets in <b>${regionLabel(r.region)}</b>: ${f0(r.lost_per_hour)} an hour, against ${f0(r.finding.lost_per_hour)} in ${regionLabel(r.finding.region)} (${r.count} and ${r.finding.count} matches).${r.finding.worst_match_share >= 33 ? ` One match accounts for ${r.finding.worst_match_share}% of that, but it still stands out without it.` : ""}</p>`;
 async function viewNetwork() {
   const d = await api(`/api/network?${query({ game: state.game, ...state.rules })}`), found = d.regions.filter((r) => r.finding);
   return {
@@ -867,7 +875,7 @@ async function viewNetwork() {
       bindFilters();
       if (!d.regions.length) return;
       dataTable(document.getElementById("regions"), { rows: d.regions, key: "lost_per_hour", cols: [
-        { k: "region", label: "Region", l: true, html: (r) => esc(r.region || "Unknown") }, { k: "game", label: "Game", l: true }, { k: "count", label: "Matches" },
+        { k: "region", label: "Region", l: true, html: (r) => regionLabel(r.region || "Unknown") }, { k: "game", label: "Game", l: true }, { k: "count", label: "Matches" },
         { k: "rough", label: "Rough matches", v: (r) => (r.rated ? r.rough / r.rated : null), html: (r) => (r.rated ? `${r.rough} of ${r.rated}` : "–") },
         COL.spikes, COL.lost, COL.loss, COL.ping, COL.worst, COL.fps, { k: "servers", label: "Servers", sm: false }, COL.last] });
       const search = document.getElementById("search"), flagged = document.getElementById("flagged");
@@ -875,7 +883,7 @@ async function viewNetwork() {
         const needle = search.value.trim().toLowerCase();
         const rows = d.servers.filter((s) => (!flagged.checked || ["watch", "avoid"].includes(s.assessment.status) || s.flag_reasons.length) && `${s.server_ip} ${s.game} ${s.region}`.toLowerCase().includes(needle));
         dataTable(document.getElementById("servers"), { rows, key: "advice", limit: 10, empty: "No servers match.", link: (s) => href("server", s.game, s.server_ip), cols: [
-          { k: "server_ip", label: "Server", l: true }, { k: "game", label: "Game", l: true }, { k: "region", label: "Region", l: true, html: (s) => esc(s.region || "Unknown") },
+          { k: "server_ip", label: "Server", l: true }, { k: "game", label: "Game", l: true }, { k: "region", label: "Region", l: true, html: (s) => regionLabel(s.region || "Unknown") },
           { k: "advice", label: "Advice", l: true, v: serverConcern, html: (s) => `${verdict(s.assessment)}${s.flag_reasons.length ? `<span class="sub">${s.flag_reasons.map(esc).join(", ")}</span>` : ""}` },
           { k: "count", label: "Matches" }, COL.spikes, COL.lost, COL.loss, COL.ping, COL.worst, COL.last] });
       };
@@ -897,7 +905,7 @@ async function viewServer([game, ip]) {
   if (!s) return { title: ip, page: "network", html: `${pageHead(esc(ip), esc(game), filters(null, true), back)}<p class="empty">No matches on this server in this range.</p>`, mount: bindFilters };
   return {
     title: ip, page: "network",
-    html: `${pageHead(esc(ip), [game, s.region || "Unknown region", s.region_provider].filter(Boolean).map(esc).join(" · "), filters(null, true), back)}
+    html: `${pageHead(esc(ip), [esc(game), regionLabel(s.region || "Unknown region"), esc(s.region_provider)].filter(Boolean).join(" · "), filters(null, true), back)}
       <div class="note"><p><b>${verdict(a)}</b></p>${a.reasons.map((r) => `<p>${esc(r)}</p>`).join("")}${s.flag_reasons.map((r) => `<p>${esc(r)}</p>`).join("")}</div>
       ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
         ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", f0(s.network_metrics.ping_ms), "ms", s.network_metrics.ping_ms == null ? "Not recorded" : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
@@ -956,7 +964,7 @@ async function viewCompare([by = "driver", game]) {
       document.querySelectorAll("[data-held]").forEach((el) => el.onchange = () => { state.compare[el.dataset.held] = el.value; refresh(); });
       if (rows.length > 1) chart("c-compare", [["Average", "fps_avg"], ["1% low", "fps_1pct_low"], ["0.1% low", "fps_01pct_low"]].map(([n, k], i) => bar(n, rows.map((r) => r[k]), i)), { x: categories(rows.map((r) => r.name)), fromZero: true });
       if (rows.length) dataTable(document.getElementById("rows"), { rows, key: "first", asc: true, cols: [
-        { k: "name", label: title, l: true }, { k: "count", label: "Recordings" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
+        { k: "name", label: title, l: true, html: (r) => by === "region" ? regionLabel(r.name) : esc(r.name) }, { k: "count", label: "Recordings" }, { k: "minutes", label: "Played", html: (r) => dur(r.minutes) },
         { k: "display_configs", label: "Captured output settings", l: true, html: (r) => `<span class="display-config">${(r.display_configs || ["Not recorded"]).map(esc).join("<br><br>")}</span>` },
         cell("fps_avg", "Avg FPS", f0, "", true), cell("fps_1pct_low", "1% low", f0, "", true), cell("fps_01pct_low", "0.1% low", f0, "", true), cell("pc_latency_ms", "PC latency", f1, " ms", false),
         ...stutterCompareCols(),
@@ -999,15 +1007,15 @@ const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.vers
   : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
 /** Game artwork is a server setting, so it applies to every browser. GAME_ARTWORK=false on the server overrides it. */
 const artworkPanel = (a) => a.allowed
-  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game artwork from Steam</label></p>
-    <p role="status" id="artwork-state" class="muted small">The server downloads thumbnails and keeps them, so browsers only contact this dashboard. When off, games show their initials and nothing is downloaded. This applies to everyone who uses this dashboard.</p>`
+  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game icons from Steam</label></p>
+    <p role="status" id="artwork-state" class="muted small">The server caches Steam’s square library-list icons, so browsers only contact this dashboard. When off, games show their initials and nothing is downloaded. This applies to everyone who uses this dashboard.</p>`
   : `<p>Game artwork is turned off on the server with <code>GAME_ARTWORK=false</code> in its <code>.env</code> file. Remove that line and run <code>docker compose up -d</code> to choose here instead.</p>`;
 async function viewUpdates() {
   const [u, a] = await Promise.all([api("/api/updates"), api("/api/artwork")]);
   return {
     title: "Settings",
     html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
-      <h2 class="settings-head">Game artwork</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>`,
+      <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>`,
     mount() {
       const art = document.getElementById("game-artwork");
       if (art) art.onchange = async () => {
@@ -1075,7 +1083,7 @@ async function viewHelp() {
     <p><b>No repeated issues:</b> no match reached 1% packet loss. <b>Watch:</b> loss was seen, but not enough to blame this server.</p>
     <p><b>Consider blocking</b> needs at least 5 matches and 30 minutes with a packet loss percentage, covering 80% of the time played there. Two-thirds of those matches must reach 1% loss, across 3 sessions. Other servers must also have done clearly better in the same sessions: at most 0.2% loss, at least 3 times less and 0.5 points lower, for the same game, tuning and driver within 90 minutes. That must hold in at least 2 sessions and two-thirds of those compared.</p>
     <p>Ping, lag spikes and FPS never lead to blocking advice, and PlayScope never blocks anything itself.</p>
-    <h2>Tuning profiles</h2><p>The Windows app records the graphics card’s driver settings when a match starts, and this dashboard works out the profile. A lower voltage than the default is an undervolt. A higher maximum GPU or memory frequency is an overclock. This needs an AMD card and the AMD part of the installer; other matches have no profile. Labels chosen by hand in older versions are kept. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p></article>`, mount() {} };
+    <h2>Tuning profiles</h2><p>The Windows app records the graphics card’s driver settings when a match starts, and this dashboard works out the profile. A lower voltage than the default is an undervolt. A higher maximum GPU or memory frequency is an overclock. This needs an AMD card and the AMD part of the installer; other matches have no profile. Labels chosen by hand in older versions are kept. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p><h2>Image credits</h2><p>Country flags are <a href="https://github.com/twitter/twemoji/tree/v14.0.2">Twemoji</a> by Twitter and contributors, used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Game icons belong to their respective publishers and are cached from Steam.</p></article>`, mount() {} };
 }
 
 // ---------- router ----------
@@ -1118,7 +1126,7 @@ async function start() {
     const img = e.target;
     if (!img.matches?.(".game-art img") || img.naturalWidth > 1) return;
     const retry = Number(img.dataset.retry || 0) + 1;
-    if (retry > 4) { img.remove(); return; }
+    if (retry > 8) { img.remove(); return; }
     img.dataset.retry = retry;
     setTimeout(() => { if (img.isConnected) img.src = `${img.dataset.artSrc}?retry=${retry}`; }, 3000);
   }, true);

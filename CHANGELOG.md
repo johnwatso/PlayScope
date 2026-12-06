@@ -6,6 +6,21 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-06
+
+PlayScope 0.10.1 brings Steam’s compact library icons and country flags to the dashboard.
+
+### 🖼️ Game icons
+
+- Games now use Steam’s square App Icons instead of cropped store banners in recordings, sessions, Games and Live. The server caches the icons locally; browsers never need to contact Steam.
+- Older The Finals and Call of Duty recordings can show their icons even without a recorded Steam app ID. The recording’s original ID and telemetry remain unchanged. Other games use their recorded or previously learned Steam app ID, with initials when an icon is unavailable.
+- The existing game-artwork setting controls icon downloads and display. No Windows app changes are needed to send icons.
+
+### 🌍 Server locations
+
+- Country flags appear before known location names in recordings, Live, Network, server details and region comparisons, for a consistent left edge.
+- Flags are bundled locally and render on Windows as well as other platforms. Unknown or ambiguous locations keep their original labels without a guessed flag.
+
 ## 0.10.0 - 2026-12-06
 
 PlayScope 0.10.0 refreshes the dashboard, speeds up uploads while someone watches Live, and lets the Windows app report dashboard updates.

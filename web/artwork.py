@@ -1,5 +1,8 @@
-"""Optional Steam header cache. Only the server contacts Steam; browsers use local URLs."""
+"""Optional Steam image caches. Only the server contacts Steam; browsers use local URLs."""
 import math
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 from pathlib import Path
 import queue
 import threading
@@ -11,6 +14,8 @@ MAX_IMAGE = 2 * 1024 * 1024
 MAX_CACHE = 64 * 1024 * 1024
 FRESH = 30 * 86400
 RETRY = 86400
+# These are the same explicit game aliases used by app/src/steam.rs. Early collectors sent no ID.
+LEGACY_ICON_APPS = {"The Finals": 2073850, "Modern Warfare 4": 1938090}
 # A transparent local image leaves the game's initials visible while loading or unavailable.
 PLACEHOLDER = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
 
@@ -32,11 +37,9 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(app):
-    # Fixed HTTPS origin and filename: uploaded data can select an ID, never a host or path.
-    url = f"https://shared.steamstatic.com/store_item_assets/steam/apps/{app}/header.jpg"
+def jpeg_from(url, opener):
     request = urllib.request.Request(url, headers={"User-Agent": "PlayScope", "Accept": "image/jpeg"})
-    with urllib.request.build_opener(NoRedirects).open(request, timeout=8) as response:
+    with opener.open(request, timeout=8) as response:
         if response.headers.get_content_type() != "image/jpeg":
             raise ValueError("Not a JPEG")
         data = response.read(MAX_IMAGE + 1)
@@ -45,11 +48,76 @@ def download(app):
     return data
 
 
+def download(app):
+    # Retained for existing header-art URLs and clients.
+    return jpeg_from(f"https://shared.steamstatic.com/store_item_assets/steam/apps/{app}/header.jpg",
+                     urllib.request.build_opener(NoRedirects))
+
+
+def icon_hash(page, app):
+    """Read only Steam's App Icon, never a store banner, user avatar or arbitrary URL."""
+    app = app_id(app)
+    if app is None:
+        return None
+    hosts = {"shared.steamstatic.com", "shared.fastly.steamstatic.com", "shared.akamai.steamstatic.com",
+             "cdn.cloudflare.steamstatic.com", "cdn.akamai.steamstatic.com"}
+
+    class Parser(HTMLParser):
+        depth = 0
+        found = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "div":
+                if self.depth:
+                    self.depth += 1
+                elif "apphub_AppIcon" in (attrs.get("class") or "").split():
+                    self.depth = 1
+            if tag == "img" and self.depth and self.found is None:
+                try:
+                    url = urlsplit(attrs.get("src") or "")
+                    if url.scheme != "https" or url.netloc not in hosts:
+                        return
+                    match = re.fullmatch(rf"/(?:community_assets|steamcommunity/public)/images/apps/{app}/([a-fA-F0-9]{{40}})\.jpg", url.path)
+                    if match:
+                        self.found = match[1].lower()
+                except ValueError:
+                    pass
+
+        def handle_endtag(self, tag):
+            if tag == "div" and self.depth:
+                self.depth -= 1
+
+    parser = Parser(convert_charrefs=True)
+    parser.feed(page)
+    return parser.found
+
+
+def download_icon(app):
+    """Square App Icon used by Steam's compact library list. No API key or PC upload needed."""
+    app = app_id(app)
+    if app is None:
+        raise ValueError("Invalid Steam app ID")
+    opener = urllib.request.build_opener(NoRedirects)
+    request = urllib.request.Request(f"https://steamcommunity.com/app/{app}", headers={"User-Agent": "PlayScope", "Accept": "text/html"})
+    with opener.open(request, timeout=8) as response:
+        if response.headers.get_content_type() != "text/html":
+            raise ValueError("Not a Steam app page")
+        # The app header is near the start. Ignore the community's potentially large discussion feed.
+        page = response.read(256 * 1024).decode("utf-8", errors="replace")
+    digest = icon_hash(page, app)
+    if digest is None:
+        raise ValueError("Steam app icon unavailable")
+    # Reconstruct a fixed CDN URL; metadata never chooses a destination host or path.
+    return jpeg_from(f"https://shared.steamstatic.com/community_assets/images/apps/{app}/{digest}.jpg", opener)
+
+
 class Cache:
-    def __init__(self, folder, enabled=True, downloader=download):
+    def __init__(self, folder, enabled=True, downloader=download, url_prefix="/artwork/steam"):
         self.folder = Path(folder)
         self.enabled = enabled
         self.downloader = downloader
+        self.url_prefix = url_prefix
         self._queue = queue.Queue(maxsize=64)
         self._lock = threading.Lock()
         self._known, self._pending, self._retry = set(), set(), {}
@@ -79,7 +147,7 @@ class Cache:
             if self._thread is None and not self._queue.empty():
                 self._thread = threading.Thread(target=self._work, daemon=True, name="game-artwork")
                 self._thread.start()
-        return f"/artwork/steam/{app}.jpg"
+        return f"{self.url_prefix}/{app}.jpg"
 
     def read(self, value):
         app = app_id(value)

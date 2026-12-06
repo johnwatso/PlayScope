@@ -66,15 +66,17 @@ The first start makes up the database's password and admin token, then creates a
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
 - Anyone who can open it can see the upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
 - The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
-- The web page loads nothing from other sites. The server downloads game thumbnails from Steam unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+- The web page loads nothing from other sites. The server downloads game icons from Steam unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+
+Known server locations also show country flags before their names. These flags are bundled with PlayScope, including on Windows; unknown locations keep their original label without a guessed country.
 
 ## Game artwork
 
-Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. Games never recorded with one, non-Steam games and games without available art show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
+Steam’s square library-list icons appear in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. The Finals and Call of Duty also have the same known Steam app mappings as the Windows app, so their older recordings can show icons immediately. This lookup does not change the recording’s original ID or telemetry. Other games without a known ID, non-Steam games and games without available icons show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
 
-The server downloads thumbnails over HTTPS from Steam’s image service and serves them locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume, refreshed after 30 days and limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
+The server looks up the App Icon on Steam’s public game page, downloads it over HTTPS from Steam’s image service and serves it locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume and refreshed after 30 days. The icon cache and the compatibility cache for existing header-art URLs are each limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
 
-To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game artwork from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
+To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game icons from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
 
 To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
 

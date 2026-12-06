@@ -41,7 +41,7 @@ Both parts update themselves once a day. You can turn that off in the Windows ap
 
 Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: in the dashboard’s gear menu beside the PC name, and in the Windows app's settings.
 
-Game thumbnails are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
+Steam library icons are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
 
 New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
 
@@ -63,3 +63,5 @@ PlayScope is under the [MIT licence](LICENSE), with these exceptions:
 - `raven-src/` is [Raven](raven-src/NOTICE), under the Apache License 2.0, with its own third-party parts.
 - `playscope-amd.exe`, the optional AMD helper in releases, is built with AMD's ADLX SDK and has [its own agreement](amd/EULA.txt). Its source in `amd/` is MIT. AMD's SDK is not in this repository.
 - The installer includes [other programs](installer/THIRD-PARTY.txt) under their own licences.
+
+- The country flags in [`web/static/flags/`](web/static/flags/LICENSE.txt) are Twemoji graphics by Twitter and contributors, under CC BY 4.0.

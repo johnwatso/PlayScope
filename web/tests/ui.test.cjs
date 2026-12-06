@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const context = vm.createContext({ localStorage: { getItem: () => null }, URLSearchParams, Intl });
+const context = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), context);
 const run = (expression) => vm.runInContext(expression, context);
 const json = (expression) => JSON.parse(JSON.stringify(run(expression)));
 
 test('only visible Live pages renew viewing interest, including PC selection before data arrives', async () => {
   const calls = [];
-  const sandbox = vm.createContext({ localStorage: { getItem: () => null }, URLSearchParams, Intl,
+  const sandbox = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl,
     document: { hidden: false }, location: { hash: '#/live/Living%20room' }, AbortSignal,
     fetch: async (url, options) => { calls.push([url, JSON.parse(options.body).pc]); return { ok: true }; } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), sandbox);
@@ -218,12 +218,12 @@ test('live recording identity changes for kind, game and quick same-game restart
   }
   assert.ok(!run('filters(null,true)').includes('f-kind'));
 });
-test('game thumbnails use only local cached artwork and keep escaped names or initials', () => {
-  const html = run('gameLabel({game:"The <Finals>",artwork_url:"/artwork/steam/2073850.jpg"})');
-  assert.ok(html.includes('src="/artwork/steam/2073850.jpg"') && html.includes('The &lt;Finals&gt;'));
+test('game icons use only local cached icons and keep escaped names or initials', () => {
+  const html = run('gameLabel({game:"The <Finals>",icon_url:"/artwork/steam-icons/2073850.jpg"})');
+  assert.ok(html.includes('src="/artwork/steam-icons/2073850.jpg"') && html.includes('The &lt;Finals&gt;'));
   assert.ok(run('gameLabel({game:"No artwork"})').includes('NA'));
-  for (const url of ['https://example.com/art.jpg', '/artwork/steam/../a.jpg', '/artwork/steam/0.jpg']) {
-    assert.ok(!run(`gameLabel({game:"A",artwork_url:${JSON.stringify(url)}})`).includes('<img'));
+  for (const url of ['https://example.com/art.jpg', '/artwork/steam-icons/../a.jpg', '/artwork/steam-icons/0.jpg']) {
+    assert.ok(!run(`gameLabel({game:"A",icon_url:${JSON.stringify(url)}})`).includes('<img'));
   }
 });
 
@@ -273,8 +273,8 @@ test('metric history belongs to a definition value, including its accessible spa
   assert.ok(!html.includes('</dt><svg'));
 });
 test('session artwork prefers valid cached art for the same game and keeps multi-game names', () => {
-  const session = '{games:["The <Finals>","Other"], matches:[{game:"The <Finals>",artwork_url:"https://example.com/a.jpg"},{game:"Other",artwork_url:"/artwork/steam/9.jpg"},{game:"The <Finals>",artwork_url:"/artwork/steam/2073850.jpg"}]}';
-  assert.equal(run(`sessionArtwork(${session},"The <Finals>").artwork_url`), '/artwork/steam/2073850.jpg');
+  const session = '{games:["The <Finals>","Other"], matches:[{game:"The <Finals>",icon_url:"https://example.com/a.jpg"},{game:"Other",icon_url:"/artwork/steam-icons/9.jpg"},{game:"The <Finals>",icon_url:"/artwork/steam-icons/2073850.jpg"}]}';
+  assert.equal(run(`sessionArtwork(${session},"The <Finals>").icon_url`), '/artwork/steam-icons/2073850.jpg');
   const html = run(`sessionBadges(${session})`);
   assert.ok(html.includes('+1') && html.includes('The &lt;Finals&gt;, Other') && !html.includes('https://example.com'));
 });
@@ -288,4 +288,17 @@ test('filter reading order matches its visual range, game and recording order', 
   const html = run('filters(["A","B"])');
   assert.ok(html.indexOf('id="f-days"') < html.indexOf('id="f-game"'));
   assert.ok(html.indexOf('id="f-game"') < html.indexOf('id="f-kind"'));
+});
+
+test('location flags retain escaped provider text and only use local reviewed assets', () => {
+  const melbourne = run('regionLabel("Melbourne")');
+  assert.ok(melbourne.includes('Melbourne') && melbourne.includes('src="/flags/au.svg"'));
+  assert.ok(run('regionLabel("Tokyo")').includes('/flags/jp.svg'));
+  assert.ok(!run('regionLabel("Unknown")').includes('<img'));
+  const hostile = run('regionLabel("<script>, AU")');
+  assert.ok(hostile.includes('&lt;script&gt;') && !hostile.includes('<script>'));
+  assert.ok(!hostile.includes('src="http'));
+});
+test('store banners do not masquerade as the requested library-list icons', () => {
+  assert.ok(!run('gameArtwork({game:"Game",artwork_url:"/artwork/steam/730.jpg"})').includes('<img'));
 });
