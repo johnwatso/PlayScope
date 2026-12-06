@@ -250,7 +250,8 @@ function readInk() {
 function updateAppearance() {
   const previous = INK;
   readInk();
-  charts.forEach((c) => {
+  charts.slice().forEach((c) => {
+    if (c.redraw) return c.redraw(); // drawn in a card's colour
     const option = c.getOption();
     const series = option.series.map((s) => {
       const fill = s.itemStyle?.color, gradient = fill && typeof fill === "object" && Array.isArray(fill.colorStops);
@@ -269,6 +270,9 @@ function updateAppearance() {
     });
   });
 }
+/** A card's colour, as the stylesheet has it for this theme. */
+const toneColor = (tone) => getComputedStyle(document.documentElement).getPropertyValue(tone === "default" ? "--accent" : `--m-${tone}`).trim() || INK.series[0];
+const fade = (color, alpha) => /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(alpha * 255).toString(16).padStart(2, "0")}` : color;
 const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
   lineStyle: { width: 2, color: INK.series[slot] ?? INK.muted }, itemStyle: { color: INK.series[slot] ?? INK.muted }, ...o });
 const barFill = (color) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
@@ -1247,7 +1251,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
   const choices = [["", "Across recordings"], ...(group === "network" ? [] : livePcs().map((p) => [`live:${p.name}`, `Live · ${p.name}`])), ...(group === "network" ? [] : rows.map((r) => [r.id, `${r.pc} · ${r.game} · ${when(r.start)}`]))];
   if (source && !choices.some(([v]) => v === source)) choices.push([source, livePc !== null ? `Live · ${livePc}` : `${detail.match.pc} · ${detail.match.game} · ${when(detail.match.start)}`]);
   const devices = [...new Set(selectedRows.map((r) => r[group]).filter(Boolean))];
-  const note = series ? "Second-by-second readings. Missing readings stay as gaps." : "One point per recording, with a separate line for each PC. Select a point to inspect that recording.";
+  const note = series ? "Second-by-second readings. Missing readings stay as gaps." : "Each point is a recording, oldest on the left, as on the card. Select one to see it second by second.";
   const emptyText = () => series && metric?.source === null ? "This metric was recorded as a summary. Choose Across recordings to see its graph." : "No readings were recorded for this metric. Choose another metric or recording.";
 
   /** Overview's card, for one metric: its value here, a note and its history. */
@@ -1269,25 +1273,41 @@ async function viewHardware(group, [wanted, source = ""] = []) {
   }).join("");
 
   let plot;
+  // The graph is the card's sparkline made large: its colour, a soft fill, recordings side by side, and the card's value as a dashed line.
+  const ordered = [...rows].sort((a, b) => a.start - b.start);
   const draw = () => {
     const empty = document.getElementById("hardware-empty"), el = document.getElementById("hardware-chart");
     if (!metric) { el.hidden = true; return; }
-    const lines = series ? [line(metric.label, (series.t || []).map((t, i) => [t * 1000, isNum(series[metric.source]?.[i]) ? series[metric.source][i] : null]), 0)]
-      : hardwareHistory(rows, metric).map((p, i) => line(p.pc, p.data, i % INK.series.length, { showSymbol: true, symbolSize: 6 }));
-    const has = lines.some((l) => l.data.some(([, v]) => isNum(v)));
+    const values = series ? (series.t || []).map((t, i) => [t * 1000, isNum(series[metric.source]?.[i]) ? series[metric.source][i] : null]) : ordered.map((r) => isNum(r[metric.key]) ? r[metric.key] : null);
+    const has = values.some((v) => isNum(Array.isArray(v) ? v[1] : v));
     empty.textContent = emptyText();
     empty.hidden = has;
     el.hidden = !has;
     if (plot) { charts.splice(charts.indexOf(plot), 1); plot.dispose(); plot = null; }
     if (!has) return;
-    const pcsShown = series ? [] : hardwareHistory(rows, metric);
-    plot = chart("hardware-chart", lines, { digits: metric.digits, tooltip: { formatter: (points) => {
-      const list = Array.isArray(points) ? points : [points];
-      return list.map((p) => `<div>${esc(p.seriesName)} · ${esc(when(p.value[0] / 1000))}: <b>${esc(fixed(metric.digits)(p.value[1]))} ${esc(metric.unit)}</b></div>`).join("");
-    } } });
+    const color = toneColor(metricLook(metric.key).tone), format = (v) => `${fixed(metric.digits)(v)}${metric.unit ? ` ${metric.unit}` : ""}`;
+    const shown = hardwareValue(selectedRows, series, metric), total = metric.key.startsWith("stutter_");
+    const mark = isNum(shown) && !total ? { silent: true, symbol: "none", lineStyle: { color, type: "dashed", width: 1, opacity: .7 },
+      label: { position: "insideEndTop", color: INK.muted, fontSize: 11, formatter: `${metric.key.endsWith("_max") ? "Peak" : metric.key.endsWith("_min") ? "Lowest" : "Average"} ${format(shown)}` },
+      data: [{ yAxis: shown }] } : undefined;
+    const days = ordered.map((r) => day(r.start));
+    plot = chart("hardware-chart", [{ name: metric.label, type: "line", data: values, smooth: 0.25, smoothMonotone: "x", connectNulls: false, showSymbol: false, symbol: "circle", symbolSize: 7,
+      sampling: series ? "lttb" : undefined, lineStyle: { width: 2.2, color }, itemStyle: { color, borderColor: INK.raised, borderWidth: 2 },
+      areaStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: fade(color, .28) }, { offset: 1, color: fade(color, 0) }] } },
+      markLine: mark }], {
+      digits: metric.digits, grid: { left: 4, right: 12, top: 24, bottom: 4, containLabel: true }, // room for the dashed line's label
+      // Recordings sit side by side, as in the cards, so days without play don't stretch the line. Each day is named once.
+      x: series ? {} : { type: "category", data: days, boundaryGap: false, axisLabel: { color: INK.muted, fontSize: 11, hideOverlap: true, margin: 10, interval: 0, formatter: (v, i) => (i && days[i - 1] === v ? "" : v) } },
+      tooltip: { formatter: (points) => {
+        const p = (Array.isArray(points) ? points : [points])[0];
+        if (!p) return "";
+        if (series) return `<div>${esc(when(p.value[0] / 1000))}</div><b>${esc(format(p.value[1]))}</b>`;
+        const r = ordered[p.dataIndex];
+        return `<div>${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}</div><div class="muted">${esc(r.game)}</div><b>${esc(format(p.value))}</b>`;
+      } } });
+    plot.redraw = draw;
     plot.on("click", (e) => {
-      if (series) return;
-      const recording = pcsShown[e.seriesIndex]?.recordings[e.dataIndex];
+      const recording = series ? null : ordered[e.dataIndex];
       if (recording) location.hash = group === "network" || metric.source === null ? matchLink(recording) : hardwareHref(group, metric.key, recording.id);
     });
     const reset = document.getElementById("hardware-reset");

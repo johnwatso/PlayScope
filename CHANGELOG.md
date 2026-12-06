@@ -14,6 +14,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📊 GPU and CPU
 
 - The dashboard's **GPU** and **CPU** pages open with eight cards in the same style as the Overview, each with its recent history. Choosing a card or metric changes the graph straight away, without loading the page again. Other measurements are grouped under the graph, such as temperatures, clocks, memory and fans.
+- The graph on those pages looks like a larger card: the card's colour with a soft fill, recordings side by side so days without play don't stretch the line, and a dashed line at the card's value. Pointing at a recording shows its date, PC, game and value.
 - GPU and CPU have new icons in the dashboard's menu and page headings.
 - Dashboard pages load faster, especially over Wi-Fi: the server compresses its pages and data, and the GPU and CPU pages reuse data they have already downloaded.
 - With a single recording chosen, summary-only metrics such as 1% low show that recording's value instead of a dash.
