@@ -6,6 +6,20 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-06
+
+PlayScope 0.11.0 adds GPU and CPU metric graphs, links overview cards to their graphs, and lets manual Windows updates run while a game stays open.
+
+### 📊 GPU and CPU
+
+- The dashboard has dedicated **GPU** and **CPU** pages with line graphs for recorded temperatures, power, load, clocks, voltage, fans, memory and frame measurements. Choose a metric, inspect individual recordings, or watch live readings.
+- Overview cards open the matching metric graph. CPU temperature and power beneath the GPU cards have their own links. Recording history keeps PCs separate and missing readings as gaps.
+
+### 🐛 Bug fixes
+
+- The Windows app allows manually installing an update while a game is open. Automatic installation still waits for the game to close. Active recordings are saved before PlayScope exits for an update or a normal quit.
+- The dashboard’s hamburger button is on the left, beside the navigation drawer. Choosing a page closes the menu even when that page is already open.
+
 ## 0.10.1 - 2026-12-06
 
 PlayScope 0.10.1 brings Steam’s compact library icons and country flags to the dashboard.

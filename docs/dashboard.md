@@ -80,6 +80,16 @@ To turn artwork off and show initials instead, open the gear menu beside the PC 
 
 To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
 
+## GPU and CPU graphs
+
+Choose **GPU** or **CPU** in the navigation to explore that component’s recorded metrics. Each page has a metric selector and a line graph, with cards for all available measurements. Overview cards open their matching graphs; the CPU temperature and power readings underneath the GPU cards open the CPU page.
+
+**Across recordings** shows one point per recording, with a separate line for each PC. The date, game, recording-type and PC filters apply. Averages use recorded play time; peaks show the highest recorded reading, and stutter counts are totals. Select a point or choose a recording to inspect second-by-second readings. Percentiles such as 1% low are recording summaries, so their points open the recording’s detail page instead of inventing per-second values.
+
+While a PC is playing, choose **Live** in **Readings** for a rolling chart. **Time shown** chooses the window; it starts at ten minutes. It refreshes every two seconds while the tab is visible and requests faster uploads, just like the Live page. Missing or unsupported sensor readings remain gaps. Drag across a chart to zoom and use **Reset zoom** to return.
+
+On smaller screens, the hamburger button at the left opens the navigation.
+
 ## Live view
 
 The dashboard refreshes live data every two seconds while the browser tab is visible. With Windows app and dashboard 0.10.0 or later, opening **Live** also asks the selected PC to upload every two seconds. When nobody is watching, uploads are batched every 15 seconds. Every recorded second is kept either way. Closing, hiding or leaving Live lets the faster mode expire after ten seconds; the app checks for viewing interest every five seconds. Older or unreachable dashboards keep the app's usual two-second uploads.

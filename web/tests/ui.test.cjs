@@ -20,8 +20,37 @@ test('only visible Live pages renew viewing interest, including PC selection bef
   await exec('document.hidden = false; location.hash = "#/overview"; watchLive()');
   await exec('location.hash = "#/live"; state.pc = "Bedroom"; watchLive()');
   await exec('state.pc = ""; watchLive()');
-  assert.deepEqual(calls, [['/api/live/watch', 'Living room'], ['/api/live/watch', 'Bedroom'], ['/api/live/watch', '']]);
+  await exec('location.hash = "#/gpu/gpu_power_avg/live%3ALiving%20room"; watchLive()');
+  await exec('location.hash = "#/cpu/cpu_temp_avg"; watchLive()');
+  assert.deepEqual(calls, [['/api/live/watch', 'Living room'], ['/api/live/watch', 'Bedroom'], ['/api/live/watch', ''], ['/api/live/watch', 'Living room']]);
   await exec('fetch = async () => { throw new Error("offline") }; watchLive()');
+});
+
+test('hardware graphs separate PCs and keep missing readings as gaps, including measured zero', () => {
+  assert.deepEqual(json('hardwareHistory([{pc:"B",start:3,gpu_power_avg:0},{pc:"A",start:2,gpu_power_avg:null},{pc:"A",start:1,gpu_power_avg:150}], metricSpec("gpu_power_avg"))'), [
+    {pc:'B',recordings:[{pc:'B',start:3,gpu_power_avg:0}],data:[[3000,0]]},
+    {pc:'A',recordings:[{pc:'A',start:1,gpu_power_avg:150},{pc:'A',start:2,gpu_power_avg:null}],data:[[1000,150],[2000,null]]}
+  ]);
+});
+test('hardware values use measured duration for averages and real maxima for peaks', () => {
+  const rows = '[{minutes:1,gpu_power_avg:100,gpu_hotspot_max:70},{minutes:3,gpu_power_avg:200,gpu_hotspot_max:90},{minutes:40,gpu_power_avg:null}]';
+  assert.equal(run(`hardwareValue(${rows},null,metricSpec("gpu_power_avg"))`),175);
+  assert.equal(run(`hardwareValue(${rows},null,metricSpec("gpu_hotspot_max"))`),90);
+  assert.equal(run('hardwareValue([], {gpu_power:[null,0,100]}, metricSpec("gpu_power_avg"))'),50);
+  assert.equal(run('hardwareValue([], {}, metricSpec("gpu_power_avg"))'),null);
+  assert.equal(run('hardwareValue([{stutter_gpu:2,minutes:1},{stutter_gpu:8,minutes:3}], null, metricSpec("stutter_gpu"))'),10);
+  assert.equal(run('metricSpec("gpu_voltage_avg").unit'),'V');
+  assert.equal(run('metricSpec("cpu_temp_max").source'),'cpu_temp');
+  assert.equal(run('metricSpec("fps_1pct_low").source'),null); // no invented per-second percentile
+});
+test('hardware metric discovery includes live readings, excludes inventory and preserves unavailable deep links', () => {
+  assert.deepEqual(json('hardwareMetrics("cpu",[{cpu_cores:8,cpu_threads:16,cpu_temp_avg:50,gpu_power_avg:200}],{cpu_clock_eff:[4200],ram_load:[30]},"cpu_power_avg").map((m)=>m.key)'), ['cpu_clock_eff_avg','cpu_power_avg','cpu_temp_avg','ram_load_avg']);
+  assert.deepEqual(json('hardwareMetrics("gpu",[],{fps:[0],gpu_fan_pct:[50]},"gpu_memory_temp_avg").map((m)=>m.key)'), ['fps_avg','gpu_fan_pct_avg','gpu_memory_temp_avg']);
+});
+test('overview cards link to their exact metric and CPU sub-readings have their own destinations', () => {
+  const html = run('summaryStats({count:1,match_count:1},null,[],true)');
+  for(const path of ['#/gpu/fps_avg','#/gpu/gpu_hotspot_max','#/gpu/gpu_power_avg','#/cpu/cpu_temp_max','#/cpu/cpu_power_avg','#/cpu/pm_pc_latency_ms_avg','#/metrics/network/lost_per_hour']) assert.ok(html.includes(path),path);
+  assert.ok(!run('summaryStats({},null)').includes('metric-link'));
 });
 
 test('rates read as how often something happened', () => {

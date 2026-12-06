@@ -1,6 +1,9 @@
-//! Compares the version in the update feed with this one.
+//! Version comparison and update installation policy.
 
 fn parts(v: &str) -> Option<Vec<u32>> { v.trim().split('.').map(|p| p.parse().ok()).collect() }
+
+/// Manual installation is an explicit choice; automatic installation waits until the game closes.
+pub fn may_close_for_update(game_open: bool, manual: bool) -> bool { manual || !game_open }
 
 /// Whether the feed offers a later version than `current`. False for anything unreadable.
 pub fn feed_is_newer(feed: &str, current: &str) -> bool {
@@ -11,6 +14,13 @@ pub fn feed_is_newer(feed: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_updates_can_close_the_app_during_a_game_but_automatic_ones_wait() {
+        assert!(may_close_for_update(true, true));
+        assert!(!may_close_for_update(true, false));
+        assert!(may_close_for_update(false, false));
+        assert!(may_close_for_update(false, true));
+    }
     #[test]
     fn only_a_later_version_is_newer() {
         let feed = |v: &str| format!("<item><sparkle:version>{v}</sparkle:version></item>");

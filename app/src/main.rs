@@ -286,7 +286,11 @@ fn display_field<'a>((k, v): &'a (&'static str, perf::display::V)) -> (&'a str, 
 }
 
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
-    if m.secs < 60 { return }
+    finish_recording(m, p, start_unix, false)
+}
+
+fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, interrupted: bool) {
+    if m.secs == 0 || (m.secs < 60 && !interrupted) { return }
     let p = p.as_ref();
     // What the graphics driver was set to. The dashboard works out what it means.
     let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
@@ -476,6 +480,7 @@ fn reset_status(s: &mut Status) {
 }
 
 // Once a second: a chosen game's play session, or else the busiest public endpoint of a running game.
+static STOP_SAMPLER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut probe = ping::Probe::new();
     let mut steam = steam::Catalog::default();
@@ -491,6 +496,10 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut play = week::PlayTracker::default();
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        if STOP_SAMPLER.load(Ordering::Relaxed) {
+            if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
+            break;
+        }
         if pruned_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             prune_files();
             status.lock().unwrap().recent = recent_matches();
@@ -1119,7 +1128,6 @@ static CHECK_FOR_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 static UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 unsafe extern "C" fn on_check_updates(_: Rid, _: *mut c_void) { CHECK_FOR_UPDATES.store(true, Ordering::Relaxed) }
 unsafe extern "C" fn on_quit(_: Rid, _: *mut c_void) {
-    perf::stop_pm_session(); // PresentMon exits when its trace stops
     Rquit(0)
 }
 // The X button hides to tray instead of quitting.
@@ -1190,7 +1198,8 @@ fn main() {
     *PLAY_CHOICES.lock().unwrap() = saved_settings().play;
     let trace = start_trace(counts.clone()).ok();
     status.lock().unwrap().error = trace.is_none();
-    { let s = status.clone(); std::thread::spawn(move || sampler(counts, s)); }
+    let sampler_status = status.clone();
+    let sampler_thread = std::thread::spawn(move || sampler(counts, sampler_status));
     start_heartbeat();
 
     unsafe {
@@ -1274,7 +1283,7 @@ fn main() {
             update_overlay(&mut overlay, &status);
             let playing = { let s = status.lock().unwrap(); s.game.is_some() || s.on_screen.is_some() };
             updates::PLAYING.store(playing, Ordering::Relaxed);
-            if updates::QUIT.load(Ordering::Relaxed) { perf::stop_pm_session(); break }
+            if updates::QUIT.load(Ordering::Relaxed) { break }
             if let Some(updater) = &updater {
                 if CHECK_FOR_UPDATES.swap(false, Ordering::Relaxed) { updater.check() }
                 if !playing && Instant::now() >= next_update_check {
@@ -1301,6 +1310,9 @@ fn main() {
             main_window.update(view(&now.0, dashboard, now.1, history.as_ref().map(|h| h.1.clone()), &now.3, &now.4));
             shown = Some(now);
         }
+        STOP_SAMPLER.store(true, Ordering::Relaxed);
+        let _ = sampler_thread.join(); // finish the active recording before an update or normal quit
+        perf::stop_pm_session();
         pusher().park(); // rows still waiting for the next upload are sent next time
         drop(updater);
         Rshutdown();

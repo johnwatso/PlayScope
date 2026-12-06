@@ -45,6 +45,8 @@ Steam library icons are cached by your server; [you can turn them off](docs/dash
 
 New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
 
+The dashboard’s **GPU** and **CPU** pages show component metrics as line graphs. Choose an overview card to open its graph, then inspect a recording or watch live readings.
+
 Opening **Live** makes the selected PC upload more often. When nobody is watching, uploads use larger batches while keeping every recorded second. The Windows app also lets you know when the dashboard has an update available.
 
 ## More

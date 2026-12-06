@@ -15,7 +15,7 @@ import server
 now = int(time.time())
 start = now - 3600
 match = "minutes=10,stalls=4i,lost_packets=2i,fps_avg={fps},server=\"8.8.8.8:7000\",gpu_driver=\"566.30\",end_unix={end}i {start}"
-second = "fps={fps},max_rx_gap_ms=60i,stall=1i {t}"
+second = "fps={fps},max_rx_gap_ms=60i,stall=1i,gpu_voltage=1.1,gpu_mem_clock=2400,cpu_clock_eff=4200,cpu_vid_max=1.2,ram_load=40,gpu_memory_temp=65,pm_gpu_wait_ms=0.5,pm_cpu_busy_ms=2.5 {t}"
 # The same match second on two tagged PCs and one collector from before PCs had names.
 PCS = {"": 240.0, ",pc=Living\\ room": 150.0, ",pc=007": 90.0}
 lines = []
@@ -47,7 +47,11 @@ for m in matches:
 assert {p["name"]: p["now"]["fps"] for p in get("/api/live")["pcs"]} == names
 for name, fps in names.items():
     live = f"/api/live/series?{urllib.parse.urlencode({'pc': name})}"
-    assert get(live)["series"]["fps"] == [fps], name  # the match an hour ago is not part of this one
+    live_data = get(live)["series"]
+    assert live_data["fps"] == [fps], name  # the match an hour ago is not part of this one
+    for metric, value in {"gpu_voltage": 1.1, "gpu_mem_clock": 2400, "cpu_clock_eff": 4200, "cpu_vid_max": 1.2,
+                          "ram_load": 40, "gpu_memory_temp": 65, "pm_gpu_wait_ms": 0.5, "pm_cpu_busy_ms": 2.5}.items():
+        assert live_data[metric] == [value], (name, metric)
     assert get(f"{live}&since={now - 2}")["series"] == {}, name
 assert {r["name"] for r in get("/api/compare?by=pc")["rows"]} == set(names)
 assert get("/api/network")["regions"][0]["count"] == 3

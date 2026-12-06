@@ -2,7 +2,7 @@
 // checks the installer's signature against PUBLIC_KEY, and runs it. WinSparkle.dll comes with the installer; without
 // it (the ZIP download) this does nothing.
 // Updates install without asking. WinSparkle always shows a window when it checks, so look_for_update() reads the feed
-// first and WinSparkle is only called when there is something to install, and only while no game is running.
+// first. Automatic installation waits for games to close; a manual check can install while a game stays open.
 use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +12,9 @@ const FEED: &str = "https://github.com/johnwatso/PlayScope/releases/latest/downl
 /// The private half signs releases: GitHub secret UPDATE_SIGNING_KEY. Changing this strands every installed copy.
 const PUBLIC_KEY: &str = "AZ/Jsojsmi0xft13+x4pqOw2tJ+iOSRIXjLfMi8w3Dg=";
 
-/// A game is running, so don't close for an update.
+/// A game is running, so automatic installation must wait.
 pub static PLAYING: AtomicBool = AtomicBool::new(false);
+static MANUAL: AtomicBool = AtomicBool::new(false);
 /// look_for_update() found a later version.
 pub static FOUND: AtomicBool = AtomicBool::new(false);
 /// WinSparkle has started the installer and wants PlayScope to close.
@@ -22,7 +23,7 @@ pub static QUIT: AtomicBool = AtomicBool::new(false);
 type Run = unsafe extern "C" fn();
 pub struct Updater { check: Run, install: Run, cleanup: Run }
 
-unsafe extern "C" fn can_shut_down() -> c_int { !PLAYING.load(Ordering::Relaxed) as c_int }
+unsafe extern "C" fn can_shut_down() -> c_int { crate::version::may_close_for_update(PLAYING.load(Ordering::Relaxed), MANUAL.load(Ordering::Relaxed)) as c_int }
 unsafe extern "C" fn shut_down() { QUIT.store(true, Ordering::Relaxed) }
 
 impl Updater {
@@ -56,9 +57,9 @@ impl Updater {
         }
     }
     /// Says so if there is nothing new.
-    pub fn check(&self) { unsafe { (self.check)() } }
+    pub fn check(&self) { MANUAL.store(true, Ordering::Relaxed); unsafe { (self.check)() } }
     /// Downloads the update, checks its signature and runs it, showing only progress.
-    pub fn install(&self) { unsafe { (self.install)() } }
+    pub fn install(&self) { MANUAL.store(false, Ordering::Relaxed); unsafe { (self.install)() } }
 }
 
 /// Reads the feed in the background and sets FOUND if it offers a later version. Nothing is sent but the request.

@@ -538,6 +538,9 @@ LIVE_FIELDS = ("session_start_unix", "session_kind", "steam_appid", "fps", "max_
                "gpu_power", "cpu_power", "gpu_load", "cpu_load", "pm_between_presents_ms", "pm_gpu_busy_ms", "pm_cpu_busy_ms",
                "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms",
                "stutter_version", "stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")
+LIVE_FIELDS += ("gpu_clock", "gpu_mem_clock", "gpu_voltage", "gpu_vram_mb", "gpu_fan_rpm", "gpu_fan_pct", "gpu_memory_temp",
+                "cpu_clock", "cpu_clock_eff", "cpu_vid_max", "ram_load", "fps_displayed",
+                *(f"fan_{i}_rpm" for i in range(1, 9)))
 
 
 def live_series(pc: str, minutes: int, since: int) -> dict:
@@ -546,7 +549,7 @@ def live_series(pc: str, minutes: int, since: int) -> dict:
     context = start - 2 * EDGE_S  # judging a gap needs the seconds before it
     fields = " or ".join(f"r._field == {q(f)}" for f in LIVE_FIELDS)
     secs = [r for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {context})
-      |> filter(fn: (r) => r._measurement == "hopwatch_second" and ({fields}))
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and ({fields} or r._field =~ /^pm_(gpu|cpu)_/))
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''') if pc_name(r.get("pc")) == pc]
     for s in secs:

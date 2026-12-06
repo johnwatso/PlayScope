@@ -24,7 +24,13 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 ## Updates
 
-PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To update sooner, choose **Check for updates** in **Settings** or from the tray icon. To stop automatic updates, turn them off in **Settings**. Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
+PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To stop automatic updates, turn them off in **Settings**.
+
+To update sooner, choose **Check for updates** in **Settings** or from the tray icon. You can install a manual update while a game stays open. PlayScope saves the active recording before closing; measurements pause during installation and resume in a new recording after it restarts.
+
+When updating from 0.10.1 or earlier, close the game for that first update; the older installed updater still has its old restriction.
+
+Updates are signed, and one that has been changed is refused. The check contacts GitHub and sends no match data.
 
 ## Which games are recorded
 
