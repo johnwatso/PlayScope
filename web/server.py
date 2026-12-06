@@ -9,6 +9,7 @@ Run locally: INFLUX_URL=http://localhost:8086 INFLUX_TOKEN=... python3 server.py
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import ipaddress
 import json
@@ -57,6 +58,19 @@ DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
 ARTWORK_ALLOWED = os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no")
 ARTWORK = artwork.Cache(DATA / "artwork", enabled=ARTWORK_ALLOWED)
 ICONS = artwork.Cache(DATA / "artwork" / "icons", enabled=ARTWORK_ALLOWED, downloader=artwork.download_icon, url_prefix="/artwork/steam-icons")
+COMPRESSIBLE = ("application/json", "text/", "image/svg+xml")
+GZIPPED: dict[tuple[str, float], bytes] = {}  # static files, compressed once
+
+
+def gzipped_file(path: Path, body: bytes) -> bytes:
+    key = (str(path), path.stat().st_mtime)
+    if key not in GZIPPED:
+        if len(GZIPPED) > 64:
+            GZIPPED.clear()
+        GZIPPED[key] = gzip.compress(body, 9, mtime=0)
+    return GZIPPED[key]
+
+
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
@@ -892,9 +906,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet; errors are printed below
         pass
 
-    def send(self, code, body: bytes, ctype: str, cache: str = "no-store"):
+    def send(self, code, body: bytes, ctype: str, cache: str = "no-store", static: Path | None = None):
+        # Recordings and the chart library shrink to a tenth, which matters most over Wi-Fi.
+        packed = len(body) > 1400 and ctype.startswith(COMPRESSIBLE) and "gzip" in self.headers.get("Accept-Encoding", "")
+        if packed:
+            body = gzipped_file(static, body) if static else gzip.compress(body, 4, mtime=0)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        if ctype.startswith(COMPRESSIBLE):
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.end_headers()
@@ -1018,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not str(f).startswith(str(STATIC.resolve())) or not f.is_file():
                     f = STATIC / "index.html"  # client-side routes
                 cache = "public, max-age=86400" if f.name == "echarts.min.js" else "no-cache"
-                self.send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), cache)
+                self.send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), cache, static=f)
         except urllib.error.URLError as e:
             print("influx error:", e, flush=True)
             self.json({"error": influx_error(e)}, 502)

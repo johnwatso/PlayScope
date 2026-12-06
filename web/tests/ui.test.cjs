@@ -331,3 +331,16 @@ test('location flags retain escaped provider text and only use local reviewed as
 test('store banners do not masquerade as the requested library-list icons', () => {
   assert.ok(!run('gameArtwork({game:"Game",artwork_url:"/artwork/steam/730.jpg"})').includes('<img'));
 });
+
+test('component cards are grouped and coloured like the Overview cards, and labels read naturally', () => {
+  assert.deepEqual(json('["fps_1pct_low","gpu_hotspot_max","gpu_power_avg","gpu_voltage_avg","gpu_clock_avg","gpu_load_avg","gpu_vram_mb_avg","gpu_fan_rpm_max","pm_gpu_busy_ms_avg","stutter_gpu"].map((k) => metricLook(k).family)'),
+    ['Frames', 'Temperatures', 'Power and voltage', 'Power and voltage', 'Clocks', 'Load', 'Memory', 'Fans', 'Frame timing and latency', 'Stutters']);
+  assert.deepEqual(json('[metricLook("gpu_temp_avg").tone, metricLook("fps_avg").tone, metricLook("pm_pc_latency_ms_avg").tone]'), ['thermal', 'fps', 'latency']);
+  assert.equal(run('metricSpec("ram_load_avg").label'), 'Average system memory load');
+  assert.equal(run('metricSpec("gpu_clock_avg").label'), 'Average GPU clock');
+  assert.equal(run('metricSpec("pm_pc_latency_ms_avg").label'), 'PC latency');
+  assert.equal(run('hardwareValue([{fps_1pct_low:140}], {fps:[200]}, metricSpec("fps_1pct_low"))'), 140); // a chosen recording's own summary
+  assert.equal(run('hardwareValue([{fps_1pct_low:140},{fps_1pct_low:150}], {fps:[200]}, metricSpec("fps_1pct_low"))'), null); // live readings have none
+  assert.equal(run('sparkPoints(Array.from({length: 600}, (_, i) => i)).length'), 60);
+  assert.equal(run('HARDWARE_HEADLINES.gpu.length + HARDWARE_HEADLINES.cpu.length'), 16);
+});

@@ -82,8 +82,12 @@ const ICONS = {
   network: '<path d="M10 8v1"/><path d="M14 8v1"/><path d="M18 8v1"/><path d="M19 17a2 2 0 0 0-1.765 1.059l-.47.882A2 2 0 0 1 15 20H9a2 2 0 0 1-1.765-1.059l-.47-.882A2 2 0 0 0 5 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2z"/><path d="M6 8v1"/>', // Lucide "ethernet-port" 1.87.0, see lucide-LICENSE.txt
   compare: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
   pcs: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',
-  gpu: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="11" cy="12" r="4"/><path d="M6 18v3M10 18v3M14 18v3M21 10h2M21 14h2"/>',
-  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>',
+  gpu: '<path d="M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2"/><path d="M2 21V3"/><path d="M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3"/><circle cx="16" cy="11" r="2"/><circle cx="8" cy="11" r="2"/>', // Lucide "gpu" 1.88.0, see lucide-LICENSE.txt
+  cpu: '<path d="M12 20v2M12 2v2M17 20v2M17 2v2M2 12h2M2 17h2M2 7h2M20 12h2M20 17h2M20 7h2M7 20v2M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>', // Lucide "cpu" 1.88.0
+  thermometer: '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0"/>', // Lucide "thermometer" 1.88.0
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>', // Lucide "gauge" 1.88.0
+  fan: '<path d="M10.827 16.379a6.082 6.082 0 0 1-8.618-7.002l5.412 1.45a6.082 6.082 0 0 1 7.002-8.618l-1.45 5.412a6.082 6.082 0 0 1 8.618 7.002l-5.412-1.45a6.082 6.082 0 0 1-7.002 8.618z"/><path d="M12 12v.01"/>', // Lucide "fan" 1.88.0
+  memory: '<path d="M12 12v-2M12 18v-2M16 12v-2M16 18v-2M2 11h1.5M20 18v-2M20.5 11H22M4 18v-2M8 12v-2M8 18v-2"/><rect x="2" y="6" width="20" height="10" rx="2"/>', // Lucide "memory-stick" 1.88.0
   pulse: '<path d="M2 12h4l3-8 6 16 3-8h4"/>',
   low: '<path d="M3 6l6 6 4-4 8 9M21 11v6h-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -102,10 +106,13 @@ const SPARK_FIELDS = { "Average FPS": "fps_avg", "1% low": "fps_1pct_low", "PC l
 /** Genuine recording summaries in chronological order; missing samples remain gaps. */
 let sparkId = 0;
 function metricSpark(label, recordings) {
-  const points = recordings.map((m) => {
+  return sparkline(label, recordings.map((m) => {
     const v = m[SPARK_FIELDS[label]];
     return label === "Lag spikes" || label === "Lost packets" ? perHour(v, m.minutes) : v;
-  });
+  }));
+}
+/** points: oldest first; missing ones stay gaps. */
+function sparkline(label, points) {
   const values = points.filter(isNum);
   if (values.length < 2) return "";
   const low = Math.min(...values), span = Math.max(...values) - low;
@@ -401,6 +408,17 @@ async function api(path) {
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
+}
+/** The same answer for `ttl` ms, so going back and forth between pages and recordings doesn't download it again. Never change what it returns. */
+const apiCache = new Map();
+function cachedApi(path, ttl) {
+  const hit = apiCache.get(path);
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
+  const value = api(path);
+  apiCache.set(path, { at: Date.now(), value });
+  value.catch(() => apiCache.delete(path));
+  if (apiCache.size > 30) apiCache.delete(apiCache.keys().next().value);
+  return value;
 }
 const latencyStat = (s, against) => ["PC latency", `${f1(s.pc_latency_ms)}${against ? delta(s.pc_latency_ms, against.pc_latency_ms, false) : ""}`, "ms",
   isNum(s.until_displayed_ms) ? `Frame on screen in ${f1(s.until_displayed_ms)}&nbsp;ms` : ""];
@@ -1143,7 +1161,9 @@ function metricSpec(key) {
   const base = metricBase(key), known = SENSOR_METRICS[base];
   const name = known?.[0] || base.replace(/^pm_/, "").replace(/_/g, " ").replace(/\b(gpu|cpu|ram|vid)\b/g, (s) => s.toUpperCase()).replace(/ ms$/, "");
   const unit = known?.[1] || (base.endsWith("_ms") ? "ms" : base.endsWith("_rpm") ? "rpm" : "");
-  const label = key.endsWith("_max") ? `Peak ${name}` : key.endsWith("_min") ? `Minimum ${name}` : key.endsWith("_avg") ? `Average ${name}` : name;
+  // "Average system memory load", but "Average GPU clock".
+  const inner = /^[A-Z][a-z]/.test(name) ? name[0].toLowerCase() + name.slice(1) : name;
+  const label = key.endsWith("_max") ? `Peak ${inner}` : key.endsWith("_min") ? `Minimum ${inner}` : key.endsWith("_avg") ? `Average ${inner}` : name;
   return { key, label, unit, source: base, digits: known?.[2] ?? (unit === "ms" ? 2 : 0) };
 }
 function hardwareMetrics(group, rows, series, wanted) {
@@ -1157,6 +1177,8 @@ function hardwareMetrics(group, rows, series, wanted) {
   return [...keys].sort().map(metricSpec);
 }
 function hardwareValue(rows, series, metric) {
+  // Summary-only metrics, such as 1% low, come from the chosen recording itself. Live readings have none.
+  if (metric.source === null && rows.length === 1) series = null;
   const values = series ? (series[metric.source] || []).filter(isNum) : rows.map((r) => r[metric.key]).filter(isNum);
   if (!values.length) return null;
   if (["stutter_gpu", "stutter_cpu"].includes(metric.key)) return values.reduce((a, b) => a + b, 0);
@@ -1175,62 +1197,139 @@ function hardwareHistory(rows, metric) {
   });
 }
 const hardwareHref = (group, key, source = "") => group === "network" ? href("metrics", group, key, source) : href(group, key, source);
+/** The cards at the top of each page, in order. Others are listed below the graph. */
+const HARDWARE_HEADLINES = {
+  gpu: ["fps_avg", "fps_1pct_low", "gpu_temp_avg", "gpu_hotspot_max", "gpu_power_avg", "gpu_clock_avg", "gpu_load_avg", "gpu_vram_mb_avg"],
+  cpu: ["cpu_temp_avg", "cpu_temp_max", "cpu_power_avg", "cpu_load_avg", "cpu_clock_avg", "cpu_clock_eff_avg", "pm_pc_latency_ms_avg", "ram_load_avg"],
+  network: ["spikes_per_hour", "lost_per_hour"],
+};
+/** Colour, icon and the group a metric is listed under, as on the Overview cards. */
+function metricLook(key) {
+  const looks = [
+    [/^fps_(1pct|01pct)_low/, "consistency", "low", "Frames"], [/^(fps|dropped)/, "fps", "pulse", "Frames"],
+    [/stutter/, "spike", "spike", "Stutters"], [/^(spikes|lost)_per_hour/, "spike", "spike", "Connection"],
+    [/temp|hotspot/, "thermal", "thermometer", "Temperatures"], [/power/, "power", "power", "Power and voltage"],
+    [/voltage|vid/, "power", "power", "Power and voltage"], [/fan/, "default", "fan", "Fans"],
+    [/vram|mem_clock|ram_load|_mb_/, "default", "memory", "Memory"], [/clock/, "clock", "pulse", "Clocks"],
+    [/latency|_ms_/, "latency", "clock", "Frame timing and latency"], [/load/, "default", "gauge", "Load"],
+  ];
+  const [, tone, glyph, family] = looks.find(([re]) => re.test(key)) || [null, "default", "", "Other"];
+  return { tone, glyph, family };
+}
+const HARDWARE_FAMILIES = ["Frames", "Temperatures", "Power and voltage", "Clocks", "Load", "Memory", "Fans", "Frame timing and latency", "Stutters", "Connection", "Other"];
+/** A second-by-second series as at most 60 averages, for a card's sparkline. */
+function sparkPoints(values) {
+  if (values.length <= 60) return values;
+  const size = values.length / 60;
+  return Array.from({ length: 60 }, (_, i) => {
+    const part = values.slice(Math.floor(i * size), Math.floor((i + 1) * size)).filter(isNum);
+    return part.length ? part.reduce((a, b) => a + b, 0) / part.length : null;
+  });
+}
 let hardwareFeed = null;
 async function viewHardware(group, [wanted, source = ""] = []) {
-  const d = await api(`/api/matches?${query({ game: state.game })}`), rows = d.matches.map((r) => ({ ...r, spikes_per_hour: perHour(r.spikes, r.minutes), lost_per_hour: perHour(r.lost_packets, r.minutes) }));
+  // Recordings don't change once saved, and switching metric never fetches anything.
+  const d = await cachedApi(`/api/matches?${query({ game: state.game })}`, 30000), rows = d.matches.map((r) => ({ ...r, spikes_per_hour: perHour(r.spikes, r.minutes), lost_per_hour: perHour(r.lost_packets, r.minutes) }));
   const livePc = source.startsWith("live:") ? source.slice(5) : null;
-  const detail = source && livePc === null ? await api(`/api/match/${encodeURIComponent(source)}`) : null;
+  const detail = source && livePc === null ? await cachedApi(`/api/match/${encodeURIComponent(source)}`, 300000) : null;
   const liveData = livePc !== null && state.live.some((p) => p.name === livePc) ? await liveSeries(livePc) : null;
   let series = detail?.series || liveData?.series || (livePc !== null ? {} : null);
   const selectedRows = detail ? [detail.match] : rows;
-  const wantedKey = wanted || (group === "gpu" ? "gpu_temp_avg" : group === "cpu" ? "cpu_temp_avg" : "spikes_per_hour");
+  const recent = [...rows].sort((a, b) => a.start - b.start).slice(-40);
+  const defaultKey = HARDWARE_HEADLINES[group]?.[0] || "spikes_per_hour";
+  const wantedKey = wanted || defaultKey;
   const metrics = hardwareMetrics(group, selectedRows, series, wantedKey);
-  const metric = metrics.find((m) => m.key === wanted) || metrics.find((m) => m.key.endsWith("_avg")) || metrics[0];
+  let metric = metrics.find((m) => m.key === wantedKey) || metrics.find((m) => m.key.endsWith("_avg")) || metrics[0];
+  const byKey = new Map(metrics.map((m) => [m.key, m]));
+  const headlines = (HARDWARE_HEADLINES[group] || []).map((k) => byKey.get(k)).filter(Boolean);
+  const rest = metrics.filter((m) => !headlines.includes(m));
   const title = group === "gpu" ? "GPU" : group === "cpu" ? "CPU" : "Connection metrics";
   const choices = [["", "Across recordings"], ...(group === "network" ? [] : livePcs().map((p) => [`live:${p.name}`, `Live · ${p.name}`])), ...(group === "network" ? [] : rows.map((r) => [r.id, `${r.pc} · ${r.game} · ${when(r.start)}`]))];
   if (source && !choices.some(([v]) => v === source)) choices.push([source, livePc !== null ? `Live · ${livePc}` : `${detail.match.pc} · ${detail.match.game} · ${when(detail.match.start)}`]);
   const devices = [...new Set(selectedRows.map((r) => r[group]).filter(Boolean))];
   const note = series ? "Second-by-second readings. Missing readings stay as gaps." : "One point per recording, with a separate line for each PC. Select a point to inspect that recording.";
-  const cards = () => metrics.map((m) => `<a class="hardware-metric${m.key === metric?.key ? " selected" : ""}" href="${hardwareHref(group, m.key, source)}"${m.key === metric?.key ? ' aria-current="true"' : ""}><span>${esc(m.label)}</span><strong>${fixed(m.digits)(hardwareValue(selectedRows, series, m))} <small>${esc(m.unit)}</small></strong></a>`).join("");
+  const emptyText = () => series && metric?.source === null ? "This metric was recorded as a summary. Choose Across recordings to see its graph." : "No readings were recorded for this metric. Choose another metric or recording.";
+
+  /** Overview's card, for one metric: its value here, a note and its history. */
+  const card = (m, { spark = true } = {}) => {
+    const { tone, glyph } = metricLook(m.key), value = fixed(m.digits)(hardwareValue(selectedRows, series, m));
+    const twin = m.key.endsWith("_avg") ? byKey.get(m.key.replace(/_avg$/, "_max")) : m.key.endsWith("_max") ? byKey.get(m.key.replace(/_max$/, "_avg")) : null;
+    const twinValue = twin && hardwareValue(selectedRows, series, twin);
+    const sub = isNum(twinValue) ? `${twin.key.endsWith("_max") ? "Peak" : "Average"} ${esc(fixed(twin.digits)(twinValue))}${twin.unit ? `&nbsp;${esc(twin.unit)}` : ""}` : "";
+    const points = !spark ? [] : series ? sparkPoints(series[m.source] || []) : recent.map((r) => r[m.key]);
+    const line = spark ? sparkline(m.label, points) : "";
+    const selected = m.key === metric?.key;
+    return `<div class="metric-${tone} linked${selected ? " selected" : ""}" data-metric="${esc(m.key)}"><dt><a class="metric-link" href="${hardwareHref(group, m.key, source)}" data-metric="${esc(m.key)}"${selected ? ' aria-current="true"' : ""}>${esc(m.label)}</a>${icon(glyph)}</dt>
+      <dd class="metric-value">${value}${m.unit && value !== "–" ? `<small>${esc(m.unit)}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}${line ? `<dd class="metric-history">${line}</dd>` : ""}</div>`;
+  };
+  const headlineCards = () => headlines.map((m) => card(m)).join("");
+  const restCards = () => HARDWARE_FAMILIES.map((family) => {
+    const list = rest.filter((m) => metricLook(m.key).family === family);
+    return list.length ? `<section class="hardware-family"><h3>${esc(family)}</h3><dl class="stats compact">${list.map((m) => card(m, { spark: false })).join("")}</dl></section>` : "";
+  }).join("");
+
   let plot;
   const draw = () => {
-    if (!metric) return;
-    const history = series ? [] : hardwareHistory(rows, metric);
+    const empty = document.getElementById("hardware-empty"), el = document.getElementById("hardware-chart");
+    if (!metric) { el.hidden = true; return; }
     const lines = series ? [line(metric.label, (series.t || []).map((t, i) => [t * 1000, isNum(series[metric.source]?.[i]) ? series[metric.source][i] : null]), 0)]
-      : history.map((p, i) => line(p.pc, p.data, i % INK.series.length, { showSymbol: true, symbolSize: 6 }));
+      : hardwareHistory(rows, metric).map((p, i) => line(p.pc, p.data, i % INK.series.length, { showSymbol: true, symbolSize: 6 }));
     const has = lines.some((l) => l.data.some(([, v]) => isNum(v)));
-    document.getElementById("hardware-empty").hidden = has;
-    document.getElementById("hardware-chart").hidden = !has;
-    document.getElementById("hardware-readings").innerHTML = cards();
+    empty.textContent = emptyText();
+    empty.hidden = has;
+    el.hidden = !has;
+    if (plot) { charts.splice(charts.indexOf(plot), 1); plot.dispose(); plot = null; }
     if (!has) return;
-    const opts = { digits: metric.digits, tooltip: { formatter: (points) => {
+    const pcsShown = series ? [] : hardwareHistory(rows, metric);
+    plot = chart("hardware-chart", lines, { digits: metric.digits, tooltip: { formatter: (points) => {
       const list = Array.isArray(points) ? points : [points];
       return list.map((p) => `<div>${esc(p.seriesName)} · ${esc(when(p.value[0] / 1000))}: <b>${esc(fixed(metric.digits)(p.value[1]))} ${esc(metric.unit)}</b></div>`).join("");
-    } } };
-    if (plot) { plot.setOption({ series: lines }, { replaceMerge: ["series"] }); return; }
-    plot = chart("hardware-chart", lines, opts);
+    } } });
     plot.on("click", (e) => {
       if (series) return;
-      const recording = history[e.seriesIndex]?.recordings[e.dataIndex];
+      const recording = pcsShown[e.seriesIndex]?.recordings[e.dataIndex];
       if (recording) location.hash = group === "network" || metric.source === null ? matchLink(recording) : hardwareHref(group, metric.key, recording.id);
     });
-    linkZoom([plot], document.getElementById("hardware-reset"));
+    const reset = document.getElementById("hardware-reset");
+    reset.hidden = true;
+    linkZoom([plot], reset);
+  };
+  /** Shows another metric without loading the page again. */
+  const choose = (key) => {
+    const next = byKey.get(key);
+    if (!next || next === metric) return;
+    metric = next;
+    history.replaceState(null, "", hardwareHref(group, key, source));
+    document.querySelectorAll("#app [data-metric]").forEach((el) => {
+      const on = el.dataset.metric === key;
+      if (el.tagName === "DIV") el.classList.toggle("selected", on); else if (on) el.setAttribute("aria-current", "true"); else el.removeAttribute("aria-current");
+    });
+    document.getElementById("hardware-title").textContent = `${metric.label}${metric.unit ? ` (${metric.unit})` : ""}`;
+    document.getElementById("hardware-metric").value = key;
+    draw();
   };
   return { title, page: group === "network" ? "network" : group,
-    html: `${pageHead(title, devices.map(esc).join(" · ") || "All recorded metrics for the selected PC and games", source ? "" : filters(d.games))}
-      <section class="panel hardware-panel"><div class="hardware-controls"><label>Readings<select id="hardware-source">${options(choices, source)}</select></label>${metric ? `<label>Metric<select id="hardware-metric">${options(metrics.map((m) => [m.key, `${m.label}${m.unit ? ` (${m.unit})` : ""}`]), metric.key)}</select></label>` : ""}${livePc !== null ? `<label>Time shown<select id="hardware-span">${options(LIVE_SPANS, state.liveSpan)}</select></label>` : ""}</div>
-      <div class="section-head"><h2>${esc(metric?.label || "Metrics")}${metric?.unit ? ` (${esc(metric.unit)})` : ""}</h2><button type="button" class="btn" id="hardware-reset" hidden>Reset zoom</button></div>
+    html: `${pageHead(`${group === "network" ? "" : `<span class="page-icon">${icon(group)}</span>`}${title}`, devices.map(esc).join(" · ") || "All recorded metrics for the selected PC and games", source ? "" : filters(d.games))}
+      ${headlines.length ? `<dl class="stats of${headlines.length} hardware-headlines" id="hardware-headlines">${headlineCards()}</dl>` : ""}
+      <section class="panel hardware-panel"><div class="section-head"><h2 id="hardware-title">${esc(metric?.label || "Metrics")}${metric?.unit ? ` (${esc(metric.unit)})` : ""}</h2><button type="button" class="btn" id="hardware-reset" hidden>Reset zoom</button></div>
+      <div class="hardware-controls"><label>Readings<select id="hardware-source">${options(choices, source)}</select></label>${metric ? `<label>Metric<select id="hardware-metric">${options(metrics.map((m) => [m.key, `${m.label}${m.unit ? ` (${m.unit})` : ""}`]), metric.key)}</select></label>` : ""}${livePc !== null ? `<label>Time shown<select id="hardware-span">${options(LIVE_SPANS, state.liveSpan)}</select></label>` : ""}</div>
       <p class="muted small" id="hardware-status">${livePc !== null ? (liveData ? `Live from ${esc(livePc)} · ` : `${esc(livePc)} isn’t recording. Waiting for data. `) : ""}${note}</p>
-      <div class="chart" id="hardware-chart" role="img" aria-label="${esc(metric?.label || title)} over time"></div><p class="empty" id="hardware-empty" hidden>${series && metric?.source === null ? "This metric was recorded as a summary. Choose Across recordings to see its graph." : "No readings were recorded for this metric. Choose another metric or recording."}</p></section>
-      <h2 class="hardware-heading">All ${group === "network" ? "connection" : title} metrics</h2><p class="muted small">${series ? "Averages and peaks within the chart’s time window." : "Averages are weighted by recorded play time; peaks are the highest recorded value; stutter counts are totals."}</p>
-      <div class="hardware-metrics" id="hardware-readings">${cards()}</div>${group === "network" ? '<p><a href="#/network">Connection analysis →</a></p>' : ""}`,
+      <div class="chart" id="hardware-chart" role="img" aria-label="${esc(metric?.label || title)} over time"></div><p class="empty" id="hardware-empty" hidden></p></section>
+      ${rest.length ? `<h2 class="hardware-heading">${headlines.length ? "More" : "All"} ${group === "network" ? "connection" : title} metrics</h2><p class="muted small">${series ? "Averages and peaks within the chart’s time window." : "Averages are weighted by recorded play time; peaks are the highest recorded value; stutter counts are totals."} Choose one to see its graph.</p>
+      <div id="hardware-readings">${restCards()}</div>` : ""}${group === "network" ? '<p><a href="#/network">Connection analysis →</a></p>' : ""}`,
     mount() {
       bindFilters(); draw();
-      document.getElementById("hardware-source").onchange = (e) => { location.hash = hardwareHref(group, metric?.key || wanted || "gpu_temp_avg", e.target.value); };
+      document.getElementById("app").onclick = (e) => {
+        const link = e.target.closest?.("a.metric-link[data-metric]");
+        if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        choose(link.dataset.metric);
+      };
+      document.getElementById("hardware-source").onchange = (e) => { location.hash = hardwareHref(group, metric?.key || wantedKey, e.target.value); };
       const span = document.getElementById("hardware-span");
       if (span) span.onchange = (e) => { state.liveSpan = e.target.value; store("liveSpan", state.liveSpan); refresh(); };
       const selector = document.getElementById("hardware-metric");
-      if (selector) selector.onchange = (e) => { location.hash = hardwareHref(group, e.target.value, source); };
+      if (selector) selector.onchange = (e) => choose(e.target.value);
       if (livePc !== null) {
         const el = document.getElementById("hardware-chart");
         let identity = liveData;
@@ -1245,6 +1344,9 @@ async function viewHardware(group, [wanted, source = ""] = []) {
             series = identity && ["server", "session_kind", "game", "session_start_unix"].every((k) => identity[k] === latest[k]) ? appendSeries(series, latest.series, latest.series.t.at(-1) - state.liveSpan * 60) : latest.series;
             identity = latest;
             if (hardwareMetrics(group, selectedRows, series, wantedKey).map((m) => m.key).join() !== metrics.map((m) => m.key).join()) return refresh();
+            const top = document.getElementById("hardware-headlines"), more = document.getElementById("hardware-readings");
+            if (top) top.innerHTML = headlineCards();
+            if (more) more.innerHTML = restCards();
             draw();
           }
         };
@@ -1278,6 +1380,7 @@ async function route({ keepScroll = false } = {}) {
   document.querySelectorAll("#nav a").forEach((a) => { if (a.dataset.page === (view.page || page)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   app.dataset.page = view.page || page;
   hardwareFeed = null;
+  app.onclick = null;
   app.innerHTML = view.html;
   app.removeAttribute("aria-busy");
   view.mount();

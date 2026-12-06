@@ -166,12 +166,15 @@ input[type="checkbox"] { height: 16px; width: 16px; margin: 0; accent-color: var
 .hardware-controls select { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .hardware-panel .chart { height: 360px; }
 .hardware-heading { margin-top: 24px; }
-.hardware-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; margin-top: 12px; }
-.hardware-metric { display: grid; gap: 8px; padding: 14px; min-width: 0; background: var(--panel-fill); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--text); }
-.hardware-metric:hover, .hardware-metric.selected { border-color: var(--link); text-decoration: none; }
-.hardware-metric span { color: var(--muted); font-size: var(--sm); overflow-wrap: anywhere; }
-.hardware-metric strong { font-size: 24px; font-weight: 600; }
-.hardware-metric small { color: var(--muted); font-size: var(--sm); font-weight: 400; }
+.stats > .selected { border-color: var(--tone); box-shadow: var(--shadow), inset 0 0 0 1px var(--tone); }
+.hardware-headlines { margin-bottom: 16px; }
+.hardware-family { margin-top: 16px; }
+.hardware-family h3 { margin-bottom: 8px; color: var(--muted); font-size: var(--sm); font-weight: 600; }
+.stats.compact { grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 10px; }
+.stats.compact > div { min-height: 0; padding: 10px 12px; }
+.stats.compact dd { font-size: 22px; }
+.page-icon { display: inline-flex; vertical-align: -3px; margin-right: 10px; color: var(--accent); }
+.page-icon .icon { width: 26px; height: 26px; }
 .stats .metric-fps { --tone: var(--m-fps); } .stats .metric-consistency { --tone: var(--m-consistency); } .stats .metric-latency { --tone: var(--m-latency); }
 .stats .metric-thermal { --tone: var(--m-thermal); } .stats .metric-power { --tone: var(--m-power); } .stats .metric-clock { --tone: var(--m-clock); }
 .stats .metric-spike { --tone: var(--m-spike); } .stats .metric-lost { --tone: var(--m-lost); }

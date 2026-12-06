@@ -148,6 +148,29 @@ class CollectorLabelTests(unittest.TestCase):
             http.server_close()
             thread.join()
 
+    def test_pages_and_data_are_compressed_for_browsers_that_ask(self):
+        import gzip, threading, urllib.request
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{http.server_port}"
+        try:
+            plain = (server.STATIC / "app.js").read_bytes()
+            for _ in range(2):  # the second answer comes from the server's own copy
+                with urllib.request.urlopen(urllib.request.Request(origin + "/app.js", headers={"Accept-Encoding": "gzip"})) as r:
+                    self.assertEqual(r.headers["Content-Encoding"], "gzip")
+                    self.assertEqual(gzip.decompress(r.read()), plain)
+            with urllib.request.urlopen(origin + "/app.js") as r:
+                self.assertIsNone(r.headers["Content-Encoding"])
+                self.assertEqual(r.read(), plain)
+            with urllib.request.urlopen(urllib.request.Request(origin + "/icon.svg", headers={"Accept-Encoding": "gzip"})) as r:
+                self.assertIsNone(r.headers["Content-Encoding"])  # too small to be worth it
+        finally:
+            http.shutdown()
+            http.server_close()
+            thread.join()
+
+
 class AgentTests(unittest.TestCase):
     def setUp(self):
         server.watchers.clear()

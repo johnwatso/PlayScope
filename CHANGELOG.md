@@ -11,6 +11,13 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off under **Single-player games** in the app's settings.
 - The dashboard's **Recordings** page is now two pages: **Matches** for online matches, and **Play sessions** for everything played without one. Play sessions leave out the connection columns.
 
+### 📊 GPU and CPU
+
+- The dashboard's **GPU** and **CPU** pages open with eight cards in the same style as the Overview, each with its recent history. Choosing a card or metric changes the graph straight away, without loading the page again. Other measurements are grouped under the graph, such as temperatures, clocks, memory and fans.
+- GPU and CPU have new icons in the dashboard's menu and page headings.
+- Dashboard pages load faster, especially over Wi-Fi: the server compresses its pages and data, and the GPU and CPU pages reuse data they have already downloaded.
+- With a single recording chosen, summary-only metrics such as 1% low show that recording's value instead of a dash.
+
 ### 🐛 Bug fixes
 
 - The dashboard shows icons for games whose Steam community page has no icon, such as Cyberpunk 2077 and Baldur's Gate 3, and tries again after 15 minutes instead of a day when Steam is busy.

@@ -82,7 +82,7 @@ To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.en
 
 ## GPU and CPU graphs
 
-Choose **GPU** or **CPU** in the navigation to explore that component’s recorded metrics. Each page has a metric selector and a line graph, with cards for all available measurements. Overview cards open their matching graphs; the CPU temperature and power readings underneath the GPU cards open the CPU page.
+Choose **GPU** or **CPU** in the navigation to explore that component’s recorded metrics. Each page opens with eight cards like the Overview's, each with its recent history, and a line graph below. Choose a card, or a metric in the selector, to show its graph. Every other measurement is listed under the graph in groups, such as temperatures, clocks and fans, and can be chosen the same way. Overview cards open their matching graphs; the CPU temperature and power readings underneath the GPU cards open the CPU page.
 
 **Across recordings** shows one point per recording, with a separate line for each PC. The date, game, recording-type and PC filters apply. Averages use recorded play time; peaks show the highest recorded reading, and stutter counts are totals. Select a point or choose a recording to inspect second-by-second readings. Percentiles such as 1% low are recording summaries, so their points open the recording’s detail page instead of inventing per-second values.
 
