@@ -22,6 +22,9 @@ pub struct Form {
     pub accent: Accent,
     /// Games recorded as play sessions while they run, instead of as online matches.
     pub play: Vec<PlayGame>,
+    /// Steam games are recorded by what Steam says they are: single-player ones as play sessions,
+    /// games with both outside their online matches. On unless turned off.
+    pub auto_play: bool,
 }
 
 /// A game chosen for play sessions: a Steam install by its app id, or a program of another store by its file name.
@@ -112,7 +115,7 @@ pub const HOTKEY: &str = "Ctrl+Shift+F10";
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default(), play: Vec::new() }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default(), play: Vec::new(), auto_play: true }
     }
 }
 
@@ -131,6 +134,7 @@ impl Form {
                 "dashboard" if is_origin(value) => f.dashboard = value.into(),
                 "updates" => f.updates = value != "false" && value != "0",
                 "overlay" => f.overlay = value == "true" || value == "1",
+                "auto_play" => f.auto_play = value != "false" && value != "0",
                 "overlay_hotkey" => f.hotkey = value.into(),
                 "theme" => f.theme = Theme::parse(value),
                 "accent" => f.accent = Accent::parse(value),
@@ -196,8 +200,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name())
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\nauto_play={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name(), self.auto_play)
             + &self.play.iter().map(|g| format!("play={}\r\n", g.serialize())).collect::<String>()
     }
 
@@ -278,6 +282,12 @@ mod tests {
     fn update_checks_are_on_until_turned_off() {
         assert!(Form::parse("url=http://server:8086\n").updates);
         assert!(!Form::parse(&Form { updates: false, ..valid() }.serialize(true)).updates);
+    }
+    #[test]
+    fn steam_games_are_recorded_by_themselves_until_turned_off() {
+        assert!(Form::default().auto_play);
+        assert!(Form::parse("url=http://server:8086\n").auto_play); // settings from before it existed
+        assert!(!Form::parse(&Form { auto_play: false, ..valid() }.serialize(true)).auto_play);
     }
     #[test]
     fn the_overlay_is_off_until_turned_on() {

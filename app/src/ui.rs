@@ -244,7 +244,9 @@ const SETTINGS_XML: &str = r##"
     </Expander>
     <Separator/>
     <Label Text="Single-player games" TextSize="16"/>
-    <Label Text="Online matches are found by themselves. Choose the games to record without one: a play session starts when the game is in front, and lasts until it closes." Wrap="true" TextSize="12" Class="muted"/>
+    <Checkbox Name="auto_play" Text="Record Steam games without an online match" Style="Switch"/>
+    <Label Text="Online matches are found by themselves. Games Steam lists as single-player are recorded as play sessions. Games with both get a play session after 3 minutes in the game without a match." Wrap="true" TextSize="12" Class="muted"/>
+    <Label Text="Choose other games to record as play sessions: a play session starts when the game is in front, and lasts until it closes." Wrap="true" TextSize="12" Class="muted"/>
     <Label Text="Installed on Steam" TextSize="12"/>
     <HBox Spacing="8">
       <ComboBox Name="play.steam" Searchable="true" Selected="-1" Slot.Fill="1"/>

@@ -77,6 +77,7 @@ const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
   live: '<circle cx="12" cy="12" r="2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14"/>',
   matches: '<path d="M8 3h12v18H4V7zM8 3v4H4M8 11h8M8 15h8"/>',
+  play: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M10 8.5v7l5.5-3.5z"/>',
   games: '<path d="M7 7h10a4 4 0 0 1 4 4l1 6a2 2 0 0 1-3 2l-4-3H9l-4 3a2 2 0 0 1-3-2l1-6a4 4 0 0 1 4-4zM5 11h6M8 8v6M16 11h.01M19 13h.01"/>',
   network: '<path d="M10 8v1"/><path d="M14 8v1"/><path d="M18 8v1"/><path d="M19 17a2 2 0 0 0-1.765 1.059l-.47.882A2 2 0 0 1 15 20H9a2 2 0 0 1-1.765-1.059l-.47-.882A2 2 0 0 0 5 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2z"/><path d="M6 8v1"/>', // Lucide "ethernet-port" 1.87.0, see lucide-LICENSE.txt
   compare: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>',
@@ -135,10 +136,10 @@ const pageHead = (title, sub, controls = "", back = "") =>
   `${back}<div class="head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>${controls}</div>`;
 const RANGE_NAMES = { 1: "Last 24 hours", 7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", all: "All time" };
 const RANGES = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["all", "All"]];
-const filters = (games, network = false) => `<div class="controls">
+const filters = (games, network = false, kinds = !network) => `<div class="controls">
   <div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div>
   ${games && (games.length > 1 || state.game) ? `<select id="f-game" aria-label="Game">${options([["", "All games"], ...games.map((g) => [g, g])], state.game)}</select>` : ""}
-  ${network ? "" : `<select id="f-kind" aria-label="Recording type">${options([["", "All recordings"], ["match", "Online matches"], ["play", "Play sessions"]], state.kind)}</select>`}</div>`;
+  ${kinds ? `<select id="f-kind" aria-label="Recording type">${options([["", "All recordings"], ["match", "Online matches"], ["play", "Play sessions"]], state.kind)}</select>` : ""}</div>`;
 function bindFilters() {
   const kind = document.getElementById("f-kind");
   if (kind) kind.onchange = () => { state.kind = kind.value; store("kind", state.kind); refresh(); };
@@ -214,9 +215,10 @@ const COL = {
   ping: { k: "ping", label: "Ping", opt: true, v: (r) => r.network_metrics.ping_ms, html: (r) => unit(f0(r.network_metrics.ping_ms), " ms") },
   last: { k: "last", label: "Last played", html: (r) => day(r.last) },
 };
-const matchColumns = () => [
+/** `kind`: "match" or "play" leaves out what the other kind has; anything else shows both. */
+const matchColumns = (kind = "") => [
   { k: "start", label: "Started", l: true, html: (m) => when(m.start) }, COL.pc(),
-  { k: "game", label: "Game", l: true, html: gameLabel }, { k: "session_kind", label: "Type", l: true, html: (m) => isPlay(m) ? "Play session" : "Online match" },
+  { k: "game", label: "Game", l: true, html: gameLabel }, ...(kind ? [] : [{ k: "session_kind", label: "Type", l: true, html: (m) => isPlay(m) ? "Play session" : "Online match" }]),
   { k: "region", label: "Region", l: true, opt: true, v: (m) => isPlay(m) ? null : m.region || "Unknown", html: (m) => isPlay(m) ? "–" : regionLabel(m.region || "Unknown") },
   { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
   { k: "pm_pc_latency_ms_avg", label: "PC latency", opt: true, html: (m) => unit(f1(m.pm_pc_latency_ms_avg), " ms"), sm: false }, COL.hotspot,
@@ -225,7 +227,9 @@ const matchColumns = () => [
   { k: "lost_packets", label: "Lost packets", opt: true, html: (m) => f0(m.lost_packets) },
   { k: "profile", label: "Profile", l: true, html: (m) => profileText(m.profile), sm: false },
   { k: "gpu_driver", label: "Driver", l: true, sm: false },
-];
+].filter((c) => kind !== "play" || !["region", "connection", "spikes", "lost_packets"].includes(c.k));
+/** The list a recording belongs in. */
+const recordingsPage = (m) => isPlay(m) ? "play" : "matches";
 const matchLink = (m) => href("match", m.id);
 
 // ---------- charts ----------
@@ -449,7 +453,7 @@ async function viewOverview() {
     html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
       ${s.count ? summaryStats(s, null, recordings, true) : nothing("No recordings in this range.")}
       ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
-      ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><a href="#/matches" class="small">All recordings →</a></div><p class="muted small session-note">${d.sessions.length === 30 ? "Latest 30 sessions. " : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.sessions.length === 30 ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
+      ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.sessions.length === 30 ? "Latest 30 sessions. " : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.sessions.length === 30 ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
     mount() {
       bindFilters(); drawLive();
       if (!d.sessions.length) return;
@@ -532,14 +536,20 @@ async function viewSession([id]) {
   };
 }
 
-async function viewMatches() {
-  const d = await api(`/api/matches?${query({ game: state.game })}`);
+/** Online matches, or play sessions: everything played without one. */
+async function viewRecordings(kind) {
+  const d = await api(`/api/matches?${query({ game: state.game, kind })}`), play = kind === "play";
+  const title = play ? "Play sessions" : "Matches", count = play ? plural(d.matches.length, "play session") : plural(d.matches.length, "match", "matches");
+  const empty = play
+    ? "No play sessions in this range. The Windows app records Steam games that Steam lists as single-player, and time in other games outside online matches. Choose other games in its settings."
+    : "No online matches in this range.";
+  const minutes = d.matches.reduce((sum, m) => sum + (m.minutes || 0), 0);
   return {
-    title: "Recordings",
-    html: `${pageHead("Recordings", d.matches.length ? plural(d.matches.length, "recording") : "", filters(d.games))}${d.matches.length ? `<div id="matches"></div>` : nothing("No recordings in this range.")}`,
+    title, page: play ? "play" : "matches",
+    html: `${pageHead(title, d.matches.length ? `${count} · ${dur(minutes)} played` : "", filters(d.games, false, false))}${d.matches.length ? `<div id="matches"></div>` : nothing(empty)}`,
     mount() {
       bindFilters();
-      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(), limit: innerWidth <= 1100 ? 15 : 100 });
+      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(kind), limit: innerWidth <= 1100 ? 15 : 100 });
     },
   };
 }
@@ -736,8 +746,8 @@ async function viewMatch([id]) {
   const panels = timePanels(s, { play: isPlay(m), anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
-    title: `${m.game}, ${day(m.start)}`, page: "matches",
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/matches">← Recordings</a>`)}
+    title: `${m.game}, ${day(m.start)}`, page: recordingsPage(m),
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
@@ -1000,8 +1010,8 @@ async function viewPcs() {
     mount() {
       if (!state.pcs.length) return;
       dataTable(document.getElementById("pcs"), { rows: state.pcs, key: "last", cols: [
-        { k: "name", label: "Name", l: true }, { k: "status", label: "Now", l: true, v: (p) => (playing(p) ? 1 : 0), html: (p) => (playing(p) ? `<span class="rating smooth">Playing ${esc(playing(p).now.game)}</span>` : `<span class="muted">Not in a match</span>`) },
-        { k: "last", label: "Last match", html: (p) => (p.matches ? when(p.last) : "–") }, { k: "matches", label: "Matches" }, { k: "gpu", label: "GPU", l: true, opt: true, html: (p) => esc(p.gpu || "–") }, { k: "cpu", label: "CPU", l: true, opt: true, html: (p) => esc(p.cpu || "–") }] });
+        { k: "name", label: "Name", l: true }, { k: "status", label: "Now", l: true, v: (p) => (playing(p) ? 1 : 0), html: (p) => (playing(p) ? `<span class="rating smooth">Playing ${esc(playing(p).now.game)}</span>` : `<span class="muted">Not playing</span>`) },
+        { k: "last", label: "Last recording", html: (p) => (p.matches ? when(p.last) : "–") }, { k: "matches", label: "Recordings" }, { k: "gpu", label: "GPU", l: true, opt: true, html: (p) => esc(p.gpu || "–") }, { k: "cpu", label: "CPU", l: true, opt: true, html: (p) => esc(p.cpu || "–") }] });
     },
   };
 }
@@ -1243,7 +1253,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
 }
 
 // ---------- router ----------
-const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: viewMatches, match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp };
+const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });

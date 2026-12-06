@@ -72,9 +72,9 @@ Known server locations also show country flags before their names. These flags a
 
 ## Game artwork
 
-Steam’s square library-list icons appear in **Recordings**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. The Finals and Call of Duty also have the same known Steam app mappings as the Windows app, so their older recordings can show icons immediately. This lookup does not change the recording’s original ID or telemetry. Other games without a known ID, non-Steam games and games without available icons show initials. An unavailable or slow image never prevents a page from loading. On a first visit, some thumbnails may need a page refresh before they appear.
+Steam’s square library-list icons appear in **Matches**, **Play sessions**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. The Finals and Call of Duty also have the same known Steam app mappings as the Windows app, so their older recordings can show icons immediately. This lookup does not change the recording’s original ID or telemetry. Other games without a known ID, non-Steam games and games without available icons show initials. An unavailable or slow image never prevents a page from loading. The first time a game appears, its icon can take a few seconds to download; the page fills it in without a refresh.
 
-The server looks up the App Icon on Steam’s public game page, downloads it over HTTPS from Steam’s image service and serves it locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume and refreshed after 30 days. The icon cache and the compatibility cache for existing header-art URLs are each limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
+The server looks up the App Icon in Steam’s public app list, or on the game’s community page if the list doesn't have it, downloads it over HTTPS from Steam’s image service and serves it locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume and refreshed after 30 days. The icon cache and the compatibility cache for existing header-art URLs are each limited to 64 MB. A lookup that fails because Steam is busy or the server is offline is tried again after 15 minutes, and other failures after a day; cached artwork remains usable while the server is offline.
 
 To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game icons from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
 
@@ -98,7 +98,7 @@ The Windows app also shows a notice when the dashboard reports an available upda
 
 ## Play sessions
 
-**Recordings** includes online matches and chosen single-player games. Choose **Play sessions** in the recording-type filter to see only those sessions, or **Online matches** for the existing match view. Performance charts and driver, tuning and PC comparisons work for both. Play sessions have no connection rating, ping, packet loss or server advice; their time is excluded from network averages.
+**Matches** lists online matches and **Play sessions** lists everything played without one, such as single-player games. Overview, Games, GPU, CPU and Compare include both, and their recording-type filter can narrow them to one. Performance charts and driver, tuning and PC comparisons work for both. Play sessions have no connection rating, ping, packet loss or server advice; their time is excluded from network averages.
 
 ## Frame stutters
 

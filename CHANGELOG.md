@@ -6,6 +6,15 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎮 Single-player games
+
+- The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off under **Single-player games** in the app's settings.
+- The dashboard's **Recordings** page is now two pages: **Matches** for online matches, and **Play sessions** for everything played without one. Play sessions leave out the connection columns.
+
+### 🐛 Bug fixes
+
+- The dashboard shows icons for games whose Steam community page has no icon, such as Cyberpunk 2077 and Baldur's Gate 3, and tries again after 15 minutes instead of a day when Steam is busy.
+
 ## 0.11.0 - 2026-12-06
 
 PlayScope 0.11.0 adds GPU and CPU metric graphs, links overview cards to their graphs, and lets manual Windows updates run while a game stays open.

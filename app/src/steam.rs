@@ -1,7 +1,9 @@
 // Local Steam manifests identify installs; the network process identifies which one is active.
-// No Steam API, credentials, process memory reads, or game injection.
+// Steam's own app cache says which games are single-player. No Steam API, credentials, process memory reads, or game injection.
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug)]
 enum Value { Text(String), Object(Vec<(String, Value)>) }
@@ -122,11 +124,35 @@ fn manifest(library: &Path, contents: &str) -> Option<Game> {
     Some(Game { app, directory: normalized(&library.join("steamapps").join("common").join(install)), name })
 }
 
+/// What Steam's store categories say a game is played as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Single-player, with no online multiplayer: always a play session.
+    Solo,
+    /// Online multiplayer only: always matches.
+    Online,
+    /// Both, or neither listed: online matches, and play sessions outside them.
+    Mixed,
+}
+
+impl Kind {
+    /// From Steam's category numbers: 2 Single-player; 1 Multi-player, 9 Co-op and 49 PvP of any sort;
+    /// 20 MMO, 27 Cross-platform multiplayer, 36 Online PvP and 38 Online co-op; 24, 37 and 39 split screen; 47 and 48 LAN.
+    fn from_categories(categories: &[u32]) -> Kind {
+        let has = |list: &[u32]| list.iter().any(|c| categories.contains(c));
+        // Older games only say Multi-player, which is online unless only split screen or LAN is listed.
+        let online = has(&[20, 27, 36, 38]) || (has(&[1, 9, 49]) && !has(&[24, 37, 39, 47, 48]));
+        match (has(&[2]), online) { (true, false) => Kind::Solo, (false, true) => Kind::Online, _ => Kind::Mixed }
+    }
+}
+
 #[derive(Default)]
 pub struct Catalog {
     games: Vec<Game>,
     roots: Vec<PathBuf>,
     refreshed: Option<Instant>,
+    kinds: HashMap<u32, Option<Kind>>, // None: Steam says it isn't a game
+    kinds_read: Option<(Instant, Option<SystemTime>)>, // when Steam's app cache was last read, and its time then
 }
 
 impl Catalog {
@@ -134,7 +160,28 @@ impl Catalog {
         if self.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) { return }
         self.load(&steam_roots());
         self.refreshed = Some(Instant::now());
+        self.read_kinds();
     }
+
+    /// Steam rewrites its app cache often and it can be large, so it is read again at most every 10 minutes, once it has changed.
+    /// Since November 2026 Steam keeps it in 256 shard files; before that in one.
+    fn read_kinds(&mut self) {
+        let Some(root) = self.roots.iter().find(|r| r.join("appcache/appinfo").is_dir() || r.join("appcache/appinfo.vdf").is_file()) else { return };
+        let (single, shards) = (root.join("appcache/appinfo.vdf"), root.join("appcache/appinfo"));
+        let modified = [&single, &shards].iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max();
+        if self.kinds_read.is_some_and(|(at, time)| time == modified || at.elapsed() < Duration::from_secs(600)) { return }
+        self.kinds_read = Some((Instant::now(), modified));
+        let wanted: HashSet<u32> = self.games.iter().filter_map(|g| app_number(&g.app)).collect();
+        let kinds = if shards.is_dir() { kinds_from_shards(&shards, &wanted) } else {
+            std::fs::File::open(&single).ok().and_then(|f| kinds_from(std::io::BufReader::with_capacity(1 << 16, f), &wanted))
+        };
+        // Kept as they were if Steam is writing the files right now.
+        if let Some(kinds) = kinds { self.kinds = kinds }
+    }
+
+    /// Whether Steam lists the game as single-player, online or both. None for apps that aren't games.
+    /// A game Steam hasn't described, or whose cache couldn't be read, is taken to have both.
+    pub fn kind(&self, app: u32) -> Option<Kind> { self.kinds.get(&app).copied().unwrap_or(Some(Kind::Mixed)) }
 
     fn load(&mut self, roots: &[PathBuf]) {
         let mut games = Vec::new();
@@ -209,6 +256,139 @@ fn app_number(app: &str) -> Option<u32> {
     app.parse::<u32>().ok().filter(|n| *n > 0 && app.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn read_u32(r: &mut impl Read) -> Option<u32> { let mut b = [0; 4]; r.read_exact(&mut b).ok()?; Some(u32::from_le_bytes(b)) }
+fn read_u64(r: &mut impl Read) -> Option<u64> { let mut b = [0; 8]; r.read_exact(&mut b).ok()?; Some(u64::from_le_bytes(b)) }
+
+/// The kinds of the wanted apps, from Steam's binary app cache (appcache/appinfo.vdf, versions 27 to 29).
+/// Other apps are skipped over without being read.
+fn kinds_from<R: Read + Seek>(mut r: R, wanted: &HashSet<u32>) -> Option<HashMap<u32, Option<Kind>>> {
+    let (hashes, table) = match read_u32(&mut r)? { 0x0756_4427 => (false, false), 0x0756_4428 => (true, false), 0x0756_4429 => (true, true), _ => return None };
+    read_u32(&mut r)?; // universe
+    let (mut strings, mut end) = (None, u64::MAX);
+    if table {
+        // Version 29 names keys by their place in a table at the end of the file.
+        let offset = read_u64(&mut r)?;
+        let here = r.stream_position().ok()?;
+        r.seek(SeekFrom::Start(offset)).ok()?;
+        let count = read_u32(&mut r)? as usize;
+        let mut rest = Vec::new();
+        (&mut r).take(64 << 20).read_to_end(&mut rest).ok()?;
+        let list: Vec<String> = rest.split(|b| *b == 0).take(count).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        if list.len() < count { return None }
+        (strings, end) = (Some(list), offset);
+        r.seek(SeekFrom::Start(here)).ok()?;
+    }
+    // State, last update, token, SHA-1, change number, and from version 28 the SHA-1 of the binary data.
+    let header = 4 + 4 + 8 + 20 + 4 + if hashes { 20 } else { 0 };
+    let mut kinds = HashMap::new();
+    while kinds.len() < wanted.len() && r.stream_position().ok()? < end {
+        let app = read_u32(&mut r)?;
+        if app == 0 { break }
+        let size = read_u32(&mut r)? as usize;
+        if size < header || size > 64 << 20 { return None }
+        if !wanted.contains(&app) { r.seek(SeekFrom::Current(size as i64)).ok()?; continue }
+        let mut data = vec![0; size];
+        r.read_exact(&mut data).ok()?;
+        if let Some(entries) = binary(&data[header..], &mut 0, strings.as_deref(), 0) { kinds.insert(app, kind_of(&entries)); }
+    }
+    Some(kinds)
+}
+
+/// The shard file Steam keeps an app in: the low byte of MurmurHash3's finalizer of its id.
+fn shard(app: u32) -> u32 {
+    let mut h = app;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h & 0xFF
+}
+
+fn kinds_from_shards(folder: &Path, wanted: &HashSet<u32>) -> Option<HashMap<u32, Option<Kind>>> {
+    let mut by_shard: HashMap<u32, HashSet<u32>> = HashMap::new();
+    for app in wanted { by_shard.entry(shard(*app)).or_default().insert(*app); }
+    let mut kinds = HashMap::new();
+    for (index, apps) in by_shard {
+        // A game installed a moment ago may not be in Steam's cache yet.
+        let Some(data) = [format!("appinfo_{index:02x}.vdf"), format!("appinfo_{index:02X}.vdf")].iter().find_map(|name| std::fs::read(folder.join(name)).ok()) else { continue };
+        kinds.extend(kinds_from_shard(&data, &apps)?);
+    }
+    Some(kinds)
+}
+
+/// One shard file (version 42): a header of 11 numbers, then an index of the apps, the string table and their data.
+fn kinds_from_shard(data: &[u8], wanted: &HashSet<u32>) -> Option<HashMap<u32, Option<Kind>>> {
+    let at = |i: usize| -> Option<u32> { Some(u32::from_le_bytes(data.get(i..i.checked_add(4)?)?.try_into().ok()?)) };
+    if at(0)? != 0x0756_442A { return None }
+    let (apps, index_size, string_count, table_size) = (at(16)?, at(20)? as usize, at(24)? as usize, at(28)? as usize);
+    let table_start = 44usize.checked_add(index_size)?;
+    let data_start = table_start.checked_add(table_size)?;
+    let strings: Vec<String> = data.get(table_start..data_start)?.split(|b| *b == 0).take(string_count).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+    if strings.len() < string_count { return None }
+    let (mut pos, mut kinds) = (44usize, HashMap::new());
+    for _ in 0..apps {
+        // Id, where its data is and how long, then a summary of it that isn't needed here.
+        let (app, offset, size, summary) = (at(pos)?, at(pos + 4)? as usize, at(pos + 8)? as usize, at(pos + 12)? as usize);
+        pos = pos.checked_add(16 + summary).filter(|p| *p <= table_start)?;
+        if !wanted.contains(&app) { continue }
+        let start = data_start.checked_add(offset)?;
+        // Each starts with the SHA-1 of its binary data.
+        let kv = data.get(start..start.checked_add(size)?)?.get(20..)?;
+        if let Some(entries) = binary(kv, &mut 0, Some(&strings), 0) { kinds.insert(app, kind_of(&entries)); }
+    }
+    Some(kinds)
+}
+
+/// Steam's binary KeyValues, as text and objects. Numbers become text.
+fn binary(data: &[u8], pos: &mut usize, strings: Option<&[String]>, depth: usize) -> Option<Vec<(String, Value)>> {
+    fn take<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Option<&'a [u8]> { let s = data.get(*pos..pos.checked_add(n)?)?; *pos += n; Some(s) }
+    fn cstr(data: &[u8], pos: &mut usize) -> Option<String> {
+        let len = data.get(*pos..)?.iter().position(|b| *b == 0)?;
+        let s = String::from_utf8_lossy(&data[*pos..*pos + len]).into_owned();
+        *pos += len + 1;
+        Some(s)
+    }
+    if depth > 32 { return None }
+    let mut entries = Vec::new();
+    loop {
+        let kind = *take(data, pos, 1)?.first()?;
+        if kind == 0x08 || kind == 0x0B { return Some(entries) }
+        let key = match strings {
+            Some(table) => table.get(u32::from_le_bytes(take(data, pos, 4)?.try_into().ok()?) as usize)?.clone(),
+            None => cstr(data, pos)?,
+        };
+        let value = match kind {
+            0x00 => Value::Object(binary(data, pos, strings, depth + 1)?),
+            0x01 => Value::Text(cstr(data, pos)?),
+            0x02 | 0x04 | 0x06 => Value::Text(i32::from_le_bytes(take(data, pos, 4)?.try_into().ok()?).to_string()),
+            0x03 => Value::Text(f32::from_le_bytes(take(data, pos, 4)?.try_into().ok()?).to_string()),
+            0x07 | 0x0A => Value::Text(u64::from_le_bytes(take(data, pos, 8)?.try_into().ok()?).to_string()),
+            0x05 => {
+                // Steam writes its length in UTF-16 units first.
+                let len = u32::from_le_bytes(take(data, pos, 4)?.try_into().ok()?) as usize;
+                let units: Vec<u16> = take(data, pos, len.checked_mul(2)?)?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+                Value::Text(String::from_utf16_lossy(&units))
+            }
+            0x09 => { let len = u32::from_le_bytes(take(data, pos, 4)?.try_into().ok()?) as usize; take(data, pos, len)?; Value::Text(String::new()) }
+            _ => return None,
+        };
+        entries.push((key, value));
+    }
+}
+
+/// appinfo → common: only games, by their categories.
+fn kind_of(entries: &[(String, Value)]) -> Option<Kind> {
+    let Value::Object(app) = get(entries, "appinfo")? else { return None };
+    let Value::Object(common) = get(app, "common")? else { return None };
+    if !text(common, "type")?.eq_ignore_ascii_case("game") { return None }
+    let categories: Vec<u32> = match get(common, "category") {
+        Some(Value::Object(list)) => list.iter().filter_map(|(k, _)| k.to_ascii_lowercase().strip_prefix("category_")?.parse().ok()).collect(),
+        _ => Vec::new(),
+    };
+    Some(Kind::from_categories(&categories))
+}
+
 /// Launchers, crash reporters, installers and anti-cheat services that games ship beside their own program.
 /// A play session only starts for the game itself.
 pub fn is_tool(exe: &str) -> bool {
@@ -271,6 +451,113 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// One app entry of appinfo.vdf: `keys` turns a key into its bytes (a table index or a string).
+    fn entry(app: u32, hashes: bool, kv: &[u8]) -> Vec<u8> {
+        let header = 4 + 4 + 8 + 20 + 4 + if hashes { 20 } else { 0 };
+        let mut out = app.to_le_bytes().to_vec();
+        out.extend(((header + kv.len()) as u32).to_le_bytes());
+        out.extend(vec![0; header]);
+        out.extend(kv);
+        out
+    }
+
+    fn app_kv(key: &dyn Fn(&str) -> Vec<u8>, kind: &str, categories: &[u32]) -> Vec<u8> {
+        let mut kv = vec![0];
+        kv.extend(key("appinfo"));
+        kv.push(0x02); kv.extend(key("appid")); kv.extend(7i32.to_le_bytes());
+        kv.push(0); kv.extend(key("common"));
+        kv.push(1); kv.extend(key("type")); kv.extend(kind.as_bytes()); kv.push(0);
+        kv.push(0); kv.extend(key("category"));
+        for c in categories { kv.push(1); kv.extend(key(&format!("category_{c}"))); kv.extend(b"1\0"); }
+        kv.extend([8, 8, 8, 8]); // category, common, appinfo, and the entry
+        kv
+    }
+
+    #[test]
+    fn kinds_from_store_categories() {
+        assert_eq!(Kind::from_categories(&[2, 22, 23]), Kind::Solo);
+        assert_eq!(Kind::from_categories(&[2, 1, 24, 39]), Kind::Solo); // couch co-op is still played alone online
+        assert_eq!(Kind::from_categories(&[1, 36, 27]), Kind::Online);
+        assert_eq!(Kind::from_categories(&[1]), Kind::Online);
+        assert_eq!(Kind::from_categories(&[2, 1, 36, 38]), Kind::Mixed);
+        assert_eq!(Kind::from_categories(&[]), Kind::Mixed);
+    }
+
+    #[test]
+    fn reads_appinfo_with_a_string_table_and_skips_other_apps() {
+        let names = ["appinfo", "appid", "common", "type", "category", "category_2", "category_36", "category_1"];
+        let key = |k: &str| (names.iter().position(|n| *n == k).unwrap() as u32).to_le_bytes().to_vec();
+        let mut body = Vec::new();
+        body.extend(entry(10, true, &app_kv(&key, "Game", &[2])));
+        body.extend(entry(20, true, &[0xFF; 30])); // not wanted, so never parsed
+        body.extend(entry(30, true, &app_kv(&key, "game", &[1, 36])));
+        body.extend(entry(40, true, &app_kv(&key, "Tool", &[2])));
+        body.extend(0u32.to_le_bytes());
+        let offset = 16 + body.len() as u64;
+        let mut file = 0x0756_4429u32.to_le_bytes().to_vec();
+        file.extend(1u32.to_le_bytes());
+        file.extend(offset.to_le_bytes());
+        file.extend(body);
+        file.extend((names.len() as u32).to_le_bytes());
+        for n in names { file.extend(n.as_bytes()); file.push(0) }
+        let wanted: HashSet<u32> = [10, 30, 40, 50].into();
+        let kinds = kinds_from(std::io::Cursor::new(&file), &wanted).unwrap();
+        assert_eq!(kinds, HashMap::from([(10, Some(Kind::Solo)), (30, Some(Kind::Online)), (40, None)]));
+        assert!(kinds_from(std::io::Cursor::new(&file[..40]), &wanted).is_none());
+        assert!(kinds_from(std::io::Cursor::new(b"nope nope nope nope"), &wanted).is_none());
+    }
+
+    #[test]
+    fn reads_steams_shard_files() {
+        assert_eq!((shard(0), shard(730) < 256), (0, true));
+        let names = ["appinfo", "appid", "common", "type", "category", "category_2", "category_36", "category_1"];
+        let key = |k: &str| (names.iter().position(|n| *n == k).unwrap() as u32).to_le_bytes().to_vec();
+        let blobs = [(10u32, app_kv(&key, "Game", &[2])), (30, app_kv(&key, "Game", &[1, 36])), (40, app_kv(&key, "Game", &[2, 36]))];
+        let (mut index, mut body) = (Vec::new(), Vec::new());
+        for (app, kv) in &blobs {
+            let mut blob = vec![0; 20];
+            blob.extend(kv);
+            for n in [*app, body.len() as u32, blob.len() as u32, 9] { index.extend(n.to_le_bytes()) }
+            index.extend([7; 9]); // the summary, skipped
+            body.extend(blob);
+        }
+        let table: Vec<u8> = names.iter().flat_map(|n| n.bytes().chain([0])).collect();
+        let mut file = Vec::new();
+        for n in [0x0756_442A, 1, 5, 256, blobs.len() as u32, index.len() as u32, names.len() as u32, table.len() as u32, body.len() as u32, 0, 0] { file.extend((n as u32).to_le_bytes()) }
+        file.extend(index);
+        file.extend(table);
+        file.extend(body);
+        let kinds = kinds_from_shard(&file, &[10, 40, 99].into()).unwrap();
+        assert_eq!(kinds, HashMap::from([(10, Some(Kind::Solo)), (40, Some(Kind::Mixed))]));
+        assert!(kinds_from_shard(&file[..60], &[10].into()).is_none());
+
+        // On disk, by shard, and every game counts as both until Steam's cache can be read.
+        let root = std::env::temp_dir().join(format!("playscope-shards-{}", std::process::id()));
+        let folder = root.join("appcache/appinfo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut catalog = Catalog { roots: vec![root.clone()], games: vec![Game { directory: String::new(), name: "Solo".into(), app: "10".into() }], ..Default::default() };
+        assert_eq!(catalog.kind(10), Some(Kind::Mixed));
+        catalog.read_kinds();
+        assert_eq!(catalog.kind(10), Some(Kind::Mixed)); // read, but no shard for it yet
+        std::fs::write(folder.join(format!("appinfo_{:02x}.vdf", shard(10))), &file).unwrap();
+        catalog.kinds_read = None;
+        catalog.read_kinds();
+        assert_eq!(catalog.kind(10), Some(Kind::Solo));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_older_appinfo_with_key_strings() {
+        let key = |k: &str| { let mut v = k.as_bytes().to_vec(); v.push(0); v };
+        for (magic, hashes) in [(0x0756_4428u32, true), (0x0756_4427, false)] {
+            let mut file = magic.to_le_bytes().to_vec();
+            file.extend(1u32.to_le_bytes());
+            file.extend(entry(5, hashes, &app_kv(&key, "Game", &[2, 1, 36])));
+            file.extend(0u32.to_le_bytes());
+            assert_eq!(kinds_from(std::io::Cursor::new(&file), &[5].into()), Some(HashMap::from([(5, Some(Kind::Mixed))])));
+        }
+    }
+
     #[test]
     fn modern_and_legacy_libraries() {
         let paths = libraries(Path::new("C:/Steam"), r#"
@@ -322,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(cache.join("2073850/bde08")).unwrap();
         std::fs::create_dir_all(cache.join("730")).unwrap();
         let game = |name: &str, app: &str| Game { directory: String::new(), name: name.into(), app: app.into() };
-        let catalog = Catalog { games: vec![game("Counter-Strike 2", "730"), game("Old", "10"), game("Bad", "../730")], roots: vec![root.clone()], refreshed: None };
+        let catalog = Catalog { games: vec![game("Counter-Strike 2", "730"), game("Old", "10"), game("Bad", "../730")], roots: vec![root.clone()], ..Default::default() };
         assert_eq!(catalog.artwork("The Finals"), None);
         for (name, file) in [("The Finals", "2073850/bde08/library_capsule.jpg"), ("Counter-Strike 2", "730/library_600x900.jpg"), ("Old", "10_library_600x900.jpg")] {
             std::fs::write(cache.join(file), "x").unwrap();

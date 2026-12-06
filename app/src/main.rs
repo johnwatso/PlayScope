@@ -463,6 +463,27 @@ fn choice_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog
     Some((week::Playing { pid, exe: exe.clone(), game: game.into(), steam_app: app, choice: choice.key() }, steam::is_tool(&lower)))
 }
 
+/// Steam games are recorded by what Steam says they are, unless turned off in the settings.
+static AUTO_PLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// How long a game with both single-player and online play is in front without a match before its play session starts,
+/// so time in lobbies and matchmaking doesn't make one.
+const MIXED_QUIET: Duration = Duration::from_secs(180);
+/// A play session of such a game that a match cuts short is kept only if it is at least this long.
+const MIXED_SHORTEST: u64 = 120;
+
+/// The Steam game a process is, to be recorded by itself, and what Steam says it is. None for online-only games and tools.
+fn auto_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog) -> Option<(week::Playing, steam::Kind)> {
+    if !AUTO_PLAY.load(Ordering::Relaxed) { return None }
+    let exe = processes.get(&pid)?;
+    if steam::is_tool(exe) { return None }
+    let (name, app) = steam.app_for_path(&steam::process_path(pid)?)?;
+    let app = app?;
+    let kind = steam.kind(app).filter(|k| *k != steam::Kind::Online)?;
+    // The name its matches have, so both are the same game on the dashboard.
+    let game = game_for(exe).unwrap_or(name).to_string();
+    Some((week::Playing { pid, exe: exe.clone(), game, steam_app: Some(app), choice: format!("auto:{app}") }, kind))
+}
+
 /// Starts measuring a new match or play session on the game's process.
 fn start_recording(m: &week::Match, pid: u32, fps_reported: &mut Option<perf::FpsProblem>, screen: &mut Screen) -> perf::Session {
     let label = format!("{} {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"), m.game);
@@ -505,6 +526,8 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut fps_reported: Option<perf::FpsProblem> = None;
     let mut screen = Screen::default();
     let mut play = week::PlayTracker::default();
+    let mut mixed_quiet: Option<(u32, Instant)> = None; // a game with both in front, and since when it has had no match
+    let mut play_online = 0u32; // seconds in a row that a play session's game has had a match's traffic
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if STOP_SAMPLER.load(Ordering::Relaxed) {
@@ -516,6 +539,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             perf_s = None;
             screen.session = None;
             play = Default::default();
+            (mixed_quiet, play_online) = (None, 0);
             streak = (None, 0);
             last_logged = None;
             probe.stop();
@@ -533,8 +557,18 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         let processes = process_names();
         let choices = PLAY_CHOICES.lock().unwrap().clone();
         screen.find(&processes, &steam, &choices);
-        let front = choice_for(overlay::front_process(), &processes, &steam, &choices).filter(|(_, tool)| !tool).map(|(game, _)| game);
-        let changes = play.step(front, |pid, exe| processes.get(&pid).is_some_and(|e| e == exe), |key| choices.iter().any(|c| c.key() == key));
+        let front_pid = overlay::front_process();
+        let mut front = choice_for(front_pid, &processes, &steam, &choices).filter(|(_, tool)| !tool).map(|(game, _)| game);
+        if front.is_none() {
+            if let Some((p, kind)) = auto_for(front_pid, &processes, &steam) {
+                let in_match = current.as_ref().is_some_and(|m| !m.play && m.game == p.game);
+                if in_match || mixed_quiet.map_or(true, |(pid, _)| pid != p.pid) { mixed_quiet = Some((p.pid, Instant::now())) }
+                if kind == steam::Kind::Solo || mixed_quiet.is_some_and(|(_, t)| t.elapsed() >= MIXED_QUIET) { front = Some(p) }
+            }
+        }
+        let auto_on = AUTO_PLAY.load(Ordering::Relaxed);
+        let changes = play.step(front, |pid, exe| processes.get(&pid).is_some_and(|e| e == exe),
+            |key| choices.iter().any(|c| c.key() == key) || (auto_on && key.starts_with("auto:")));
         let mut this_second = None;
         // Cache only within this sample: PIDs can be reused after a game exits,
         // and a previously unknown process can become identifiable after a catalog refresh.
@@ -544,8 +578,11 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         for (k, (rx, tx, gap, tx_gap)) in snap {
             rxtx.insert(k, (rx, tx, gap, tx_gap));
             let pkts = rx + tx;
-            // Chosen games are recorded as play sessions, so their traffic never makes a match.
-            let game = names.entry(k.pid).or_insert_with(|| if choice_for(k.pid, &processes, &steam, &choices).is_some() { None } else { game_of(k.pid, &processes, &steam) }).clone();
+            // Chosen games and single-player ones are recorded as play sessions, so their traffic never makes a match.
+            let game = names.entry(k.pid).or_insert_with(|| {
+                let solo = || auto_for(k.pid, &processes, &steam).is_some_and(|(_, kind)| kind == steam::Kind::Solo);
+                if choice_for(k.pid, &processes, &steam, &choices).is_some() || solo() { None } else { game_of(k.pid, &processes, &steam) }
+            }).clone();
             if let Some(g) = game {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
             }
@@ -574,6 +611,18 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     s.live = Some(ui::Live { play: true, ..Default::default() });
                 }
             }
+        }
+        // A game with both starts an online match: its play session ends, and the match is found as usual.
+        let online = current.as_ref().filter(|m| m.play).is_some_and(|m| play.now.as_ref().is_some_and(|p| p.choice.starts_with("auto:"))
+            && best.as_ref().is_some_and(|(g, _, pkts)| *g == m.game && *pkts >= 20));
+        play_online = if online { play_online + 1 } else { 0 };
+        if play_online >= 3 {
+            play_online = 0;
+            if let Some(p) = play.now.take() { log_line(&format!("{:<17} play session ended for an online match", p.game)) }
+            if let Some(m) = current.take() { if m.secs >= MIXED_SHORTEST { finish_match(m, perf_s.take(), start_unix) } }
+            perf_s = None;
+            mixed_quiet = None;
+            reset_status(&mut s);
         }
         if let Some(m) = current.as_mut().filter(|m| m.play) {
             let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
@@ -838,6 +887,7 @@ fn settings_form() -> settings::Form {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
         updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
         overlay: unsafe { Rcheckbox_is_checked(widget_find(window, "overlay")) != 0 },
+        auto_play: unsafe { Rcheckbox_is_checked(widget_find(window, "auto_play")) != 0 },
         hotkey: text("hotkey"),
         theme: chosen("theme", &Theme::ALL), accent: chosen("accent", &Accent::ALL),
         url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
@@ -1031,6 +1081,7 @@ fn fill_settings(form: &settings::Form) {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
         Rcheckbox_set_checked(widget_find(window, "overlay"), form.overlay as i32);
+        Rcheckbox_set_checked(widget_find(window, "auto_play"), form.auto_play as i32);
         Rcombo_box_set_selected(widget_find(window, "theme"), Theme::ALL.iter().position(|t| *t == form.theme).unwrap_or(0) as i32);
         Rcombo_box_set_selected(widget_find(window, "accent"), Accent::ALL.iter().position(|a| *a == form.accent).unwrap_or(0) as i32);
         for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc), ("hotkey", &form.hotkey)] {
@@ -1218,7 +1269,7 @@ fn main() {
     regions::start_refresh(&data_dir());
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
-    *PLAY_CHOICES.lock().unwrap() = saved_settings().play;
+    { let saved = saved_settings(); AUTO_PLAY.store(saved.auto_play, Ordering::Relaxed); *PLAY_CHOICES.lock().unwrap() = saved.play; }
     let trace = start_trace(counts.clone()).ok();
     status.lock().unwrap().error = trace.is_none();
     let sampler_status = status.clone();
@@ -1295,6 +1346,7 @@ fn main() {
                 if let Some(form) = read_settings() { saved = form }
                 *PLAY_CHOICES.lock().unwrap() = saved.play.clone();
                 OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
+                AUTO_PLAY.store(saved.auto_play, Ordering::Relaxed);
                 main_window.set_look(look(&saved)); // Windows may have changed as well
                 let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };
                 if overlay.set_hotkey(wanted) { hotkey_refused.clear() }

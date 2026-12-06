@@ -36,16 +36,25 @@ Updates are signed, and one that has been changed is refused. The check contacts
 
 - Steam games are found from Steam's files on your PC, including other drives. No Steam login or internet lookup is needed.
 - The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added explicitly under Single-player games in Settings.
-- A match starts after three seconds of at least 20 packets a second over public UDP. Offline games, TCP-only games and games with little traffic need the play-session option below.
+- A match starts after three seconds of at least 20 packets a second over public UDP.
+- Steam games without an online match are recorded as play sessions, as described below. Games outside Steam can be chosen for that.
 - A launcher or tool inside a game's folder can be recorded as that game.
 
 ### Single-player games
 
-In **Settings → Single-player games**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Choose **Save** to apply the list. Select an entry and choose **Remove**, then **Save**, to stop recording it this way.
+Steam lists each game's modes in its store categories, and keeps a copy in its files on your PC. PlayScope reads that copy, with no internet lookup, and records Steam games by it:
 
-A play session starts when a chosen game is brought to the front. It continues through alt-tab, and ends when the process exits, the game is removed from the list, or another chosen game is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
+- **Single-player only**, including games whose only multiplayer is split screen or LAN: a play session, whatever network traffic the game has.
+- **Online multiplayer only**: online matches, as before.
+- **Both**, or no categories listed: online matches are recorded as usual. After 3 minutes in the game without a match, a play session starts, and it ends when a match starts. A play session cut short by a match is kept only if it lasted 2 minutes, so lobbies and matchmaking don't add short sessions.
 
-Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping, packet-loss statistics or server rating. The app keeps them in recent history even without a dashboard; when connected, the dashboard’s **Recordings** page shows them too. Only games you choose use this mode.
+To record only online matches and the games you choose, turn off **Record Steam games without an online match** in **Settings → Single-player games**, then **Save**. If Steam's files can't be read, Steam games are treated as having both.
+
+To record a game outside Steam, or a Steam game that isn't recorded the way you want, in **Settings → Single-player games**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Choose **Save** to apply the list. Select an entry and choose **Remove**, then **Save**, to stop recording it this way.
+
+A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game is removed from the list, or another game PlayScope records is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
+
+Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping, packet-loss statistics or server rating. The app keeps them in recent history even without a dashboard; when connected, the dashboard’s **Play sessions** page shows them.
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 

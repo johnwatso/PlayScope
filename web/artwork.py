@@ -1,4 +1,5 @@
 """Optional Steam image caches. Only the server contacts Steam; browsers use local URLs."""
+import json
 import math
 import re
 from html.parser import HTMLParser
@@ -14,6 +15,7 @@ MAX_IMAGE = 2 * 1024 * 1024
 MAX_CACHE = 64 * 1024 * 1024
 FRESH = 30 * 86400
 RETRY = 86400
+RETRY_SOON = 900  # after Steam asked us to slow down, or the server was offline
 # These are the same explicit game aliases used by app/src/steam.rs. Early collectors sent no ID.
 LEGACY_ICON_APPS = {"The Finals": 2073850, "Modern Warfare 4": 1938090}
 # A transparent local image leaves the game's initials visible while loading or unavailable.
@@ -93,12 +95,41 @@ def icon_hash(page, app):
     return parser.found
 
 
+def icon_hash_from_api(data, app):
+    """The App Icon's name from Steam's public app list, which also has age-restricted games."""
+    try:
+        apps = json.loads(data)["response"]["apps"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    for entry in apps if isinstance(apps, list) else []:
+        icon = entry.get("icon") if isinstance(entry, dict) else None
+        if entry.get("appid") == app and isinstance(icon, str) and re.fullmatch(r"[0-9a-fA-F]{40}", icon):
+            return icon.lower()
+    return None
+
+
+def icon_hash_lookup(app, opener):
+    request = urllib.request.Request(f"https://api.steampowered.com/ICommunityService/GetApps/v1/?appids%5B0%5D={app}",
+                                     headers={"User-Agent": "PlayScope", "Accept": "application/json"})
+    with opener.open(request, timeout=8) as response:
+        if response.headers.get_content_type() != "application/json":
+            raise ValueError("Not a Steam app list")
+        return icon_hash_from_api(response.read(64 * 1024), app)
+
+
 def download_icon(app):
     """Square App Icon used by Steam's compact library list. No API key or PC upload needed."""
     app = app_id(app)
     if app is None:
         raise ValueError("Invalid Steam app ID")
     opener = urllib.request.build_opener(NoRedirects)
+    try:
+        digest = icon_hash_lookup(app, opener)
+    except (OSError, ValueError):
+        digest = None
+    if digest:
+        return jpeg_from(f"https://shared.steamstatic.com/community_assets/images/apps/{app}/{digest}.jpg", opener)
+    # The community page has the same icon for games the app list leaves out.
     request = urllib.request.Request(f"https://steamcommunity.com/app/{app}", headers={"User-Agent": "PlayScope", "Accept": "text/html"})
     with opener.open(request, timeout=8) as response:
         if response.headers.get_content_type() != "text/html":
@@ -165,6 +196,7 @@ class Cache:
         while True:
             app = self._queue.get()
             temp = self.folder / f"{app}.tmp"
+            wait = RETRY
             try:
                 data = self.downloader(app)
                 if len(data) > MAX_IMAGE or not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
@@ -173,9 +205,10 @@ class Cache:
                 temp.write_bytes(data)
                 temp.replace(self._path(app))
                 self._prune()
-            except Exception:
+            except Exception as e:
                 # Offline servers and games without art keep their placeholder or old cached image.
-                pass
+                if isinstance(e, urllib.error.URLError) and getattr(e, "code", 500) in (429, 500, 502, 503, 504) or isinstance(e, (TimeoutError, ConnectionError)):
+                    wait = RETRY_SOON
             finally:
                 try:
                     temp.unlink(missing_ok=True)
@@ -183,7 +216,7 @@ class Cache:
                     pass
                 with self._lock:
                     self._pending.discard(app)
-                    self._retry[app] = time.time() + RETRY
+                    self._retry[app] = time.time() + wait
                 self._queue.task_done()
 
     def _prune(self):

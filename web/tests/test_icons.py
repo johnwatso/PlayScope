@@ -47,14 +47,26 @@ class IconTests(unittest.TestCase):
             self.assertIsNone(artwork.icon_hash(page(src), 730), src)
         self.assertIsNone(artwork.icon_hash(page("x"), "../730"))
 
+    def test_app_list_gives_the_icon_for_age_restricted_games(self):
+        listing = f'{{"response":{{"apps":[{{"appid":1091500,"name":"Cyberpunk 2077","icon":"{DIGEST.upper()}"}}]}}}}'.encode()
+        opener = Mock()
+        opener.open.side_effect = [response(listing, "application/json"), response(JPEG, "image/jpeg")]
+        with patch.object(artwork.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(artwork.download_icon(1091500), JPEG)
+        self.assertIn("ICommunityService/GetApps", opener.open.call_args_list[0].args[0].full_url)
+        self.assertEqual(opener.open.call_args_list[1].args[0].full_url, f"https://shared.steamstatic.com/community_assets/images/apps/1091500/{DIGEST}.jpg")
+        for body in (b"not json", b'{"response":{"apps":[{"appid":730,"icon":"' + DIGEST.encode() + b'"}]}}',
+                     b'{"response":{"apps":[{"appid":1091500,"icon":"../evil"}]}}', b'{"response":{"apps":"x"}}', b"[]"):
+            self.assertIsNone(artwork.icon_hash_from_api(body, 1091500), body)
+
     def test_fetch_reconstructs_a_fixed_cdn_url_and_checks_the_jpeg(self):
         opener = Mock()
-        opener.open.side_effect = [response(page(f"https://shared.fastly.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg?tracking=ignored").encode(), "text/html"), response(JPEG, "image/jpeg")]
+        opener.open.side_effect = [response(b'{"response":{"apps":[]}}', "application/json"), response(page(f"https://shared.fastly.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg?tracking=ignored").encode(), "text/html"), response(JPEG, "image/jpeg")]
         with patch.object(artwork.urllib.request, "build_opener", return_value=opener):
             self.assertEqual(artwork.download_icon(730), JPEG)
-        self.assertEqual(opener.open.call_args_list[0].args[0].full_url, "https://steamcommunity.com/app/730")
-        self.assertEqual(opener.open.call_args_list[1].args[0].full_url, f"https://shared.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg")
-        opener.open.side_effect = [response(page(f"https://shared.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg").encode(), "text/html"), response(b"<svg/>", "image/svg+xml")]
+        self.assertEqual(opener.open.call_args_list[1].args[0].full_url, "https://steamcommunity.com/app/730")
+        self.assertEqual(opener.open.call_args_list[2].args[0].full_url, f"https://shared.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg")
+        opener.open.side_effect = [response(b"{}", "application/json"), response(page(f"https://shared.steamstatic.com/community_assets/images/apps/730/{DIGEST}.jpg").encode(), "text/html"), response(b"<svg/>", "image/svg+xml")]
         with patch.object(artwork.urllib.request, "build_opener", return_value=opener), self.assertRaises(ValueError):
             artwork.download_icon(730)
 
@@ -63,7 +75,7 @@ class IconTests(unittest.TestCase):
         opener.open.return_value = response(b'<img src="https://shared.steamstatic.com/header.jpg">', "text/html")
         with patch.object(artwork.urllib.request, "build_opener", return_value=opener), self.assertRaises(ValueError):
             artwork.download_icon(730)
-        self.assertEqual(opener.open.call_count, 1)
+        self.assertEqual(opener.open.call_count, 2)  # the app list, then the community page
 
     def test_icon_cache_is_distinct_from_old_headers_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as folder:
