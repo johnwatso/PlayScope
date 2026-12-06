@@ -39,11 +39,13 @@ The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard
 
 Both parts update themselves once a day. You can turn that off in the Windows app's settings and on the dashboard's **Settings** page. The Windows app waits until no game is running, and only installs signed updates. The dashboard's updater needs control of Docker on your server; [here is how to remove it](docs/dashboard.md#updates).
 
-Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: at the bottom of each dashboard page, and in the Windows app's settings.
+Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: in the dashboard’s gear menu beside the PC name, and in the Windows app's settings.
 
 Game thumbnails are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
 
 New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
+
+Opening **Live** makes the selected PC upload more often. When nobody is watching, uploads use larger batches while keeping every recorded second. The Windows app also lets you know when the dashboard has an update available.
 
 ## More
 

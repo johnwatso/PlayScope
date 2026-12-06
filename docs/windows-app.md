@@ -81,6 +81,10 @@ To do it yourself, open **Settings** from the tray menu:
 3. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match. So does each start of the app.
 4. Choose **Save**. It takes effect within seconds and says whether the server answered.
 
+During a recording, every second is kept. With dashboard 0.10.0 or later, the app uploads in 15-second batches until someone opens **Live** for this PC, then uploads every two seconds. The app asks the dashboard for viewing interest every five seconds, so switching to faster uploads can take a few seconds. Older or unreachable dashboards keep the usual two-second uploads. These requests send the PC name, without the InfluxDB token.
+
+When the dashboard reports a newer release, the app shows a dashboard update notice with a button opening its settings. If the dashboard uses a custom address, connect from its **Connect this PC** link or set `dashboard=` in `push.ini`.
+
 Matches recorded before you connect are not uploaded.
 
 The same settings are in `C:\ProgramData\Hopwatch\push.ini`:

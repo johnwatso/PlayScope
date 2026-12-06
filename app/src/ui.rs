@@ -31,6 +31,7 @@ pub struct View {
     pub idle: bool, // no game is running and nothing is wrong
     pub history: bool, // the recent matches are open, also during a match
     pub fps_notice: Option<(String, bool)>, // why FPS isn't recorded, and whether to offer to fix it
+    pub dashboard_notice: Option<String>, // the dashboard is out of date
     pub setup: bool, // nobody has connected one yet, or chosen to do without
 }
 
@@ -158,6 +159,12 @@ fn main_xml() -> String {
       <HBox Spacing="12">
         <Label Name="notice.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
         <Button Name="notice.fix" Text="Fix" OnClicked="fps.fix" Slot.VAlign="Center"/>
+      </HBox>
+    </Border>
+    <Border Name="outdated" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed" Appear="FlyUp">
+      <HBox Spacing="12">
+        <Label Name="outdated.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+        <Button Text="Open dashboard settings" OnClicked="dashboard.settings" Slot.VAlign="Center"/>
       </HBox>
     </Border>
     <Border Name="setup" CornerRadius="8" Class="card" Padding="16" Visibility="Collapsed" Appear="FlyUp">
@@ -525,7 +532,13 @@ impl Main {
                 set_label(find("notice.text"), text);
                 show(find("notice.fix"), *fix);
             }
+            let outdated = view.dashboard_notice.as_ref().filter(|_| !setup && !view.history && view.live.is_none());
+            show(find("outdated"), outdated.is_some());
+            if let Some(text) = outdated { set_label(find("outdated.text"), text) }
             let fits = if home { 0 } else if view.history { ROWS } else if view.live.is_some() { ROWS_PLAYING } else if setup { ROWS_SETUP } else { ROWS_HEADER };
+            // A notice takes the room of about a row and a half.
+            let notices = notice.is_some() as usize + outdated.is_some() as usize;
+            let fits = if view.history || notices == 0 { fits } else { fits.saturating_sub(2 * notices - 1) };
             for i in 0..ROWS {
                 let row = view.recent.get(i).filter(|_| i < fits);
                 show(find(&format!("row{i}")), row.is_some());

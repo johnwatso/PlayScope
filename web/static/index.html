@@ -11,8 +11,11 @@
 <body>
   <a class="skip" href="#app">Skip to content</a>
   <header class="top">
+    <div class="brand-row">
     <a class="brand" href="#/"><img src="/icon.svg" alt="" width="22" height="22">PlayScope</a>
     <span id="release" class="release"></span>
+    <button class="menu-toggle" id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="nav">☰</button>
+    </div>
     <nav id="nav" aria-label="Main">
       <a href="#/" data-page="overview">Overview</a>
       <a href="#/live" data-page="live">Live</a>
@@ -22,15 +25,19 @@
       <a href="#/compare" data-page="compare">Compare</a>
       <a href="#/pcs" data-page="pcs">PCs</a>
     </nav>
-    <div class="who"><span id="status" class="status"></span><span id="pc"></span></div>
+    <div class="who"><div class="pc-heading"><span class="pc-dot" aria-hidden="true"></span><span id="pc">No PC selected</span><button class="settings-link" id="settings-toggle" type="button" popovertarget="appearance-panel" aria-label="Settings and appearance" aria-haspopup="dialog" aria-controls="appearance-panel" aria-expanded="false">⚙</button></div><span id="status" class="status"></span><span id="last-recording" class="small muted"></span></div>
   </header>
+  <button id="nav-scrim" class="nav-scrim" type="button" aria-label="Close navigation" hidden></button>
   <main id="app" tabindex="-1"><p class="empty">Loading…</p></main>
-  <footer>Times are in this browser’s timezone. <a href="#/help">What the numbers mean</a> · <a href="#/settings">Settings</a> <span id="version"></span>
+  <footer><span id="version"></span><span id="timezone">Times are in this browser’s timezone.</span><a href="#/help">What the numbers mean</a></footer>
+  <section class="settings-popover" id="appearance-panel" popover="auto" hidden role="dialog" aria-labelledby="appearance-title">
+    <div class="section-head"><div><h2 id="appearance-title">Appearance</h2><p class="muted small">Theme and accent on this device</p></div><button class="icon-btn" type="button" popovertarget="appearance-panel" popovertargetaction="hide" aria-label="Close settings">×</button></div>
     <div class="appearance" role="group" aria-label="Appearance">
-      <label>Theme <select id="theme"><option value="system">Follow device</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
-      <label>Accent <select id="accent"><option value="blue">Blue</option><option value="purple">Purple</option><option value="rose">Rose</option></select></label>
+      <label for="theme">Theme<select id="theme"><option value="system">Follow device</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      <label for="accent">Accent<select id="accent"><option value="blue">Blue</option><option value="purple">Purple</option><option value="rose">Rose</option></select></label>
     </div>
-  </footer>
+    <a class="settings-page-link" href="#/settings">All settings <span aria-hidden="true">→</span></a>
+  </section>
   <script src="/echarts.min.js"></script>
   <script src="/app.js"></script>
 </body>

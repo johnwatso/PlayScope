@@ -147,6 +147,78 @@ class CollectorLabelTests(unittest.TestCase):
             http.server_close()
             thread.join()
 
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        server.watchers.clear()
+        self.addCleanup(server.watchers.clear)
+
+    def test_interest_is_per_pc_and_expires_even_when_a_tab_does_not_close_cleanly(self):
+        with mock.patch.object(server.time, "monotonic", return_value=100):
+            self.assertEqual(server.agent_info("A")["upload_interval_s"], 15)
+            server.live_interest("A", renew=True)
+            self.assertEqual(server.agent_info("A")["upload_interval_s"], 2)
+            self.assertFalse(server.agent_info("B")["watching"])
+        with mock.patch.object(server.time, "monotonic", return_value=109):
+            server.live_interest("A", renew=True)  # a second viewer keeps it alive
+        with mock.patch.object(server.time, "monotonic", return_value=111):
+            self.assertTrue(server.agent_info("A")["watching"])
+        with mock.patch.object(server.time, "monotonic", return_value=119):
+            self.assertFalse(server.agent_info("A")["watching"])
+            self.assertEqual(server.watchers, {})
+
+    def test_all_pc_interest_and_dashboard_update_information(self):
+        with mock.patch.object(server, "VERSION", "0.9.3"), mock.patch.object(server, "latest_release", {"version": "0.10.0", "url": "https://example.com/release"}):
+            server.live_interest("", renew=True)
+            info = server.agent_info("Living room")
+            self.assertTrue(info["watching"])
+            self.assertEqual(info["version"], "0.9.3")
+            self.assertEqual(info["update"]["version"], "0.10.0")
+            self.assertEqual(info["protocol"], 1)
+
+    def test_http_watch_validation_and_network_restrictions(self):
+        import json
+        import threading
+        import urllib.request
+        import urllib.error
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        base = f"http://127.0.0.1:{http.server_port}"
+
+        def request(path, body=None, kind="application/json"):
+            req = urllib.request.Request(base + path, body, {"Content-Type": kind})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.load(r)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, None
+
+        self.assertEqual(request("/api/live/watch", b'{"pc":"Living room"}')[0], 200)
+        code, info = request("/api/agent?pc=Living%20room")
+        self.assertEqual(code, 200)
+        self.assertTrue(info["watching"])
+        self.assertFalse(request("/api/agent?pc=Other")[1]["watching"])
+        for body in (b'{}', b'{"pc":3}', b'{"pc":"bad\\nname"}', json.dumps({"pc": "x" * 65}).encode()):
+            self.assertEqual(request("/api/live/watch", body)[0], 400)
+        self.assertEqual(request("/api/live/watch", b'{"pc":"A"}', "text/plain")[0], 415)
+        self.assertEqual(request("/api/agent")[0], 400)
+        with mock.patch.object(server, "is_stranger", return_value=True):
+            self.assertEqual(request("/api/live/watch", b'{"pc":"A"}')[0], 403)
+            self.assertEqual(request("/api/agent?pc=A")[0], 403)
+
+    def test_watch_storage_is_bounded_and_expired_entries_are_reclaimed(self):
+        with mock.patch.object(server.time, "monotonic", return_value=100):
+            for n in range(512):
+                self.assertTrue(server.live_interest(str(n), renew=True))
+            self.assertFalse(server.live_interest("extra", renew=True))
+            self.assertTrue(server.live_interest("1", renew=True))
+        with mock.patch.object(server.time, "monotonic", return_value=110):
+            self.assertTrue(server.live_interest("extra", renew=True))
+            self.assertEqual(len(server.watchers), 1)
+
+
 class UpdateSettingsTests(unittest.TestCase):
     def setUp(self):
         import threading

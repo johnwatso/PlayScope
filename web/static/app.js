@@ -56,8 +56,9 @@ const gameArtwork = (r, large = false) => {
   const url = typeof r.artwork_url === "string" && /^\/artwork\/steam\/[1-9][0-9]{0,9}\.jpg$/.test(r.artwork_url) ? r.artwork_url : "";
   return `<span class="game-art${large ? " large" : ""}" aria-hidden="true">${esc(initials)}${url ? `<img src="${esc(url)}" data-art-src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
 };
-const gameLabel = (r, large = false) => `<span class="game-label">${gameArtwork(r, large)}<span>${esc(r.game)}</span></span>`;
-const sessionGames = (s) => s.games.map((game) => gameLabel(s.matches.find((m) => m.game === game) || { game })).join(" ");
+const gameLabel = (r, large = false) => `<span class="game-label" title="${esc(r.game)}">${gameArtwork(r, large)}<span>${esc(r.game)}</span></span>`;
+const sessionArtwork = (s, game) => s.matches.find((m) => m.game === game && typeof m.artwork_url === "string" && /^\/artwork\/steam\/[1-9][0-9]{0,9}\.jpg$/.test(m.artwork_url)) || s.matches.find((m) => m.game === game) || {game};
+const sessionGames = (s) => s.games.map((game) => gameLabel(sessionArtwork(s, game))).join(" ");
 const recordingCount = (s) => s.play_count ? (s.match_count ? `${plural(s.match_count, "match", "matches")} + ${plural(s.play_count, "play session")}` : plural(s.play_count, "play session")) : plural(s.count, "match", "matches");
 const multiPc = () => state.pcs.length > 1;
 const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="muted">–</span>`);
@@ -78,13 +79,42 @@ const ICONS = {
   thermal: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9"/>',
   power: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   spike: '<path d="M2 18h6l4-13 4 13h6"/>',
+  settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   lost: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM9.5 9.5l5 5M14.5 9.5l-5 5"/>',
 };
 const STAT_ICONS = { FPS: "pulse", "Average FPS": "pulse", "1% low": "low", "PC latency": "clock", "GPU hotspot": "thermal", "GPU hotspot peak": "thermal", "GPU power": "power", "GPU clock": "pulse", "Lag spikes": "spike", "Lost packets": "lost", "Packet loss": "lost", Connection: "network", Ping: "clock", Matches: "matches" };
 const icon = (name) => (Object.hasOwn(ICONS, name) ? `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>` : "");
 /** rows: [label, value, unit, sub]. Values and subs are HTML, already escaped. */
-const stats = (rows) => `<dl class="stats of${rows.length}">${rows.map(([k, v, u, sub]) =>
-  `<div><dt>${esc(k)}${icon(STAT_ICONS[k])}</dt><dd>${v}${u && v !== "–" ? `<small>${u}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}</div>`).join("")}</dl>`;
+const METRIC_TONES = { "Average FPS": "fps", FPS: "fps", "1% low": "consistency", "PC latency": "latency", "GPU hotspot peak": "thermal", "GPU hotspot": "thermal", "GPU power": "power", "GPU clock": "clock", "Lag spikes": "spike", "Lost packets": "lost", "Packet loss": "lost" };
+const SPARK_FIELDS = { "Average FPS": "fps_avg", "1% low": "fps_1pct_low", "PC latency": "pm_pc_latency_ms_avg", "GPU hotspot peak": "gpu_hotspot_max", "GPU power": "gpu_power_avg", "GPU clock": "gpu_clock_avg", "Lag spikes": "spikes", "Lost packets": "lost_packets" };
+/** Genuine recording summaries in chronological order; missing samples remain gaps. */
+let sparkId = 0;
+function metricSpark(label, recordings) {
+  const points = recordings.map((m) => {
+    const v = m[SPARK_FIELDS[label]];
+    return label === "Lag spikes" || label === "Lost packets" ? perHour(v, m.minutes) : v;
+  });
+  const values = points.filter(isNum);
+  if (values.length < 2) return "";
+  const low = Math.min(...values), span = Math.max(...values) - low;
+  const segments = [];
+  let segment = [];
+  points.forEach((v, i) => {
+    if (!isNum(v)) { if (segment.length) segments.push(segment); segment = []; return; }
+    segment.push([(i * 100 / (points.length - 1)).toFixed(1), (30 - (span ? (v - low) / span : .5) * 24).toFixed(1)]);
+  });
+  if (segment.length) segments.push(segment);
+  const path = segments.map((pts) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x},${y}`).join(" ")).join("  ");
+  const area = segments.filter((pts) => pts.length > 1).map((pts) => `${pts.map(([x,y], i) => `${i ? "L" : "M"}${x},${y}`).join(" ")} L${pts.at(-1)[0]},36 L${pts[0][0]},36 Z`).join(" ");
+  // IDs are unique per mounted set of cards; comparison pages can contain repeated metrics.
+  const id = `spark-${++sparkId}`;
+  return `<svg class="sparkline" viewBox="0 0 100 36" role="img" aria-label="${esc(label)} across ${points.length} recent recordings, oldest first"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>${area ? `<path class="spark-area" d="${area}" fill="url(#${id})"/>` : ""}<path class="spark-stroke" d="${path}" fill="none" stroke="currentColor" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
+}
+const stats = (rows, recordings = []) => `<dl class="stats of${rows.length}">${rows.map(([k, v, u, sub]) => {
+  const spark = metricSpark(k, recordings);
+  return `<div class="metric-${METRIC_TONES[k] || "default"}"><dt>${esc(k)}${icon(STAT_ICONS[k])}</dt><dd class="metric-value">${v}${u && v !== "–" ? `<small>${esc(u)}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}${spark ? `<dd class="metric-history">${spark}</dd>` : ""}</div>`;
+}).join("")}</dl>`;
 const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
 const pageHead = (title, sub, controls = "", back = "") =>
@@ -92,9 +122,9 @@ const pageHead = (title, sub, controls = "", back = "") =>
 const RANGE_NAMES = { 1: "Last 24 hours", 7: "Last 7 days", 30: "Last 30 days", 90: "Last 90 days", all: "All time" };
 const RANGES = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["all", "All"]];
 const filters = (games, network = false) => `<div class="controls">
-  ${network ? "" : `<select id="f-kind" aria-label="Recording type">${options([["", "All recordings"], ["match", "Online matches"], ["play", "Play sessions"]], state.kind)}</select>`}
+  <div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div>
   ${games && (games.length > 1 || state.game) ? `<select id="f-game" aria-label="Game">${options([["", "All games"], ...games.map((g) => [g, g])], state.game)}</select>` : ""}
-  <div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
+  ${network ? "" : `<select id="f-kind" aria-label="Recording type">${options([["", "All recordings"], ["match", "Online matches"], ["play", "Play sessions"]], state.kind)}</select>`}</div>`;
 function bindFilters() {
   const kind = document.getElementById("f-kind");
   if (kind) kind.onchange = () => { state.kind = kind.value; store("kind", state.kind); refresh(); };
@@ -198,9 +228,10 @@ function updateAppearance() {
   charts.forEach((c) => {
     const option = c.getOption();
     const series = option.series.map((s) => {
-      const slot = previous.series.indexOf(s.itemStyle?.color);
+      const fill = s.itemStyle?.color, gradient = fill && typeof fill === "object" && Array.isArray(fill.colorStops);
+      const slot = previous.series.indexOf(gradient ? fill.colorStops[0]?.color : fill);
       const color = INK.series[slot] ?? INK.muted;
-      return { itemStyle: { color }, ...(s.type === "line" ? { lineStyle: { color } } : {}) };
+      return { itemStyle: { color: gradient ? barFill(color) : color }, ...(s.type === "line" ? { lineStyle: { color } } : {}) };
     });
     const base = chartOption([]);
     c.setOption({ textStyle: base.textStyle, legend: { textStyle: base.legend.textStyle, inactiveColor: INK.inactive },
@@ -215,18 +246,20 @@ function updateAppearance() {
 }
 const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
   lineStyle: { width: 2, color: INK.series[slot] ?? INK.muted }, itemStyle: { color: INK.series[slot] ?? INK.muted }, ...o });
+const barFill = (color) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+  colorStops: [{offset: 0, color}, {offset: 1, color: /^#[0-9a-f]{6}$/i.test(color) ? `${color}b0` : color}] });
 const bar = (name, data, slot, o = {}) => ({ name, type: "bar", data, itemStyle: { color: INK.series[slot], borderRadius: [3, 3, 0, 0] }, barMaxWidth: 28, ...o });
 /** One y axis per chart, always. The unit goes in the panel title, so nothing has to share space with the legend. */
-function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, ...rest } = {}) {
+function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, tooltip: tooltipOverrides, ...rest } = {}) {
   const legend = series.length > 1;
   return {
-    animation: false, textStyle: { fontFamily: "system-ui, sans-serif", color: INK.muted },
+    animation: false, textStyle: { fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif', color: INK.muted },
     grid: { left: 4, right: 12, top: legend ? 34 : 10, bottom: 4, containLabel: true },
     legend: { show: legend, inactiveColor: INK.inactive, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
-    tooltip: { trigger: "axis", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12 }, axisPointer: { lineStyle: { color: INK.muted } },
-      valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–") },
-    xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
-    yAxis: { type: "value", scale: !fromZero, splitNumber: ticks, axisLabel: { color: INK.muted, fontSize: 12 }, splitLine: { lineStyle: { color: INK.line } } },
+    tooltip: { trigger: "axis", confine: true, padding: [10, 12], extraCssText: "border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-width:100%;", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12, lineHeight: 20 }, axisPointer: { type: "line", lineStyle: { color: INK.muted, type: "dashed", opacity: .5 } },
+      valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–"), ...tooltipOverrides },
+    xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 11, hideOverlap: true, margin: 10 }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
+    yAxis: { type: "value", scale: !fromZero, splitNumber: ticks, axisLabel: { color: INK.muted, fontSize: 11, margin: 10 }, axisLine: {show: false}, axisTick: {show: false}, splitLine: { lineStyle: { color: INK.line, type: "dashed", opacity: .65 } } },
     series, ...rest,
   };
 }
@@ -260,18 +293,20 @@ const versionTag = (v) => (v.version ? `<a href="#/updates" title="Updates">${es
 const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc);
 function drawHeader(error) {
   const el = document.getElementById("status"), playing = livePcs();
-  const last = state.pcs.filter((p) => !state.pc || p.name === state.pc)[0];
+  const last = state.pcs.filter((p) => !state.pc || p.name === state.pc).sort((a, b) => b.last - a.last)[0];
+  document.getElementById("last-recording").textContent = last?.last ? `Last recording ${ago(last.last)}` : "No recordings yet";
+  document.querySelector(".pc-dot").className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
   el.className = `status ${error ? "down" : playing.length ? "live" : ""}`;
   el.innerHTML = error ? "Can’t reach the database"
     : playing.length > 1 ? `<a href="#/live">${playing.length} PCs playing</a>`
     : playing.length ? `<a href="#/live">${esc(playing[0].now.game)} · ${f0(playing[0].now.fps)} fps</a>`
-    : last ? `Last recording ${ago(last.last)}` : "";
+    : last ? "Not recording" : "Connect a gaming PC";
   document.querySelector('#nav [data-page="live"]').classList.toggle("on", playing.length > 0);
   const names = state.pcs.map((p) => p.name), box = document.getElementById("pc");
   const wanted = names.join("\n") + `\n${state.pc}`;
   if (box.dataset.shown === wanted) return; // don't close a select someone has open
   box.dataset.shown = wanted;
-  box.innerHTML = names.length > 1 ? `<select aria-label="PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>` : esc(names[0] || "");
+  box.innerHTML = names.length > 1 ? `<select aria-label="PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>` : esc(names[0] || "No PC connected");
   const select = box.querySelector("select");
   if (select) select.onchange = () => { state.pc = select.value; store("pc", state.pc); drawHeader(); refresh(); };
 }
@@ -294,10 +329,21 @@ async function loadLive() {
   return true;
 }
 let polling = false;
+// Renew only for a visible Live page. Closing or leaving the page lets the server's lease expire.
+async function watchLive() {
+  if (document.hidden) return;
+  const { page, args } = parseHash(location.hash);
+  if (page !== "live") return;
+  try {
+    await fetch("/api/live/watch", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pc: args[0] || state.pc || "" }), signal: AbortSignal.timeout(3000) });
+  } catch { /* Older dashboards and temporary failures must not interrupt the live charts. */ }
+}
 async function pollLive() {
   if (document.hidden || polling) return;
   polling = true;
   try {
+    await watchLive();
     const changed = await loadLive();
     drawHeader();
     // A match just started or ended, so the lists are out of date.
@@ -329,9 +375,9 @@ async function api(path) {
   return j;
 }
 const latencyStat = (s, against) => ["PC latency", `${f1(s.pc_latency_ms)}${against ? delta(s.pc_latency_ms, against.pc_latency_ms, false) : ""}`, "ms",
-  isNum(s.until_displayed_ms) ? `Frame on screen in ${f1(s.until_displayed_ms)} ms` : ""];
+  isNum(s.until_displayed_ms) ? `Frame on screen in ${f1(s.until_displayed_ms)}&nbsp;ms` : ""];
 const gpuBusy = (pct) => (isNum(pct) ? `GPU busy ${f0(pct)}%` : "");
-const summaryStats = (s, against) => stats([
+const summaryStats = (s, against, recordings = []) => stats([
   ["Average FPS", `${f0(s.fps_avg)}${against ? delta(s.fps_avg, against.fps_avg) : ""}`, "", gpuBusy(s.gpu_busy_pct)],
   ["1% low", `${f0(s.fps_1pct_low)}${against ? delta(s.fps_1pct_low, against.fps_1pct_low) : ""}`, "fps", `0.1% low ${f0(s.fps_01pct_low)}`],
   latencyStat(s, against),
@@ -340,45 +386,110 @@ const summaryStats = (s, against) => stats([
   ["GPU clock", f0(s.gpu_clock_avg), "MHz", isNum(s.gpu_voltage_avg) ? `Average ${f2(s.gpu_voltage_avg)} V` : ""],
   ...(s.match_count === 0 ? [] : [["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""],
   ["Lost packets", f0(s.lost_per_hour), "per hour", `${f0(s.lost_packets)} in all`]]),
-]);
+], recordings);
 
+/** Grouped endpoint uses the same duration-weighted summaries as the rest of the UI. */
+function gameBreakdown(games, total) {
+  return `<section class="panel game-breakdown"><div class="section-head"><h2>Games <span class="period-note">(${esc(RANGE_NAMES[state.days].toLowerCase())})</span></h2><span class="muted small">Avg</span></div>${[...games].sort((a, b) => b.minutes - a.minutes).map((g) => {
+    const pct = total > 0 ? Math.min(100, Math.max(0, g.minutes / total * 100)) : 0;
+    return `<div class="game-row">${gameLabel(g)}<div class="game-share"><div class="game-row-meta"><span>${dur(g.minutes)} (${f1(pct)}%)</span></div><div class="proportion" role="img" aria-label="${esc(g.game)}: ${f1(pct)}% of playtime"><i style="width:${pct}%"></i></div></div><span class="game-fps">${f0(g.fps_avg)} <small class="muted">FPS</small></span></div>`;
+  }).join("")}</section>`;
+}
+/** One artwork tile plus a count keeps multi-game sessions readable in compact rows. */
+function sessionBadges(s) {
+  const names = s.games.join(", ");
+  return `<span class="session-game-list" role="img" aria-label="${esc(names)}" title="${esc(names)}">${gameArtwork(sessionArtwork(s, s.games[0]))}${s.games.length > 1 ? `<span class="game-extra" aria-hidden="true">+${s.games.length - 1}</span>` : ""}</span>`;
+}
+/** A compact entry point; the complete sortable metrics stay in session history. */
+function recentSessionsPreview(sessions) {
+  return `<section class="panel recent-preview"><div class="section-head"><h2>Recent sessions</h2><button type="button" class="text-btn" id="view-history">View all →</button></div><div class="recent-table"><table><thead><tr><th scope="col" class="l"><span class="sr">Session</span></th><th scope="col"><span class="sr">Games</span></th><th scope="col">Played</th><th scope="col"><span class="label-wide">Recordings</span><abbr class="label-short" title="Recordings">Rec.</abbr></th><th scope="col" class="l">FPS</th></tr></thead><tbody>${sessions.slice(0, 4).map((r) => `<tr data-href="${href("session", r.id)}"><td class="l"><a href="${href("session", r.id)}" aria-label="${esc(when(r.start))} · ${esc(r.games.join(", "))} · ${esc(dur(r.minutes))}" title="${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}"><span class="session-date">${day(r.start)}</span><span class="session-time">${clock(r.start)}</span></a></td><td class="l">${sessionBadges(r)}</td><td>${dur(r.minutes)}</td><td>${f0(r.count)}</td><td class="l">${sparkBars(r.matches)}</td></tr>`).join("")}</tbody></table></div></section>`;
+}
+/** Session identifiers only; summaries always come from the existing session endpoint. */
+function sessionIds(recordings, gapMinutes) {
+  const current = new Map(), sessions = [];
+  for (const m of [...recordings].sort((a, b) => a.start - b.start)) {
+    let session = current.get(m.pc);
+    if (!session || m.start - session.end > gapMinutes * 60) {
+      session = { id: m.id, start: m.start, end: m.end };
+      current.set(m.pc, session); sessions.push(session);
+    }
+    session.end = Math.max(session.end, m.end);
+  }
+  return sessions.sort((a, b) => b.start - a.start).map((s) => s.id);
+}
 async function viewOverview() {
-  const d = await api(`/api/overview?${query({ game: state.game })}`), s = d.summary;
+  const [d, games] = await Promise.all([api(`/api/overview?${query({ game: state.game })}`), api(`/api/games?${query({ game: state.game })}`)]), s = d.summary;
+  const recordings = d.sessions.flatMap((session) => session.matches).sort((a, b) => a.start - b.start).slice(-40);
   return {
     title: "Overview",
-    html: `${pageHead("Overview", s.count ? `${recordingCount(s)}, ${dur(s.minutes)} played` : "", filters(d.games))}${livePanels()}
-      ${d.sessions.length ? latestSession(d.sessions[0]) : ""}
-      ${s.count ? `<div class="section-head"><h2>${RANGE_NAMES[state.days]}</h2></div>${summaryStats(s)}` : nothing("No recordings in this range.")}
-      ${d.sessions.length ? `<section class="section"><div class="section-head"><h2>Sessions</h2><span class="muted small">${d.sessions.length === 30 ? "Latest 30. " : ""}A break of ${d.session_gap_min} minutes starts a new one</span></div><div id="sessions"></div></section>` : ""}`,
+    html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
+      ${s.count ? summaryStats(s, null, recordings) : nothing("No recordings in this range.")}
+      ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
+      ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><a href="#/matches" class="small">All recordings →</a></div><p class="muted small session-note">${d.sessions.length === 30 ? "Latest 30 sessions. " : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.sessions.length === 30 ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
     mount() {
       bindFilters(); drawLive();
       if (!d.sessions.length) return;
       sessionChart("c-latest", d.sessions[0]);
-      dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", link: (r) => href("session", r.id), cols: [
-        { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}–${clock(r.end)}` }, COL.pc(),
+      document.getElementById("view-history").onclick = () => {
+        const history = document.getElementById("session-history");
+        history.open = true;
+        history.scrollIntoView({ block: "start", behavior: "auto" });
+        history.querySelector("summary").focus({ preventScroll: true });
+      };
+      document.querySelectorAll(".recent-table tr[data-href]").forEach((tr) => tr.onclick = (e) => {
+        if (!e.target.closest("a") && !String(getSelection())) location.hash = tr.dataset.href;
+      });
+      const drawSessions = (limit = 6) => dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", limit, link: (r) => href("session", r.id), cols: [
+        { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}<span class="sub">${clock(r.start)}–${clock(r.end)}</span>` }, COL.pc(),
         { k: "games", label: "Games", l: true, v: (r) => r.games.join(), html: sessionGames },
         { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Recordings" },
-        { k: "trend", label: "FPS by recording", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches), sm: false },
+        { k: "trend", label: "FPS by recording", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches) },
         COL.fps, COL.low, COL.latency, COL.hotspot, COL.spikes, COL.lost] });
+      drawSessions();
+      const earlier = document.getElementById("earlier-sessions"), historyStatus = document.getElementById("history-status");
+      let remaining;
+      if (earlier) earlier.onclick = async () => {
+        earlier.disabled = true; historyStatus.textContent = "Loading earlier sessions…";
+        try {
+          if (!remaining) {
+            const all = await api(`/api/matches?${query({ game: state.game })}`), known = new Set(d.sessions.map((s) => s.id));
+            remaining = sessionIds(all.matches, d.session_gap_min).filter((id) => !known.has(id));
+          }
+          const next = remaining.slice(0, 20);
+          const older = await Promise.all(next.map((id) => api(`/api/session/${encodeURIComponent(id)}`)));
+          if (!earlier.isConnected) return;
+          d.sessions.push(...older); remaining.splice(0, next.length); drawSessions(Infinity);
+          earlier.hidden = !remaining.length;
+          historyStatus.textContent = remaining.length ? `${remaining.length} earlier sessions remaining.` : "All sessions in this range are shown.";
+        } catch (e) { historyStatus.textContent = `Couldn’t load earlier sessions: ${e.message}. Try again.`; }
+        finally { earlier.disabled = false; }
+      };
     },
   };
 }
-const latestSession = (s) => `<section class="panel latest"><div>
-  <p class="muted small">Latest session</p><h2>${sessionGames(s)}</h2>
-  <p class="muted">${day(s.start)}, ${clock(s.start)}–${clock(s.end)}<br>${recordingCount(s)}, ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p>
-  <p class="fps">${f0(s.fps_avg)}<small>average FPS</small></p>
-  <a href="${href("session", s.id)}">View session →</a></div>
-  <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div></section>`;
+const latestSession = (s) => `<section class="panel latest"><div class="latest-head"><div class="latest-summary">
+  <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> ${esc(s.games.join(", "))}</h2></div>
+  <p class="muted small">${day(s.start)}, ${clock(s.start)}–${clock(s.end)} · ${recordingCount(s)} · ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p></div>
+  <div class="latest-score"><strong>${f0(s.fps_avg)}</strong><span>average FPS</span></div>
+  <a class="btn primary" href="${href("session", s.id)}">View session →</a></div>
+  <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div>
+  <div class="sr">${s.matches.map((m) => `<a href="${matchLink(m)}">${esc(m.game)}, ${when(m.start)}: ${f0(m.fps_avg)} FPS, 1% low ${f0(m.fps_1pct_low)}</a>`).join(" ")}</div></section>`;
+/** A tooltip uses the selected recording's real samples and escapes all database text. */
+function sessionTooltip(matches, points) {
+  const items = Array.isArray(points) ? points : [points], m = matches[items[0]?.dataIndex];
+  if (!m) return "";
+  return `<div class="chart-tooltip-title">${esc(m.game)}</div><div class="chart-tooltip-sub">${esc(when(m.start))}${multiPc() ? ` · ${esc(m.pc)}` : ""}</div>${items.map((p) => `<div class="chart-tooltip-row"><span class="chart-tooltip-dot" style="background:var(--s${p.seriesIndex === 1 ? 2 : 1})"></span><span>${esc(p.seriesName)}</span><strong>${f0(p.value)} <small>FPS</small></strong></div>`).join("")}`;
+}
 /** Average and 1% low for each match of a session. Click a bar to open its match. */
 function sessionChart(id, s) {
   const ms = s.matches;
-  chart(id, [bar("Average FPS", ms.map((m) => m.fps_avg), 0), bar("1% low", ms.map((m) => m.fps_1pct_low), 1)],
-    { x: categories(ms.map((m) => (s.games.length > 1 ? `${clock(m.start)}\n${m.game}` : clock(m.start)))), fromZero: true })
-    .on("click", (e) => (location.hash = matchLink(ms[e.dataIndex])));
+  chart(id, [bar("Average FPS", ms.map((m) => m.fps_avg), 0, {itemStyle: {color: barFill(INK.series[0]), borderRadius: [3, 3, 0, 0]}}), bar("1% low", ms.map((m) => m.fps_1pct_low), 1, {itemStyle: {color: barFill(INK.series[1]), borderRadius: [3, 3, 0, 0]}})],
+    { x: categories(ms.map((m) => (s.games.length > 1 && ms.length <= 6 ? `${clock(m.start)}\n${m.game}` : clock(m.start)))), fromZero: true, tooltip: {formatter: (points) => sessionTooltip(ms, points)} })
+    .on("click", (e) => { if (ms[e.dataIndex]) location.hash = matchLink(ms[e.dataIndex]); });
 }
 function sparkBars(ms) {
   const max = Math.max(...ms.map((m) => m.fps_avg || 0), 1);
-  return `<span class="bars" role="img" aria-label="Average FPS by match: ${ms.map((m) => f0(m.fps_avg)).join(", ")}">${ms.map((m) => `<i title="${esc(m.game)}, ${clock(m.start)}: ${f0(m.fps_avg)} fps" style="height:${Math.max(6, ((m.fps_avg || 0) / max) * 100)}%"></i>`).join("")}</span>`;
+  return `<span class="bars" style="gap:${ms.length > 40 ? 0 : 2}px" role="img" aria-label="Average FPS by match: ${ms.map((m) => f0(m.fps_avg)).join(", ")}">${ms.map((m) => `<i title="${esc(m.game)}, ${clock(m.start)}: ${f0(m.fps_avg)} fps" style="height:${isNum(m.fps_avg) ? Math.max(0, m.fps_avg / max * 100) : 0}%"></i>`).join("")}</span>`;
 }
 
 async function viewSession([id]) {
@@ -404,7 +515,7 @@ async function viewMatches() {
     html: `${pageHead("Recordings", d.matches.length ? plural(d.matches.length, "recording") : "", filters(d.games))}${d.matches.length ? `<div id="matches"></div>` : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
-      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(), limit: innerWidth <= 700 ? 15 : 100 });
+      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(), limit: innerWidth <= 1100 ? 15 : 100 });
     },
   };
 }
@@ -978,6 +1089,7 @@ const currentPage = () => parseHash(location.hash).page;
 let visit = 0;
 async function route({ keepScroll = false } = {}) {
   const mine = ++visit, { page, args } = parseHash(location.hash), app = document.getElementById("app");
+  void watchLive();
   if (!Object.hasOwn(VIEWS, page)) { location.replace(Object.hasOwn(MOVED, page) ? MOVED[page] : "#/"); return; }
   app.setAttribute("aria-busy", "true");
   let view;
@@ -990,6 +1102,7 @@ async function route({ keepScroll = false } = {}) {
   const focused = keepScroll && document.activeElement?.id;
   document.title = `${view.title} · PlayScope`;
   document.querySelectorAll("#nav a").forEach((a) => { if (a.dataset.page === (view.page || page)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  app.dataset.page = view.page || page;
   app.innerHTML = view.html;
   app.removeAttribute("aria-busy");
   view.mount();
@@ -1018,9 +1131,63 @@ async function start() {
     control.onchange = () => appearance.set(key, control.value);
   }
   window.addEventListener("appearancechange", updateAppearance);
+  const settings = document.getElementById("appearance-panel"), settingsButton = document.getElementById("settings-toggle");
+  const nativePopover = typeof settings.showPopover === "function";
+  const settingsOpen = () => nativePopover ? settings.matches(":popover-open") : !settings.hidden;
+  const closeSettings = () => {
+    if (nativePopover) { if (settingsOpen()) settings.hidePopover(); }
+    else { settings.hidden = true; settingsButton.setAttribute("aria-expanded", "false"); }
+  };
+  if (nativePopover) {
+    settings.hidden = false; // Native popovers remain hidden until their trigger is used.
+    settings.addEventListener("toggle", (e) => settingsButton.setAttribute("aria-expanded", String(e.newState === "open")));
+  } else {
+    // Older tablet browsers keep the same appearance controls and full settings access.
+    settings.removeAttribute("popover");
+    settingsButton.removeAttribute("popovertarget");
+    settingsButton.onclick = () => {
+      if (settingsOpen()) closeSettings();
+      else { settings.hidden = false; settingsButton.setAttribute("aria-expanded", "true"); document.getElementById("theme").focus(); }
+    };
+    settings.querySelector('[popovertargetaction="hide"]').onclick = () => { closeSettings(); settingsButton.focus(); };
+    document.addEventListener("pointerdown", (e) => {
+      if (settingsOpen() && !settings.contains(e.target) && !settingsButton.contains(e.target)) closeSettings();
+    });
+  }
+  document.getElementById("timezone").textContent = `Times in ${Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " ")}`;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && settingsOpen()) {
+      e.preventDefault(); e.stopImmediatePropagation(); closeSettings(); settingsButton.focus();
+    }
+  });
   document.querySelectorAll("#nav a").forEach((a) => a.insertAdjacentHTML("afterbegin", icon(a.dataset.page)));
   document.querySelector(".skip").onclick = (e) => { e.preventDefault(); document.getElementById("app").focus(); };
-  window.addEventListener("hashchange", () => route());
+  const toggle = document.getElementById("nav-toggle"), shell = document.querySelector(".top"), scrim = document.getElementById("nav-scrim");
+  toggle.innerHTML = icon("menu");
+  document.querySelector(".settings-link").innerHTML = icon("settings");
+  const setContentInert = (open) => {
+    document.getElementById("app").inert = open;
+    document.querySelector("footer").inert = open;
+  };
+  const closeNav = () => { setContentInert(false); shell.dataset.open = "false"; toggle.setAttribute("aria-expanded", "false"); toggle.setAttribute("aria-label", "Open navigation"); scrim.hidden = true; };
+  toggle.onclick = () => {
+    const open = shell.dataset.open !== "true";
+    shell.dataset.open = String(open); toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", open ? "Close navigation" : "Open navigation"); scrim.hidden = !open;
+    setContentInert(open);
+    if (open) document.querySelector("#nav a[aria-current], #nav a").focus();
+  };
+  scrim.onclick = () => { closeNav(); toggle.focus(); };
+  shell.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || shell.dataset.open !== "true" || settingsOpen()) return;
+    const focusable = [...shell.querySelectorAll('a, button, select')].filter((el) => el.getClientRects().length);
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+  window.matchMedia("(min-width: 1101px)").addEventListener("change", (e) => { if (e.matches) closeNav(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && shell.dataset.open === "true") { closeNav(); toggle.focus(); } });
+  window.addEventListener("hashchange", () => { closeSettings(); closeNav(); route(); });
   window.addEventListener("resize", () => charts.forEach((c) => c.resize()));
   document.addEventListener("visibilitychange", pollLive);
   try { await loadPcs(); drawHeader(); } catch { drawHeader(true); }

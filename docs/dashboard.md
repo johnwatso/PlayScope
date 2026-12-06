@@ -74,9 +74,15 @@ Steam artwork appears in **Recordings**, sessions, **Games** and **Live** when t
 
 The server downloads thumbnails over HTTPS from Steam’s image service and serves them locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume, refreshed after 30 days and limited to 64 MB. A failed lookup waits a day before trying again; cached artwork remains usable while the server is offline.
 
-To turn artwork off and show initials instead, open **Settings** at the bottom of the dashboard and clear **Show game artwork from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
+To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game artwork from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
 
 To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
+
+## Live view
+
+The dashboard refreshes live data every two seconds while the browser tab is visible. With Windows app and dashboard 0.10.0 or later, opening **Live** also asks the selected PC to upload every two seconds. When nobody is watching, uploads are batched every 15 seconds. Every recorded second is kept either way. Closing, hiding or leaving Live lets the faster mode expire after ten seconds; the app checks for viewing interest every five seconds. Older or unreachable dashboards keep the app's usual two-second uploads.
+
+The Windows app also shows a notice when the dashboard reports an available update. Open its dashboard settings from that notice to check the update controls. This follows the dashboard's existing release check; turning off `UPDATE_CHECK` means no latest-release notice.
 
 ## Play sessions
 
@@ -98,7 +104,7 @@ Change a PC's name between matches. Matches already uploaded keep the old name. 
 
 The `updater` container installs new dashboard versions once a day. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one.
 
-To turn this off or update straight away, choose the version number at the top of the dashboard, or **Settings** at the bottom. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
+To turn this off or update straight away, choose the version number at the top of the dashboard, or open the gear menu beside the PC name and choose **All settings**. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
 
 ```sh
 docker compose pull && docker compose up -d

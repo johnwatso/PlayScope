@@ -6,6 +6,21 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-06
+
+PlayScope 0.10.0 refreshes the dashboard, speeds up uploads while someone watches Live, and lets the Windows app report dashboard updates.
+
+### 📡 Live uploads
+
+- The Windows app checks whether someone is watching the dashboard’s Live page and uploads every two seconds while watched, or every 15 seconds otherwise. Every recorded second is kept. Older or unreachable dashboards keep the usual two-second uploads.
+- The Windows app shows when its dashboard reports an available update, with a button opening the dashboard’s settings.
+
+### 🎨 Dashboard
+
+- The dashboard has a refreshed layout with metric history sparklines, a wider latest-session chart, game-time proportions, and recent-session previews.
+- The dashboard puts theme and accent controls in a gear menu beside the PC name, with a link to all settings. Smaller screens use a collapsible navigation menu.
+- Dashboard charts and session previews keep missing readings as gaps and use cached artwork from the same game where available.
+
 ## 0.9.3 - 2026-12-05
 
 PlayScope 0.9.3 starts each match page in the dashboard with a short list of insights.

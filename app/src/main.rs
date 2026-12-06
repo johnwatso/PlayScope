@@ -15,6 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+mod agent;
 mod appearance;
 mod autostart;
 mod overlay;
@@ -743,7 +744,7 @@ fn fix_fps() {
     });
 }
 
-fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps: &FpsNotice) -> ui::View {
+fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps: &FpsNotice, dashboard_update: &Option<String>) -> ui::View {
     let idle = !s.error && s.game.is_none();
     let open = history.is_some();
     let (recap, shelf) = history.unwrap_or_default();
@@ -765,6 +766,7 @@ fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps:
     ui::View {
         recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard,
         fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
+        dashboard_notice: dashboard_update.as_ref().map(|v| format!("Your dashboard is out of date. Version {v} is available.")),
         setup, idle, history: open,
         week: if s.recent.is_empty() { String::new() } else { format!("{} in 7 days · {total}", sessions(&s.recent)) },
         recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
@@ -1135,6 +1137,23 @@ fn open_dashboard() {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
+/// The dashboard's own settings, where it is updated. Always the dashboard this PC knows, never an address it sent.
+fn open_dashboard_settings() {
+    if let Some(url) = saved_settings().dashboard_url() {
+        let _ = std::process::Command::new("explorer.exe").arg(format!("{url}/#/settings")).spawn();
+    }
+}
+
+/// Every 5 s, whether the dashboard has this PC's Live page open, and whether it has an update waiting.
+static AGENT: OnceLock<Arc<Mutex<agent::State>>> = OnceLock::new();
+fn dashboard_update() -> Option<String> { AGENT.get().and_then(|a| a.lock().unwrap().dashboard_update.clone()) }
+fn start_heartbeat() {
+    let _ = AGENT.set(agent::start(|| {
+        let form = read_settings()?;
+        Some((form.dashboard_url()?, form.config().ok()?.pc))
+    }, |state| push::set_upload_every(state.upload_secs)));
+}
+
 /// Nobody has saved any settings: not connected, and not chosen to do without.
 fn needs_setup() -> bool { !data_dir().join("push.ini").exists() }
 fn skip_setup() {
@@ -1172,6 +1191,7 @@ fn main() {
     let trace = start_trace(counts.clone()).ok();
     status.lock().unwrap().error = trace.is_none();
     { let s = status.clone(); std::thread::spawn(move || sampler(counts, s)); }
+    start_heartbeat();
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver
@@ -1209,6 +1229,7 @@ fn main() {
         let _ = ui::OVERLAY_SWITCHED.set(switch_overlay);
         action_bind("settings.open", |_, _| show_settings());
         action_bind("dashboard.open", |_, _| open_dashboard());
+        action_bind("dashboard.settings", |_, _| open_dashboard_settings());
         action_bind("history.open", |_, _| HISTORY.store(true, Ordering::Relaxed));
         action_bind("history.close", |_, _| HISTORY.store(false, Ordering::Relaxed));
         action_bind("settings.save", |_, _| save_settings());
@@ -1225,7 +1246,7 @@ fn main() {
         }
         if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<(Status, bool, bool, FpsNotice)> = None;
+        let mut shown: Option<(Status, bool, bool, FpsNotice, Option<String>)> = None;
         let mut dashboard = saved_settings().dashboard_url().is_some();
         let mut overlay = overlay::Overlay::new();
         let mut overlay_read: Option<Instant> = None;
@@ -1270,16 +1291,17 @@ fn main() {
             let running = { let s = status.lock().unwrap(); (s.game.is_some(), s.live.is_some()) };
             if (running.0 && !was_running.0) || (running.1 && !was_running.1) { HISTORY.store(false, Ordering::Relaxed) }
             was_running = running;
-            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed), FPS_NOTICE.lock().unwrap().clone());
+            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed), FPS_NOTICE.lock().unwrap().clone(), dashboard_update());
             if shown.as_ref() == Some(&now) { continue }
             // Reading the file is only worth it when uploads were turned on or off.
             if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
             // Reads Steam's files, so not again each second of a match.
             if !now.2 { history = None }
             else if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
-            main_window.update(view(&now.0, dashboard, now.1, history.as_ref().map(|h| h.1.clone()), &now.3));
+            main_window.update(view(&now.0, dashboard, now.1, history.as_ref().map(|h| h.1.clone()), &now.3, &now.4));
             shown = Some(now);
         }
+        pusher().park(); // rows still waiting for the next upload are sent next time
         drop(updater);
         Rshutdown();
     }

@@ -2,6 +2,7 @@
 #[allow(dead_code)]
 mod appearance;
 #[path = "../src/push.rs"]
+#[allow(dead_code)]
 mod push;
 #[path = "../src/settings.rs"]
 mod settings;

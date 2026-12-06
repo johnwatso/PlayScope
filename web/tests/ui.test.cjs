@@ -8,6 +8,22 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'
 const run = (expression) => vm.runInContext(expression, context);
 const json = (expression) => JSON.parse(JSON.stringify(run(expression)));
 
+test('only visible Live pages renew viewing interest, including PC selection before data arrives', async () => {
+  const calls = [];
+  const sandbox = vm.createContext({ localStorage: { getItem: () => null }, URLSearchParams, Intl,
+    document: { hidden: false }, location: { hash: '#/live/Living%20room' }, AbortSignal,
+    fetch: async (url, options) => { calls.push([url, JSON.parse(options.body).pc]); return { ok: true }; } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), sandbox);
+  const exec = (code) => vm.runInContext(code, sandbox);
+  await exec('watchLive()');
+  await exec('document.hidden = true; watchLive()');
+  await exec('document.hidden = false; location.hash = "#/overview"; watchLive()');
+  await exec('location.hash = "#/live"; state.pc = "Bedroom"; watchLive()');
+  await exec('state.pc = ""; watchLive()');
+  assert.deepEqual(calls, [['/api/live/watch', 'Living room'], ['/api/live/watch', 'Bedroom'], ['/api/live/watch', '']]);
+  await exec('fetch = async () => { throw new Error("offline") }; watchLive()');
+});
+
 test('rates read as how often something happened', () => {
   assert.deepEqual(json('[null, 0, 400, 50, 60, 2].map(every)'), ['–', 'none', 'every 9s', 'every 1m 12s', 'every 1m', 'every 30m']);
   assert.equal(run('perHour(5, 0)'), null);
@@ -209,4 +225,67 @@ test('game thumbnails use only local cached artwork and keep escaped names or in
   for (const url of ['https://example.com/art.jpg', '/artwork/steam/../a.jpg', '/artwork/steam/0.jpg']) {
     assert.ok(!run(`gameLabel({game:"A",artwork_url:${JSON.stringify(url)}})`).includes('<img'));
   }
+});
+
+test('metric sparklines require real samples and preserve missing-data gaps', () => {
+  assert.equal(run('metricSpark("Average FPS", [{fps_avg:200},{}])'), '');
+  const svg = run('metricSpark("Average FPS", [{fps_avg:100},{},{fps_avg:200}])');
+  assert.ok(svg.includes('M0.0,30.0  M100.0,6.0'));
+  assert.ok(!svg.includes('NaN'));
+  assert.equal(run('metricSpark("Lag spikes", [{spikes:1,minutes:0},{spikes:2,minutes:10}])'), '');
+});
+test('game proportions use recorded duration and escape database names', () => {
+  const html = run('gameBreakdown([{game:"<script>",minutes:30,fps_avg:120},{game:"Other",minutes:10,fps_avg:null}],40)');
+  assert.ok(html.includes('75.0%') && html.includes('25.0%'));
+  assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'));
+  assert.ok(!run('gameBreakdown([{game:"A",minutes:0}],0)').includes('NaN'));
+});
+test('history discovers sessions per PC with the server gap rule and overlapping ends', () => {
+  assert.deepEqual(json('sessionIds([{id:"a",pc:"A",start:100,end:500},{id:"b",pc:"A",start:200,end:300},{id:"c",pc:"B",start:250,end:350},{id:"d",pc:"A",start:3200,end:3300},{id:"e",pc:"A",start:6001,end:6100}],45)'), ['e','c','a']);
+});
+test('recording mini charts do not invent bars for missing or zero FPS', () => {
+  const html = run('sparkBars([{game:"A",start:1,fps_avg:null},{game:"A",start:2,fps_avg:0}])');
+  assert.equal((html.match(/height:0%/g) || []).length, 2);
+  assert.ok(!html.includes('NaN'));
+});
+test('recent session preview stays condensed and keeps escaped links to real sessions', () => {
+  const html = run('recentSessionsPreview(Array.from({length:6},(_,i)=>({id:`${i}~PC/2`,start:100+i,end:200+i,games:["The <Finals>"],matches:[{game:"The <Finals>",start:100+i,fps_avg:120}],minutes:10,count:1})))');
+  assert.equal((html.match(/<tr data-href=/g) || []).length, 4);
+  assert.ok(html.includes('The &lt;Finals&gt;') && !html.includes('The <Finals>'));
+  assert.ok(html.includes('0~PC%2F2'));
+  assert.ok(html.includes('id="view-history"'));
+});
+
+test('sparkline fills close each measured stretch and never bridge missing telemetry', () => {
+  const svg = run('metricSpark("Average FPS", [{fps_avg:100},{fps_avg:150},{},{fps_avg:120},{fps_avg:140}])');
+  const area = svg.match(/class="spark-area" d="([^"]+)"/)[1];
+  assert.equal((area.match(/M/g) || []).length, 2);
+  assert.equal((area.match(/Z/g) || []).length, 2);
+  assert.ok(area.includes('L25.0,36 L0.0,36 Z') && area.includes('L100.0,36 L75.0,36 Z'));
+  const isolated = run('metricSpark("Average FPS", [{fps_avg:100},{},{fps_avg:150}])');
+  assert.ok(!isolated.includes('class="spark-area"'));
+  const another = run('metricSpark("Average FPS", [{fps_avg:100},{fps_avg:150}])');
+  assert.notEqual(svg.match(/linearGradient id="([^"]+)/)[1], another.match(/linearGradient id="([^"]+)/)[1]);
+});
+test('metric history belongs to a definition value, including its accessible sparkline', () => {
+  const html = run('summaryStats({fps_avg:120},null,[{fps_avg:100},{fps_avg:140}])');
+  assert.ok(html.includes('<dd class="metric-history"><svg'));
+  assert.ok(!html.includes('</dt><svg'));
+});
+test('session artwork prefers valid cached art for the same game and keeps multi-game names', () => {
+  const session = '{games:["The <Finals>","Other"], matches:[{game:"The <Finals>",artwork_url:"https://example.com/a.jpg"},{game:"Other",artwork_url:"/artwork/steam/9.jpg"},{game:"The <Finals>",artwork_url:"/artwork/steam/2073850.jpg"}]}';
+  assert.equal(run(`sessionArtwork(${session},"The <Finals>").artwork_url`), '/artwork/steam/2073850.jpg');
+  const html = run(`sessionBadges(${session})`);
+  assert.ok(html.includes('+1') && html.includes('The &lt;Finals&gt;, Other') && !html.includes('https://example.com'));
+});
+test('session tooltips show genuine selected values and escape names from recordings', () => {
+  const html = run('sessionTooltip([{game:"<script>",start:1}], [{dataIndex:0,seriesIndex:0,seriesName:"Average FPS",value:123},{dataIndex:0,seriesIndex:1,seriesName:"1% low",value:null}])');
+  assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'));
+  assert.ok(html.includes('123 <small>FPS</small>') && html.includes('– <small>FPS</small>'));
+  assert.equal(run('sessionTooltip([], [])'), '');
+});
+test('filter reading order matches its visual range, game and recording order', () => {
+  const html = run('filters(["A","B"])');
+  assert.ok(html.indexOf('id="f-days"') < html.indexOf('id="f-game"'));
+  assert.ok(html.indexOf('id="f-game"') < html.indexOf('id="f-kind"'));
 });

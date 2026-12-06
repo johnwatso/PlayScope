@@ -777,6 +777,31 @@ def version_info() -> dict:
     return {"version": VERSION, "update": latest_release if newer else None}
 
 
+# A visible Live page renews interest in one PC (or all PCs with an empty name).
+# Expiry handles closed tabs and lost connections without one viewer cancelling another.
+WATCH_TTL = 10
+watchers: dict[str, float] = {}
+watch_lock = threading.Lock()
+
+
+def live_interest(pc: str, renew: bool = False) -> bool:
+    now = time.monotonic()
+    with watch_lock:
+        for name in list(watchers):
+            if watchers[name] <= now:
+                del watchers[name]
+        if renew:
+            if pc not in watchers and len(watchers) >= 512:
+                return False
+            watchers[pc] = now + WATCH_TTL
+        return "" in watchers or pc in watchers
+
+
+def agent_info(pc: str) -> dict:
+    watching = live_interest(pc)
+    return {"protocol": 1, "watching": watching, "upload_interval_s": 2 if watching else 15, **version_info()}
+
+
 def updater_info() -> dict:
     """What the updater container last did, and whether it installs new versions by itself. It shares only this folder with the dashboard."""
     def read(name):
@@ -868,11 +893,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, default=str).encode(), "application/json")
 
     def do_POST(self):
-        """Only the dashboard's own settings can be changed: updates and game artwork."""
+        """Dashboard settings and short-lived interest in live recordings."""
         if is_stranger(self.client_address[0]):
             return self.json({"error": "This dashboard only answers its own network."}, 403)
         path = urlparse(self.path).path
-        if path not in ("/api/updates", "/api/artwork"):
+        if path not in ("/api/updates", "/api/artwork", "/api/live/watch"):
             return self.json({"error": "The dashboard is read-only."}, 405)
         # Other websites can't send this type without asking first, and they are never told yes.
         if self.headers.get("Content-Type", "").partition(";")[0].strip() != "application/json":
@@ -884,6 +909,13 @@ class Handler(BaseHTTPRequestHandler):
             wanted = None
         if not isinstance(wanted, dict):
             return self.json({"error": "Not a valid request"}, 400)
+        if path == "/api/live/watch":
+            pc = wanted.get("pc")
+            if not isinstance(pc, str) or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
+                return self.json({"error": "Not a valid PC name"}, 400)
+            if not live_interest(pc, renew=True):
+                return self.json({"error": "Too many live viewers"}, 503)
+            return self.json({"watching": True, "expires_in_s": WATCH_TTL})
         if path == "/api/artwork":
             if not isinstance(wanted.get("on"), bool):
                 return self.json({"error": "Not a valid request"}, 400)
@@ -928,6 +960,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"pcs": pcs()})
             elif u.path == "/api/version":
                 self.json(version_info())
+            elif u.path == "/api/agent":
+                pc = p.get("pc", [""])[0]
+                if not pc or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
+                    return self.json({"error": "Not a valid PC name"}, 400)
+                self.json(agent_info(pc))
             elif u.path == "/api/updates":
                 self.json({**version_info(), **updater_info()})
             elif u.path == "/api/artwork":

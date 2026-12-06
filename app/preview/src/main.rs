@@ -39,9 +39,9 @@ fn main() {
         network_color: if spikes == 0 { Tone::Quiet } else { Tone::Warn } };
     let recent = vec![row("The Finals", "Today 20:41 · 14 min", "187 fps", 0), row("The Finals", "Today 20:22 · 12 min", "191 fps", 3),
         row("Modern Warfare 4", "Yesterday 22:10 · 9 min", "164 fps", 1), row("Modern Warfare 4", "Yesterday 21:55 · 11 min", "168 fps", 0),
-        row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0)];
+        row("A Game With A Very Long Name Indeed: Definitive Edition", "Wed 19:30 · 31 min", "143 fps", 12), row("The Finals", "Tue 20:05 · 13 min", "–", 0), row("Modern Warfare 4", "Mon 21:40 · 10 min", "171 fps", 0)];
     let idle = View { dot: Tone::Quiet, title: "Ready".into(), subtitle: "Play an online match and it is recorded here.".into(), live: None,
-        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (Tone::Good, "Connected".into()), dashboard: true, fps_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
+        recent: recent.clone(), week: "6 matches in 7 days · 1 h 30 min".into(), upload: (Tone::Good, "Connected".into()), dashboard: true, fps_notice: None, dashboard_notice: None, setup: false, idle: true, history: false, recap: None, shelf: vec![] };
     let chart = (0..CHART_SECONDS).map(|i| Some(185.0 + 12.0 * (i as f64 / 7.0).sin() - if i % 37 == 5 { 45.0 } else { 0.0 })).collect();
     let playing = View { dot: Tone::Good, title: "The Finals".into(), subtitle: "Playing in Sydney".into(),
         live: Some(Live { seconds: 754, fps: Some(187.0), low: Some(142.0), gpu_temp: Some(71.0), cpu_temp: Some(64.0), ping: Some(18.0), spikes: 2, loss_pct: 0.04, event: "Last: 143 ms lag spike at 20:54:27".into(), chart, play: false }), idle: false,
@@ -68,14 +68,16 @@ fn main() {
         recap: Some(Recap { when: "Last session · Today".into(), summary: "1 play session, 1 h 12 min".into(), fps: Some(62.0), spikes: 0, smooth: 0, network: false }),
         shelf: vec![Game { name: "Microsoft Flight Simulator".into(), summary: "1 play session · 1 h 12 min".into(), fps: Some(62.0), art: None,
             matches: vec![(None, "Today 18:02 · 1 h 12 min · 62 fps · Play session".into())] }], ..history.clone() };
+    let outdated = View { dashboard_notice: Some("Your dashboard is out of date. Version 0.10.0 is available.".into()), ..idle.clone() };
     let waiting = View { dot: Tone::Warn, title: "The Finals".into(), subtitle: "Waiting for a match to start".into(), idle: false, ..idle.clone() };
+    let outdated_waiting = View { dashboard_notice: outdated.dashboard_notice.clone(), ..waiting.clone() };
     let first = View { recent: vec![], week: String::new(), upload: (Tone::Quiet, "Saved on this PC".into()), dashboard: false, setup: true, ..idle.clone() };
     let not_connected = View { recent: recent.clone(), week: idle.week.clone(), ..first.clone() };
     let alone = View { setup: false, ..first.clone() };
     unsafe {
         assert!(Rinit(R_BACKEND_VULKAN) != 0, "no Vulkan");
         let mut main = Main::create(Look { dark: true, accent: Accent::Green });
-        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps.clone()), ("idle", idle.clone()), ("idle-no-fps", idle_no_fps), ("recent-matches", history.clone()), ("recent-matches-playing", history_playing), ("play-session", play), ("recent-play-sessions", play_history), ("playing-again", playing.clone()), ("waiting", waiting), ("first-run", first.clone()), ("not-connected", not_connected), ("without-dashboard", alone)] {
+        for (name, view) in [("playing", playing.clone()), ("playing-no-fps", no_fps.clone()), ("idle", idle.clone()), ("idle-no-fps", idle_no_fps.clone()), ("recent-matches", history.clone()), ("recent-matches-playing", history_playing), ("play-session", play), ("recent-play-sessions", play_history), ("playing-again", playing.clone()), ("waiting", waiting), ("dashboard-out-of-date", outdated), ("waiting-both-notices", View { fps_notice: idle_no_fps.fps_notice.clone(), ..outdated_waiting }), ("first-run", first.clone()), ("not-connected", not_connected), ("without-dashboard", alone)] {
             main.update(view);
             if name == "playing" {
                 for _ in 0..6 { Rwait_frame(0.02); }

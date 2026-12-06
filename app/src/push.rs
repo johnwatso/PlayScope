@@ -7,17 +7,32 @@
 //     pc=<name shown in the dashboard; the Windows computer name if empty>
 // Re-read before every send, so edits apply without restarting. If the server can't be reached, rows wait
 // in push-queue.lp and go out later (Influx overwrites identical points, so a resend never duplicates).
+// Rows go out every 2 s while someone watches this PC on the dashboard, and every 15 s otherwise (see agent.rs).
+// Rows are written to the queue before each upload, and waiting rows are parked there on quit, so the longer gap
+// never loses a second.
 // The CSV files stay the record of truth; this never blocks the sampler.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/push.rs -o /tmp/push && /tmp/push
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const QUEUE_CAP: u64 = 50 << 20; // 50 MB of queued rows (days of play) before new ones are dropped
 const BATCH: usize = 5000;
+
+/// Seconds between uploads, set by the dashboard's heartbeat. 2 until it says otherwise.
+static UPLOAD_SECS: AtomicU64 = AtomicU64::new(2);
+pub fn set_upload_every(secs: u64) { UPLOAD_SECS.store(clamp_secs(secs), Ordering::Relaxed) }
+fn clamp_secs(secs: u64) -> u64 { secs.clamp(2, 15) }
+fn upload_every() -> Duration { Duration::from_secs(UPLOAD_SECS.load(Ordering::Relaxed)) }
+
+/// Time to send what has piled up: the interval has passed, or there is a full batch.
+fn due(since_last: Duration, every: Duration, pending: usize) -> bool { pending >= BATCH || since_last >= every }
+
+/// How long to wait before looking again. At most 1 s, so a change from 15 s to 2 s applies at once.
+fn wait_for(since_last: Duration, every: Duration) -> Duration { every.saturating_sub(since_last).min(Duration::from_secs(1)) }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config { pub host: String, pub port: u16, pub org: String, pub bucket: String, pub token: String, pub pc: String }
@@ -111,41 +126,73 @@ impl State {
     pub fn refused(&self) -> bool { ["HTTP 4", "Authorization failed", "Server or bucket"].iter().any(|e| self.error.starts_with(e)) }
 }
 
-pub struct Pusher { tx: Sender<String>, pub state: Arc<Mutex<State>> }
+/// Rows waiting for the next upload, and the lock every change to the queue on disk takes. Shared with park(),
+/// so quitting never waits for an upload that is stuck on the network.
+#[derive(Default)]
+struct Shared { rows: Mutex<Vec<String>>, queue: Mutex<()> }
+
+pub struct Pusher { shared: Arc<Shared>, data: PathBuf, pub state: Arc<Mutex<State>> }
 
 impl Pusher {
     pub fn start(data: PathBuf, log: fn(&str)) -> Pusher {
-        let (tx, rx) = channel();
         let state: Arc<Mutex<State>> = Default::default();
-        let st = state.clone();
-        std::thread::spawn(move || run(rx, &data, &st, log));
-        Pusher { tx, state }
+        let shared: Arc<Shared> = Default::default();
+        let (st, sh, d) = (state.clone(), shared.clone(), data.clone());
+        std::thread::spawn(move || run(&sh, &d, &st, log));
+        Pusher { shared, data, state }
     }
-    pub fn send(&self, line: Option<String>) { if let Some(l) = line { let _ = self.tx.send(l); } }
+    pub fn send(&self, line: Option<String>) { if let Some(l) = line { self.shared.rows.lock().unwrap().push(l) } }
+    /// Before quitting: rows still waiting for the next upload go to the queue on disk and are sent next time.
+    pub fn park(&self) {
+        match std::fs::read_to_string(self.data.join("push.ini")).ok().and_then(|t| parse_config(&t)) {
+            Some(cfg) => park_rows(&self.shared, &self.data.join("push-queue.lp"), &cfg.pc),
+            None => self.shared.rows.lock().unwrap().clear(), // push is off: nothing to keep
+        }
+    }
 }
 
 fn queue_len(p: &Path) -> u64 { std::fs::read_to_string(p).map(|t| t.lines().count() as u64).unwrap_or(0) }
 
-fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
+/// Moves the waiting rows, tagged with the PC, to the end of the queue on disk, unless it is full.
+/// Under the queue lock from taking to writing, so park() can't return while the uploader holds rows not yet written.
+fn park_rows(shared: &Shared, queue: &Path, pc: &str) {
+    let _lock = shared.queue.lock().unwrap();
+    let rows: Vec<String> = std::mem::take(&mut *shared.rows.lock().unwrap()).iter().map(|l| with_pc(l, pc)).collect();
+    if rows.is_empty() { return }
+    let size = std::fs::metadata(queue).map(|m| m.len()).unwrap_or(0);
+    if size < QUEUE_CAP {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(queue) {
+            let _ = f.write_all((rows.join("\n") + "\n").as_bytes());
+        }
+    }
+}
+
+/// Takes the first `sent` lines off the queue. Only the uploader removes lines, and park() only appends,
+/// so the first lines are still the ones that were sent.
+fn unqueue(shared: &Shared, queue: &Path, sent: usize) {
+    if sent == 0 { return }
+    let _lock = shared.queue.lock().unwrap();
+    let Ok(now) = std::fs::read_to_string(queue) else { return };
+    let rest: Vec<&str> = now.lines().skip(sent).collect();
+    if rest.is_empty() { let _ = std::fs::remove_file(queue); } else { let _ = std::fs::write(queue, rest.join("\n") + "\n"); }
+}
+
+fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
     let (ini, queue) = (data.join("push.ini"), data.join("push-queue.lp"));
-    let mut pending: Vec<String> = Vec::new();
     let mut last_err = String::new();
     let mut next_try = Instant::now();
     let mut seen: Option<Config> = None;
     let mut works = false; // these settings have reached the server since the last failure
     let mut last_flush = Instant::now();
     loop {
-        // Rows arrive every second during a match, so flush on a 2 s clock, not on a quiet gap.
-        let wait = Duration::from_secs(2).saturating_sub(last_flush.elapsed());
-        match rx.recv_timeout(wait) {
-            Ok(l) => { pending.push(l); if pending.len() < BATCH && last_flush.elapsed() < Duration::from_secs(2) { continue } }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
+        // Rows arrive every second during a match, so flush on a clock, not on a quiet gap.
+        let every = upload_every();
+        std::thread::sleep(wait_for(last_flush.elapsed(), every));
+        if !due(last_flush.elapsed(), every, shared.rows.lock().unwrap().len()) { continue }
         last_flush = Instant::now();
         let cfg = std::fs::read_to_string(&ini).ok().and_then(|t| parse_config(&t));
         let Some(cfg) = cfg else {
-            pending.clear(); // push is off: nothing to keep
+            shared.rows.lock().unwrap().clear(); // push is off: nothing to keep
             *state.lock().unwrap() = State::default();
             seen = None;
             continue;
@@ -155,45 +202,29 @@ fn run(rx: Receiver<String>, data: &Path, state: &Mutex<State>, log: fn(&str)) {
             works = false;
             next_try = Instant::now();
         }
-        // Tag before sending or parking on disk. Rows already in the queue were tagged when they were parked.
-        for l in &mut pending { *l = with_pc(l, &cfg.pc) }
+        // On disk before anything goes out, so a quit or crash during a slow upload loses nothing.
+        park_rows(shared, &queue, &cfg.pc);
         let mut err = String::new();
-        // Older queued rows first, while the server answers; back off 30 s after a failure.
+        // Oldest first, while the server answers; back off 30 s after a failure.
         if Instant::now() >= next_try {
-            if let Ok(old) = std::fs::read_to_string(&queue) {
-                let lines: Vec<&str> = old.lines().collect();
-                let mut sent = 0;
-                for chunk in lines.chunks(BATCH) {
-                    match post(&cfg, &chunk.join("\n")) {
-                        Ok(()) | Err((false, _)) => sent += chunk.len(),
-                        Err((true, e)) => { err = e; break }
-                    }
-                }
-                if sent == lines.len() { let _ = std::fs::remove_file(&queue); }
-                else if sent > 0 { let _ = std::fs::write(&queue, lines[sent..].join("\n") + "\n"); }
-            }
-            if err.is_empty() && !pending.is_empty() {
-                match post(&cfg, &pending.join("\n")) {
-                    Ok(()) => pending.clear(),
-                    Err((false, e)) => { err = e; pending.clear() }
-                    Err((true, e)) => err = e,
+            let old = { let _lock = shared.queue.lock().unwrap(); std::fs::read_to_string(&queue).unwrap_or_default() };
+            let lines: Vec<&str> = old.lines().collect();
+            let mut sent = 0;
+            for chunk in lines.chunks(BATCH) {
+                match post(&cfg, &chunk.join("\n")) {
+                    // A refused batch won't be accepted later either, so it is dropped.
+                    Ok(()) => sent += chunk.len(),
+                    Err((false, e)) => { sent += chunk.len(); err = e }
+                    Err((true, e)) => { err = e; break }
                 }
             }
+            unqueue(shared, &queue, sent);
             // Without this, a wrong token or blocked port would look fine until the first match.
             if err.is_empty() && !works { err = test_connection(&cfg).err().unwrap_or_default() }
             works = err.is_empty();
             if !works { next_try = Instant::now() + Duration::from_secs(30) }
         } else {
             err = last_err.clone(); // still backing off: nothing new to report
-        }
-        if !pending.is_empty() { // couldn't send now: park on disk
-            let size = std::fs::metadata(&queue).map(|m| m.len()).unwrap_or(0);
-            if size < QUEUE_CAP {
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&queue) {
-                    let _ = f.write_all((pending.join("\n") + "\n").as_bytes());
-                }
-            }
-            pending.clear();
         }
         if err != last_err {
             log(&if err.is_empty() { "Live push: sending again".to_string() } else { format!("Live push failed: {err}") });
@@ -224,6 +255,74 @@ mod tests {
         assert_eq!(with_pc("hopwatch_match,game=The\\ Finals fps=1 5", "Living room"), "hopwatch_match,pc=Living\\ room,game=The\\ Finals fps=1 5");
         assert_eq!(with_pc("hopwatch_match fps=1 5", "A,b=c"), "hopwatch_match,pc=A\\,b\\=c fps=1 5");
         assert_eq!(with_pc("hopwatch_match fps=1 5", ""), "hopwatch_match fps=1 5");
+    }
+
+    #[test]
+    fn uploads_every_two_or_fifteen_seconds_and_never_waits_long_for_a_change() {
+        let (s, two, fifteen) = (Duration::from_secs, Duration::from_secs(2), Duration::from_secs(15));
+        assert!(!due(s(1), two, 1) && due(two, two, 1));
+        assert!(!due(s(14), fifteen, 14) && due(fifteen, fifteen, 15));
+        assert!(due(s(0), fifteen, BATCH)); // a full batch goes at once
+        assert!(due(s(3), two, 0)); // with nothing new, the queue is still retried and the state refreshed
+        // Watching starts 10 s into a 15 s wait: the rows go within a second.
+        assert_eq!(wait_for(s(10), fifteen), s(1));
+        assert!(due(s(10), two, 10));
+        assert_eq!(wait_for(Duration::from_millis(1500), two), Duration::from_millis(500));
+        assert_eq!(wait_for(s(20), two), s(0));
+        assert_eq!((clamp_secs(0), clamp_secs(15), clamp_secs(60)), (2, 15, 15));
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("playscope-push-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn every_second_is_kept_when_the_app_quits_during_a_stuck_upload() {
+        // A server that accepts the connection and then never answers, as a stuck upload does.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || { let held: Vec<_> = listener.incoming().collect(); drop(held) });
+        let dir = temp_dir("keep");
+        std::fs::write(dir.join("push.ini"), format!("url=http://127.0.0.1:{port}\norg=a\nbucket=b\ntoken=t\npc=Den\n")).unwrap();
+        let p = Pusher::start(dir.clone(), |_| {});
+        for n in 0..BATCH as i64 { p.send(line("s", &[], &[("n", Some(F::I(n)))], n)) } // a full batch goes at once
+        std::thread::sleep(Duration::from_millis(1500)); // now stuck sending it
+        for n in BATCH as i64..BATCH as i64 + 30 { p.send(line("s", &[], &[("n", Some(F::I(n)))], n)) }
+        let started = Instant::now();
+        p.park();
+        assert!(started.elapsed() < Duration::from_secs(1), "quitting waited for the upload");
+        let queued = std::fs::read_to_string(dir.join("push-queue.lp")).unwrap();
+        let expected: Vec<String> = (0..BATCH as i64 + 30).map(|n| format!("s,pc=Den n={n}i {n}")).collect();
+        assert_eq!(queued.lines().collect::<Vec<_>>(), expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_sent_lines_leave_the_queue() {
+        let dir = temp_dir("unqueue");
+        let (shared, queue) = (Shared::default(), dir.join("q.lp"));
+        shared.rows.lock().unwrap().extend(["a x=1 1".to_string(), "a x=2 2".to_string()]);
+        park_rows(&shared, &queue, "");
+        shared.rows.lock().unwrap().push("a x=3 3".into());
+        park_rows(&shared, &queue, "PC"); // parked while the first two were sent
+        unqueue(&shared, &queue, 2);
+        assert_eq!(std::fs::read_to_string(&queue).unwrap(), "a,pc=PC x=3 3\n");
+        unqueue(&shared, &queue, 1);
+        assert!(!queue.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rows_are_not_kept_with_uploads_off() {
+        let dir = temp_dir("off");
+        let p = Pusher::start(dir.clone(), |_| {});
+        p.send(line("m", &[], &[("x", Some(F::I(1)))], 1));
+        p.park();
+        assert!(!dir.join("push-queue.lp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
