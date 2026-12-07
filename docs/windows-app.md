@@ -34,6 +34,10 @@ The sidebar has three pages, also on **Ctrl+1**, **Ctrl+2** and **Ctrl+3**:
 - **Activity**: the last seven days on this PC: totals, each game with a square per match (green without lag spikes, amber with, grey for a play session), and every match by day.
 - **Settings**: everything below. The theme, accent, games, overlay and starting and updating apply as soon as they change. The dashboard connection, the name of this PC and the overlay shortcut wait for **Save** or **Apply**.
 
+<img src="window-activity.png" width="640" alt="The Activity page: matches, play time and average FPS for the last seven days, each game with its Steam artwork and a square per match, and recent matches by day">
+
+<img src="window-settings.png" width="640" alt="The Settings page: the dashboard connection, the name of this PC, and game detection with the switch for single-player Steam games">
+
 The bar at the bottom says whether the dashboard is connected, connecting, unreachable or not set up, and **Open dashboard** opens it. The window remembers its size and place, and the sidebar shows only its icons when the window is narrow.
 
 ## Updates

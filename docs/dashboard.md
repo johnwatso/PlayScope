@@ -78,6 +78,8 @@ Known server locations also show country flags before their names. These flags a
 
 ## Game artwork
 
+<img src="dashboard-games.png" alt="The Games page with example data: each game with its Steam icon, its averages, and FPS by recording">
+
 Steam’s square library-list icons appear in **Matches**, **Play sessions**, sessions, **Games** and **Live** when the Windows app sends a Steam app ID. Recordings from Windows apps before 0.9.0 have no Steam app ID, so they use the ID from the newest recording of the same game that has one. The Finals and Call of Duty also have the same known Steam app mappings as the Windows app, so their older recordings can show icons immediately. This lookup does not change the recording’s original ID or telemetry. Other games without a known ID, non-Steam games and games without available icons show initials. An unavailable or slow image never prevents a page from loading. The first time a game appears, its icon can take a few seconds to download; the page fills it in without a refresh.
 
 The server looks up the App Icon in Steam’s public app list, or on the game’s community page if the list doesn't have it, downloads it over HTTPS from Steam’s image service and serves it locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume and refreshed after 30 days. The icon cache and the compatibility cache for existing header-art URLs are each limited to 64 MB. A lookup that fails because Steam is busy or the server is offline is tried again after 15 minutes, and other failures after a day; cached artwork remains usable while the server is offline.
@@ -87,6 +89,8 @@ To turn artwork off and show initials instead, open the gear menu beside the PC 
 To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
 
 ## GPU and CPU graphs
+
+<img src="dashboard-gpu.png" alt="The GPU page with example data: cards for average FPS, 1% low, hotspot, power and clock, and the average FPS of each recording with the game's icon where the game changes">
 
 Choose **GPU** or **CPU** in the navigation to explore that component’s recorded metrics. Each page opens with eight cards like the Overview's, each with its recent history, and a line graph below. Choose a card, or a metric in the selector, to show its graph. Across recordings, the graph puts each recording side by side in the order played, like the card's line, with a dashed line at the card's value. Choose a point, or a recording under **Readings**, to see that recording second by second. Every other measurement is listed under the graph in groups, such as temperatures, clocks and fans, and can be chosen the same way. Overview cards open their matching graphs; the CPU temperature and power readings underneath the GPU cards open the CPU page.
 

@@ -2,7 +2,7 @@
 
 PlayScope records how your games and connection perform, and shows it on a dashboard you host yourself. A small Windows app on each gaming PC notices when you join a match and records the server, lag spikes, packet loss, frame rate and temperatures. Steam games played without an online match, such as single-player games, are recorded as play sessions. The dashboard keeps every match, with a live view and comparisons between drivers, tuning profiles and PCs. It also shows frame stutters separately from connection lag, with possible causes when the frame data supports them.
 
-<img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: the latest session's FPS by match, 30-day averages and a list of play sessions">
+<img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: 30-day averages, the latest session's FPS by match, the games played with their Steam icons, and recent sessions">
 
 You need an always-on Linux computer or Mac with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
 
@@ -29,7 +29,7 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 
 Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
 
-<img src="docs/window.png" width="640" alt="The PlayScope window during a match: FPS, ping, packet loss, the frame rate of the last two minutes, temperatures and lag spikes">
+<img src="docs/window.png" width="640" alt="The PlayScope window on Windows, ready to record: the last session's average FPS, lag spikes and matches, and the most recent game with its Steam artwork">
 
 The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity** and **Settings** in the sidebar.
 

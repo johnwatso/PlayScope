@@ -15,7 +15,7 @@ scripts/build-installer.sh   # dist/PlayScope-Setup.exe
 
 The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
 
-`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures. `docs/window.png` is one of them.
+`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures, to check a design. The pictures in `docs/` (`window.png`, `window-activity.png`, `window-settings.png`) are taken from the real app on Windows instead, so that fonts and game artwork look as they do there.
 
 `raven-src/` is [Raven](https://github.com/oscar-soirey/Raven) 0.3.1 (tag `v0.3.1`), unchanged except that the 5 MB `tools/designer/images/SplashScreenNew.psd` is left out. To update it, replace the whole folder with a newer tag, run `cargo update -p raven-gui` in `app/` and `app/preview/`, and compare the pictures from `preview-ui.sh` before and after.
 
@@ -27,7 +27,7 @@ docker build -t playscope:local .
 
 Set `PLAYSCOPE_IMAGE=playscope:local` and `AUTO_UPDATE=0` in `.env`, then run `docker compose up -d --pull never`.
 
-`python3 scripts/preview-dashboard.py` runs it with made-up matches, without Docker or a database, at `http://127.0.0.1:3070`. Add a file name to save a picture of the Overview page instead, which is how `docs/dashboard.png` is made.
+`python3 scripts/preview-dashboard.py` runs it with made-up matches, without Docker or a database, at `http://127.0.0.1:3070`. Add a file name to save a picture of the Overview page instead, which is how `docs/dashboard.png` is made, in the dark theme. `docs/dashboard-gpu.png` and `docs/dashboard-games.png` are the `#/gpu` and `#/games` pages, taken with the same Chrome options while it runs.
 
 The dashboard's pages are plain scripts in `web/static/js/`, with no build step. They share one global scope and load in the order `index.html` lists them: `core.js` first, then the charts, header and one file per page under `views/`, and `router.js` last, which starts the page. A new file needs a `<script>` line there; the server adds each file's hash to its link so browsers keep it until it changes, and the tests load the scripts from the same list.
 
