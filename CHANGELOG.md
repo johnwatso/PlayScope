@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-08
+
+PlayScope 0.12.0 redesigns the Windows app as one window, records Steam and single-player games without adding them, records game versions and NVIDIA cards' driver, fans and power limit, estimates ping for servers that ignore it, adds GPU and CPU cards and graphs, places servers outside Google Cloud and Vultr, and stops the Windows app looking like malware to antivirus software.
+
 ### 🟩 NVIDIA graphics cards
 
 - The Windows app now records NVIDIA's own driver version, such as 566.36, instead of the Windows one, so the dashboard's driver filters and **Compare → Driver** read the way NVIDIA numbers its drivers.
@@ -23,8 +27,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The window can be resized, remembers its size and place, and shows only icons in the sidebar when it is narrow. Closing it still leaves PlayScope recording in the tray.
 - New dark and light colours, with the same four accents.
 
-### 🎮 Steam games
+### 🎮 Steam and single-player games
 
+- The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off with **Record single-player Steam games** in the Windows app's **Settings → Game detection**.
+- The dashboard's **Recordings** page is now two pages: **Matches** for online matches, and **Play sessions** for everything played without one. Play sessions leave out the connection columns.
 - Steam games never need adding: each is recorded by itself, the way Steam describes it. When Steam has a game wrong, open **Change how a Steam game is recorded** in the Windows app's **Settings → Game detection**, choose the game to see what Steam lists it as and how it is recorded, and change it to **Play sessions**, **Online matches only** or **Don't record**. **Back to automatic** undoes it.
 - Adding a game by its program's name has moved under **Games from other stores**.
 - The Windows app now finds a Steam game whose program runs from outside its Steam folder, such as a game moved to another drive behind a link, by the game Steam says is running.
@@ -34,19 +40,6 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - When a game server doesn't answer ping, the Windows app now times the last network router on the way to it instead, so most servers get a ping figure. The app's window shows it with a ~, for example ~156 ms.
 - The dashboard shows these figures as estimated, with a ~ in tables and an **Estimated ?** note on server and match pages that opens a short explanation of where the number came from. They are never averaged with real pings, and don't count toward a server's connection rating. Matches recorded before this update still show **Not recorded**.
-
-### 🐛 Bug fixes
-
-- The dashboard no longer lists fans that never turned during a recording. The Windows app reports every fan connector on the motherboard, including empty ones, so recordings showed more fans than the PC has. This also tidies recordings made before this update.
-
-## 0.12.0 - 2026-12-07
-
-PlayScope 0.12.0 records single-player games and game versions, adds GPU and CPU cards and graphs, places servers outside Google Cloud and Vultr, and stops the Windows app looking like malware to antivirus software.
-
-### 🎮 Single-player games
-
-- The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off under **Single-player games** in the app's settings.
-- The dashboard's **Recordings** page is now two pages: **Matches** for online matches, and **Play sessions** for everything played without one. Play sessions leave out the connection columns.
 
 ### 🏷️ Game versions
 
@@ -91,6 +84,7 @@ PlayScope 0.12.0 records single-player games and game versions, adds GPU and CPU
 ### 🐛 Bug fixes
 
 - The dashboard shows icons for games whose Steam community page has no icon, such as Cyberpunk 2077 and Baldur's Gate 3, and tries again after 15 minutes instead of a day when Steam is busy.
+- The dashboard no longer lists fans that never turned during a recording. The Windows app reports every fan connector on the motherboard, including empty ones, so recordings showed more fans than the PC has. This also tidies recordings made before this update.
 
 ## 0.11.0 - 2026-12-06
 
