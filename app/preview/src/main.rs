@@ -92,10 +92,21 @@ fn main() {
         }
         Rcheckbox_set_checked(widget_find(window, "enabled"), 1);
         Rcheckbox_set_checked(widget_find(window, "updates"), 1);
+        Rcheckbox_set_checked(widget_find(window, "auto_play"), 1);
         show_setup(window, false);
         show_autostart(window, Some(true));
-        show_play(window, &["Cyberpunk 2077".into(), "Elden Ring".into(), "Hades II".into()], &["Microsoft Flight Simulator (Steam)".into(), "Forza Horizon 5 (forzahorizon5.exe)".into()]);
+        show_play(window, &["Counter-Strike 2".into(), "Cyberpunk 2077".into(), "Elden Ring".into(), "Hades II".into()],
+            &["Microsoft Flight Simulator · Play sessions".into(), "Cyberpunk 2077 · Not recorded".into()], &["Forza Horizon 5 (forzahorizon5.exe)".into()]);
+        show_steam_game(window, Some(3), 0, "Steam lists it as single-player, so it is recorded as play sessions.");
         save(window, &format!("{dir}/settings.tga"));
+        Rexpander_set_expanded(widget_find(window, "steam"), 1);
+        Rwidget_scroll_into_view(widget_find(window, "theme"));
+        save(window, &format!("{dir}/settings-games.tga"));
+        Rexpander_set_expanded(widget_find(window, "steam"), 0);
+        Rexpander_set_expanded(widget_find(window, "programs"), 1);
+        Rwidget_scroll_into_view(widget_find(window, "theme"));
+        save(window, &format!("{dir}/settings-other-stores.tga"));
+        Rexpander_set_expanded(widget_find(window, "programs"), 0);
         set_message(window, "Filled in from your dashboard. If http://192.168.1.10:8086 is your server, check the name of this PC and choose Save.");
         show_details(window, true);
         save(window, &format!("{dir}/settings-details.tga"));

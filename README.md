@@ -27,7 +27,7 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
 3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, and it says whether it connected.
 
-Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. For games outside Steam, choose them under **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
+Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
 
 <img src="docs/window.png" width="640" alt="The PlayScope window during a match: FPS, ping, packet loss, the frame rate of the last two minutes, temperatures and lag spikes">
 

@@ -212,7 +212,7 @@ fn cover(name: &str, width: u32, height: u32, text: u32) -> String {
           <Overlay Slot.VAlign="Top">
             <Border Name="{name}.tile" CornerRadius="6"><Spacer Width="{width}" Height="{height}"/></Border>
             <Label Name="{name}.initials" Text="" TextSize="{text}" Color="#EBEDF2" Slot.HAlign="Center" Slot.VAlign="Center"/>
-            <Image Name="{name}.art" Width="{width}" Height="{height}" CornerRadius="6" Stretch="Fill"/>
+            <Image Name="{name}.art" Width="{width}" Height="{height}" CornerRadius="6" Stretch="Cover"/>
           </Overlay>"##)
 }
 
@@ -340,7 +340,7 @@ fn overview_xml(bold: &str) -> String {
       <Border Name="overview.empty" Class="card" CornerRadius="8" Padding="20" Visibility="Collapsed">
         <VBox Spacing="6">
           <Label Text="Nothing recorded yet" TextSize="16" {bold}/>
-          <Label Text="Your matches and play sessions appear here with their frame rate and lag spikes. Online matches are found by themselves; single-player games can be chosen in Settings." TextSize="13" Class="muted" Wrap="true"/>
+          <Label Text="Your matches and play sessions appear here with their frame rate and lag spikes. Online matches and Steam games are found by themselves." TextSize="13" Class="muted" Wrap="true"/>
           <HBox Slot.Padding="0,6,0,0"><Button Text="Choose games" OnClicked="nav.settings"/></HBox>
         </VBox>
       </Border>
@@ -447,32 +447,43 @@ fn settings_xml(bold: &str) -> String {
             r#"<Button Text="Save" Style="Primary" OnClicked="settings.save" Slot.VAlign="Center"/>"#),
     ].concat();
     let games = [
-        setting("Record Steam games without an online match", "Online matches are found by themselves. Games Steam lists as single-player are recorded as play sessions. Games with both get a play session after 3 minutes in the game without a match.",
+        setting("Record single-player Steam games", "Games Steam lists as single-player are recorded as play sessions. Games with both get a play session after 3 minutes in the game without an online match. Online matches are always found by themselves.",
             r#"<Checkbox Name="auto_play" Style="Switch" OnChanged="settings.auto_play" Slot.VAlign="Center"/>"#),
         r##"
-        <Border Class="card" CornerRadius="6" Padding="16,12">
-          <VBox Spacing="8">
-            <Label Text="Other games to record as play sessions" TextSize="14"/>
-            <Label Text="A play session starts when the game is in front, and lasts until it closes." TextSize="12" Class="muted" Wrap="true"/>
-            <Label Text="Installed on Steam" TextSize="12" Slot.Padding="0,4,0,0"/>
+        <Expander Name="steam" Title="Change how a Steam game is recorded" Expanded="false">
+          <VBox Spacing="8" Slot.Padding="8,8,8,8">
+            <Label Text="Every Steam game is recorded by itself, the way Steam describes it. Choose one only to see how, or if Steam has it wrong." TextSize="12" Class="muted" Wrap="true"/>
             <HBox Spacing="8">
-              <ComboBox Name="play.steam" Searchable="true" Selected="-1" Slot.Fill="1"/>
-              <Button Text="Add" OnClicked="play.add_steam"/>
+              <ComboBox Name="steam.game" Searchable="true" Selected="-1" OnChanged="steam.pick" Slot.Fill="1"/>
+              <ComboBox Name="steam.mode" Items="Automatic|Play sessions|Online matches only|Don't record" Selected="0" OnChanged="steam.mode" Width="190"/>
             </HBox>
-            <Label Text="From Xbox, Epic or another store: the game's program, as Task Manager shows it under Details while the game runs." TextSize="12" Wrap="true" Slot.Padding="0,4,0,0"/>
+            <Label Name="steam.about" Text="" TextSize="12" Class="muted" Wrap="true"/>
+            <VBox Name="steam.changed" Spacing="8" Slot.Padding="0,4,0,0">
+              <Label Text="Changed games" TextSize="12"/>
+              <ListView Name="steam.list" Height="96"/>
+              <HBox Spacing="8">
+                <Spacer Slot.Fill="1"/>
+                <Button Text="Back to automatic" OnClicked="steam.reset"/>
+              </HBox>
+            </VBox>
+          </VBox>
+        </Expander>
+        <Expander Name="programs" Title="Games from other stores" Expanded="false">
+          <VBox Spacing="8" Slot.Padding="8,8,8,8">
+            <Label Text="Recorded as play sessions. Enter the game's program as Task Manager shows it under Details while the game runs." TextSize="12" Class="muted" Wrap="true"/>
             <HBox Spacing="8">
               <TextInput Name="play.exe" Placeholder="eldenring.exe" MaxLength="64" Height="34" Slot.Fill="1"/>
               <TextInput Name="play.name" Placeholder="Name to show" MaxLength="64" Height="34" Slot.Fill="1"/>
               <Button Text="Add" OnClicked="play.add_program"/>
             </HBox>
-            <ListView Name="play.list" Height="110"/>
+            <ListView Name="play.list" Height="80"/>
             <HBox Spacing="8">
-              <Label Name="play.none" Text="No games chosen." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
+              <Label Name="play.none" Text="No games added." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
               <Spacer Slot.Fill="1"/>
               <Button Name="play.remove" Text="Remove" OnClicked="play.remove"/>
             </HBox>
           </VBox>
-        </Border>"##.to_string(),
+        </Expander>"##.to_string(),
     ].concat();
     let appearance = [
         setting("Theme", "", r#"<ComboBox Name="theme" Items="Follow Windows|Dark|Light" Selected="0" OnChanged="settings.theme" Width="200" Slot.VAlign="Center"/>"#),
@@ -627,20 +638,36 @@ pub fn show_autostart(window: Rid, on: Option<bool>) {
     }
 }
 
-/// The Steam games to choose from, and the games chosen.
-pub fn show_play(window: Rid, steam: &[String], chosen: &[String]) {
+/// The installed Steam games to choose from, and the games recorded their own way: Steam games and other programs.
+pub fn show_play(window: Rid, steam: &[String], changed: &[String], programs: &[String]) {
     unsafe {
-        let combo = widget_find(window, "play.steam");
+        let combo = widget_find(window, "steam.game");
         Rcombo_box_clear_items(combo);
         for name in steam { Rcombo_box_add_item(combo, cstr(name).as_ptr()); }
-        Rcombo_box_set_selected(combo, -1);
         Rwidget_set_enabled(combo, (!steam.is_empty()) as i32);
+        let list = widget_find(window, "steam.list");
+        Rlist_view_clear_items(list);
+        for label in changed { Rlist_view_add_item(list, cstr(label).as_ptr()); }
+        show(widget_find(window, "steam.changed"), !changed.is_empty());
         let list = widget_find(window, "play.list");
         Rlist_view_clear_items(list);
-        for label in chosen { Rlist_view_add_item(list, cstr(label).as_ptr()); }
-        show(list, !chosen.is_empty());
-        show(widget_find(window, "play.remove"), !chosen.is_empty());
-        show(widget_find(window, "play.none"), chosen.is_empty());
+        for label in programs { Rlist_view_add_item(list, cstr(label).as_ptr()); }
+        show(list, !programs.is_empty());
+        show(widget_find(window, "play.remove"), !programs.is_empty());
+        show(widget_find(window, "play.none"), programs.is_empty());
+    }
+}
+
+/// The Steam game chosen, how it is recorded (0 Automatic, 1 Play sessions, 2 Online matches only, 3 Don't record), and why.
+pub fn show_steam_game(window: Rid, index: Option<usize>, mode: i32, about: &str) {
+    unsafe {
+        let combo = widget_find(window, "steam.game");
+        Rcombo_box_set_selected(combo, index.map_or(-1, |i| i as i32));
+        let modes = widget_find(window, "steam.mode");
+        Rcombo_box_set_selected(modes, mode);
+        Rwidget_set_enabled(modes, index.is_some() as i32);
+        set_label(widget_find(window, "steam.about"), about);
+        show(widget_find(window, "steam.about"), !about.is_empty());
     }
 }
 

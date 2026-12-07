@@ -16,6 +16,13 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The window can be resized, remembers its size and place, and shows only icons in the sidebar when it is narrow. Closing it still leaves PlayScope recording in the tray.
 - New dark and light colours, with the same four accents.
 
+### 🎮 Steam games
+
+- Steam games never need adding: each is recorded by itself, the way Steam describes it. When Steam has a game wrong, open **Change how a Steam game is recorded** in the Windows app's **Settings → Game detection**, choose the game to see what Steam lists it as and how it is recorded, and change it to **Play sessions**, **Online matches only** or **Don't record**. **Back to automatic** undoes it.
+- Adding a game by its program's name has moved under **Games from other stores**.
+- The Windows app now finds a Steam game whose program runs from outside its Steam folder, such as a game moved to another drive behind a link, by the game Steam says is running.
+- When Steam has no tall picture of a game, the Windows app uses its banner or background instead, cut to fit, rather than its initials.
+
 ### 📶 Ping
 
 - When a game server doesn't answer ping, the Windows app now times the last network router on the way to it instead, so most servers get a ping figure. The app's window shows it with a ~, for example ~156 ms.

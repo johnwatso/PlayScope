@@ -20,18 +20,38 @@ pub struct Form {
     pub hotkey: String,
     pub theme: Theme,
     pub accent: Accent,
-    /// Games recorded as play sessions while they run, instead of as online matches.
+    /// Games recorded their own way: programs of other stores as play sessions, and Steam games
+    /// as play sessions, online matches only or not at all, instead of by what Steam says they are.
     pub play: Vec<PlayGame>,
     /// Steam games are recorded by what Steam says they are: single-player ones as play sessions,
     /// games with both outside their online matches. On unless turned off.
     pub auto_play: bool,
 }
 
-/// A game chosen for play sessions: a Steam install by its app id, or a program of another store by its file name.
+/// A game recorded its own way: a Steam install by its app id, or a program of another store by its file name,
+/// always recorded as play sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayGame {
-    Steam { app: u32, name: String },
+    Steam { app: u32, name: String, mode: Mode },
     Program { exe: String, name: String },
+}
+
+/// How a Steam game is recorded, instead of by what Steam says it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A play session while it runs, whatever its network traffic.
+    Play,
+    /// Only its online matches.
+    Matches,
+    /// Nothing.
+    Ignore,
+}
+
+impl Mode {
+    fn name(self) -> &'static str { match self { Mode::Play => "play", Mode::Matches => "matches", Mode::Ignore => "ignore" } }
+    fn parse(value: &str) -> Option<Self> {
+        match value { "play" => Some(Mode::Play), "matches" => Some(Mode::Matches), "ignore" => Some(Mode::Ignore), _ => None }
+    }
 }
 
 /// More than anyone plays, and the settings file stays small.
@@ -42,6 +62,9 @@ const NOT_GAMES: &[&str] = &["steam.exe", "steamwebhelper.exe", "epicgameslaunch
     "gamingservices.exe", "xboxapp.exe", "battle.net.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe", "upc.exe",
     "galaxyclient.exe", "riotclientservices.exe", "explorer.exe", "playscope.exe", "presentmon.exe", "discord.exe", "obs64.exe",
     "chrome.exe", "msedge.exe", "firefox.exe", "taskmgr.exe", "cmd.exe", "powershell.exe"];
+
+/// A launcher, store, browser or other program that is never a game.
+pub fn not_a_game(exe: &str) -> bool { NOT_GAMES.contains(&exe.to_lowercase().as_str()) }
 
 /// For a name shown and kept in comma-separated files: one line, no commas, quotes or bars.
 fn clean_name(name: &str) -> String {
@@ -63,10 +86,16 @@ impl PlayGame {
         Ok(PlayGame::Program { exe, name })
     }
 
-    pub fn steam(app: u32, name: &str) -> Option<Self> {
+    /// A Steam game recorded as play sessions.
+    pub fn steam(app: u32, name: &str) -> Option<Self> { Self::steam_as(app, name, Mode::Play) }
+
+    pub fn steam_as(app: u32, name: &str, mode: Mode) -> Option<Self> {
         let name = clean_name(name);
-        (app > 0 && !name.is_empty()).then_some(PlayGame::Steam { app, name })
+        (app > 0 && !name.is_empty()).then_some(PlayGame::Steam { app, name, mode })
     }
+
+    /// How it is recorded. Programs of other stores are always play sessions.
+    pub fn mode(&self) -> Mode { match self { PlayGame::Steam { mode, .. } => *mode, PlayGame::Program { .. } => Mode::Play } }
 
     /// Stays the same when the name changes: what a play session remembers it was started by.
     pub fn key(&self) -> String {
@@ -86,7 +115,19 @@ impl PlayGame {
 
     /// What it is in the list of chosen games.
     pub fn label(&self) -> String {
-        match self { PlayGame::Steam { name, .. } => format!("{name} (Steam)"), PlayGame::Program { exe, name } => format!("{name} ({exe})") }
+        match self {
+            PlayGame::Steam { name, mode, .. } => format!("{name} · {}", match mode { Mode::Play => "Play sessions", Mode::Matches => "Online matches only", Mode::Ignore => "Not recorded" }),
+            PlayGame::Program { exe, name } => format!("{name} ({exe})"),
+        }
+    }
+
+    /// A `steam=` line: a Steam game recorded some other way than as play sessions.
+    /// Kept apart from `play=` so that versions before 0.13 don't record it as play sessions.
+    fn parse_steam(value: &str) -> Option<Self> {
+        let mut parts = value.splitn(3, '|');
+        let (app, mode, name) = (parts.next()?.trim().parse().ok()?, Mode::parse(parts.next()?.trim())?, parts.next().unwrap_or(""));
+        if mode == Mode::Play { return None }
+        Self::steam_as(app, name, mode)
     }
 
     fn parse(value: &str) -> Option<Self> {
@@ -99,7 +140,11 @@ impl PlayGame {
     }
 
     fn serialize(&self) -> String {
-        match self { PlayGame::Steam { app, name } => format!("steam|{app}|{name}"), PlayGame::Program { exe, name } => format!("exe|{exe}|{name}") }
+        match self {
+            PlayGame::Steam { app, name, mode: Mode::Play } => format!("play=steam|{app}|{name}"),
+            PlayGame::Steam { app, name, mode } => format!("steam={app}|{}|{name}", mode.name()),
+            PlayGame::Program { exe, name } => format!("play=exe|{exe}|{name}"),
+        }
     }
 }
 
@@ -140,6 +185,7 @@ impl Form {
                 "accent" => f.accent = Accent::parse(value),
                 "pc" if !value.is_empty() => f.pc = value.into(),
                 "play" => if let Some(game) = PlayGame::parse(value) { let _ = add_play(&mut f.play, game); },
+                "steam" => if let Some(game) = PlayGame::parse_steam(value) { let _ = add_play(&mut f.play, game); },
                 _ => {},
             }
         }
@@ -202,7 +248,7 @@ impl Form {
     fn serialize(&self, enabled: bool) -> String {
         format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\nauto_play={}\r\n",
             self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name(), self.auto_play)
-            + &self.play.iter().map(|g| format!("play={}\r\n", g.serialize())).collect::<String>()
+            + &self.play.iter().map(|g| format!("{}\r\n", g.serialize())).collect::<String>()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -395,7 +441,17 @@ mod tests {
         assert_eq!(back.play[1], PlayGame::Program { exe: "eldenring.exe".into(), name: "eldenring".into() });
         assert_eq!(back.play[2].name(), "Flight Sim 2024");
         assert_eq!((back.play[0].key(), back.play[1].key()), ("steam:1250410".to_string(), "exe:eldenring.exe".to_string()));
-        assert_eq!(back.play[0].label(), "Microsoft Flight Simulator (Steam)");
+        assert_eq!(back.play[0].label(), "Microsoft Flight Simulator · Play sessions");
+        // Steam games recorded some other way keep their own lines, which older versions skip.
+        let mut more = play.clone();
+        add_play(&mut more, PlayGame::steam_as(730, "Counter-Strike 2", Mode::Matches).unwrap()).unwrap();
+        add_play(&mut more, PlayGame::steam_as(1091500, "Cyberpunk 2077", Mode::Ignore).unwrap()).unwrap();
+        let text = Form { play: more.clone(), ..valid() }.serialize(true);
+        assert!(text.contains("steam=730|matches|Counter-Strike 2\r\n") && text.contains("steam=1091500|ignore|Cyberpunk 2077\r\n"));
+        assert!(text.contains("play=steam|1250410|Microsoft Flight Simulator\r\n"));
+        assert_eq!(Form::parse(&text).play, more);
+        assert_eq!(Form::parse(&text).play[4].mode(), Mode::Ignore);
+        assert_eq!(Form::parse("steam=730|play|X\nsteam=730|other|X\nsteam=0|matches|X\nsteam=730|matches|\n").play, []);
         // Old files have none, and broken lines are left out.
         assert!(Form::parse("url=http://server:8086\n").play.is_empty());
         assert_eq!(Form::parse("play=steam|0|Zero\nplay=steam|x|X\nplay=exe|steam.exe|Steam\nplay=other|1|A\nplay=exe|a.exe|A\n").play,
@@ -405,6 +461,7 @@ mod tests {
             assert!(PlayGame::program(exe, "").is_err(), "{exe}");
         }
         assert!(PlayGame::steam(10, " , ").is_none());
+        assert!(not_a_game("Chrome.exe") && not_a_game("steam.exe") && !not_a_game("eldenring.exe"));
         let mut full: Vec<PlayGame> = (1..=PLAY_GAMES as u32).map(|n| PlayGame::steam(n, "G").unwrap()).collect();
         assert!(add_play(&mut full, PlayGame::steam(9999, "G").unwrap()).is_err());
     }

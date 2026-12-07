@@ -47,9 +47,10 @@ Updates are signed, and one that has been changed is refused. The check contacts
 ## Which games are recorded
 
 - Steam games are found from Steam's files on your PC, including other drives. No Steam login or internet lookup is needed.
-- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added under **Settings → Game detection**.
+- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added under **Settings → Game detection → Games from other stores**.
 - A match starts after three seconds of at least 20 packets a second over public UDP.
-- Steam games without an online match are recorded as play sessions, as described below. Games outside Steam can be chosen for that.
+- Steam games without an online match are recorded as play sessions, as described below. Games outside Steam can be added for that.
+- A Steam game is found by the folder its program runs from. If its program runs from somewhere else, such as a game moved to another drive behind a link, it is found by the game Steam says it is running, when Steam or that game's own folder started the program.
 - A launcher or tool inside a game's folder can be recorded as that game.
 
 ### Single-player games
@@ -60,11 +61,20 @@ Steam lists each game's modes in its store categories, and keeps a copy in its f
 - **Online multiplayer only**: online matches, as before.
 - **Both**, or no categories listed: online matches are recorded as usual. After 3 minutes in the game without a match, a play session starts, and it ends when a match starts. A play session cut short by a match is kept only if it lasted 2 minutes, so lobbies and matchmaking don't add short sessions.
 
-To record only online matches and the games you choose, turn off **Record Steam games without an online match** in **Settings → Game detection**. It applies at once. If Steam's files can't be read, Steam games are treated as having both.
+To record only online matches and the games you choose, turn off **Record single-player Steam games** in **Settings → Game detection**. It applies at once. If Steam's files can't be read, Steam games are treated as having both.
 
-To record a game outside Steam, or a Steam game that isn't recorded the way you want, in **Settings → Game detection**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. The list applies at once. Select an entry and choose **Remove** to stop recording it this way.
+Nothing needs adding: every installed Steam game is recorded this way by itself. To see how a game is recorded, or to change it when Steam has it wrong, open **Change how a Steam game is recorded** in **Settings → Game detection** and choose the game. PlayScope says what Steam lists it as, and how it is recorded because of that. To change it, choose:
 
-A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game is removed from the list, or another game PlayScope records is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
+- **Automatic**: the way Steam describes it, as above.
+- **Play sessions**: a play session while it runs, whatever its network traffic.
+- **Online matches only**: no play sessions.
+- **Don't record**: nothing, not even online matches. The overlay still shows over it.
+
+The choice applies at once, and changed games are listed under **Changed games**. Select one and choose **Back to automatic** to undo it. Versions before 0.13 read only the games set to **Play sessions**.
+
+To record a game from Xbox, Epic or another store as play sessions, open **Games from other stores**, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Select an entry and choose **Remove** to stop recording it.
+
+A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game's choice changes, or another game PlayScope records is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
 
 Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping, packet-loss statistics or server rating. The app keeps them in recent history even without a dashboard; when connected, the dashboard’s **Play sessions** page shows them.
 

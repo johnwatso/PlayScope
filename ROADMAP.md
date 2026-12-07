@@ -10,6 +10,7 @@ Implemented on `main`, not yet in a published release.
 - ~~**Stutter detection:** frame-level counts and likely causes, match timelines and comparisons, with older slow-second estimates shown separately.~~
 - ~~**Single-player games:** opt-in play sessions for Steam and explicitly added games from other stores, with performance data and no network ratings.~~
 - ~~**Game thumbnails:** Steam artwork cached by the server for recordings, sessions, Games and Live, with a setting to disable it and initials as a fallback.~~
+- ~~**A better-looking Windows app:** one resizable window with Overview, Activity and Settings pages, which remembers its size and position.~~
 
 ## Planned
 
@@ -51,9 +52,14 @@ The Windows app has an optional overlay of its own, with CPU, GPU and FPS.
 - Add 1% low, ping and packet loss, with a choice of what appears, where and how big.
 - It can't show over games in exclusive full screen. Programs that can, such as RTSS, hook into the game to draw, so PlayScope won't use them.
 
-### A better-looking Windows app
+### Games from other stores
 
-Improve the design of the main window, settings and first-time setup. The main window is a fixed size today, so look at resizing and high-DPI screens as well.
+Find games from Xbox and Game Pass, Epic, GOG, EA and Battle.net by themselves, so they don't have to be added by their program's name. Steam games are found today.
+
+- Windows keeps its own list of the programs it recognises as games, whatever the store. Read that first.
+- Read the stores' own install records too: Epic's manifests, GOG's registry entries and the Xbox game folders. Nothing is looked up online.
+- These stores don't say whether a game is single-player, so record their games like Steam games that have both: online matches as usual, and a play session after 3 minutes without one.
+- Read the games added to Steam from elsewhere, such as emulators, with their names and artwork.
 
 ### Linux
 

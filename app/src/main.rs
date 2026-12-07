@@ -55,16 +55,56 @@ fn process_names() -> HashMap<u32, String> {
         if snap == INVALID_HANDLE_VALUE { return HashMap::new() }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = HashMap::new();
+        let (mut found, mut parents) = (HashMap::new(), HashMap::new());
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             found.insert(e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len]));
+            parents.insert(e.th32ProcessID, e.th32ParentProcessID);
             ok = Process32NextW(snap, &mut e);
         }
         CloseHandle(snap);
+        *PARENTS.lock().unwrap() = Some(parents);
         found
     }
+}
+
+/// The process that started each one, from the last list of processes. A parent can have exited, and its number reused.
+static PARENTS: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
+
+/// The Steam game a process belongs to, and its app id: by the folder it runs from, or else by the game Steam says
+/// it is running, when Steam or that game's own folder started the process. That covers a game moved to another
+/// drive behind a link, and a program a game's launcher starts from outside its folder.
+fn steam_game<'a>(pid: u32, processes: &HashMap<u32, String>, steam: &'a steam::Catalog) -> Option<(&'a str, Option<u32>)> {
+    if let Some(found) = steam::process_path(pid).and_then(|path| steam.app_for_path(&path)) { return Some(found) }
+    let (name, app) = steam.running()?;
+    let exe = processes.get(&pid)?.to_lowercase();
+    // Steam's own windows and its overlay are started by Steam too, and a game can open a browser or another app.
+    if exe.starts_with("steam") || exe.starts_with("gameoverlay") || steam::is_tool(&exe) || settings::not_a_game(&exe) { return None }
+    // Those are installed for everyone or for the user, or are part of Windows; a game Steam moved is not.
+    let path = steam::process_path(pid)?.to_string_lossy().to_lowercase();
+    let installed = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "WINDIR", "LOCALAPPDATA", "APPDATA"].iter()
+        .filter_map(|var| std::env::var(var).ok()).filter(|dir| !dir.is_empty())
+        .any(|dir| path.starts_with(&(dir.to_lowercase().trim_end_matches('\\').to_string() + "\\")));
+    if installed { return None }
+    let parents = PARENTS.lock().unwrap();
+    let mut at = pid;
+    for _ in 0..4 {
+        let parent = *parents.as_ref()?.get(&at)?;
+        if parent == 0 || parent == at { return None }
+        let by_steam = processes.get(&parent).is_some_and(|e| e.eq_ignore_ascii_case("steam.exe"));
+        if by_steam || steam::process_path(parent).and_then(|p| steam.app_for_path(&p)).is_some_and(|(_, a)| a == Some(app)) {
+            return Some((name, Some(app)))
+        }
+        at = parent;
+    }
+    None
+}
+
+/// How the settings say a Steam game is recorded, if they say.
+fn steam_mode(app: Option<u32>, choices: &[settings::PlayGame]) -> Option<settings::Mode> {
+    let app = app?;
+    choices.iter().find(|c| matches!(c, settings::PlayGame::Steam { app: a, .. } if *a == app)).map(|c| c.mode())
 }
 
 // ---------- capture (ETW kernel network events) ----------
@@ -391,7 +431,7 @@ fn log_line(line: &str) {
 fn game_of(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog) -> Option<String> {
     // Preserve historical names and support non-Steam Finals/COD installations.
     processes.get(&pid).and_then(|exe| game_for(exe)).map(str::to_owned)
-        .or_else(|| steam::process_path(pid).as_deref().and_then(|path| steam.game_for_path(path)).map(str::to_owned))
+        .or_else(|| steam_game(pid, processes, steam).map(|(name, _)| name.to_owned()))
 }
 
 fn readings(fps: Option<f64>, sensors: &HashMap<String, f64>) -> overlay::Readings {
@@ -458,19 +498,17 @@ static PLAY_CHOICES: Mutex<Vec<settings::PlayGame>> = Mutex::new(Vec::new());
 fn choice_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog, choices: &[settings::PlayGame]) -> Option<(week::Playing, bool)> {
     let exe = processes.get(&pid)?;
     let lower = exe.to_lowercase();
-    let path = || steam::process_path(pid);
     for choice in choices {
         if let settings::PlayGame::Program { exe: wanted, name } = choice {
             if *wanted == lower {
-                let steam_app = path().and_then(|p| steam.app_for_path(&p).and_then(|g| g.1));
+                let steam_app = steam_game(pid, processes, steam).and_then(|g| g.1);
                 return Some((week::Playing { pid, exe: exe.clone(), game: name.clone(), steam_app, choice: choice.key() }, false))
             }
         }
     }
-    if !choices.iter().any(|c| matches!(c, settings::PlayGame::Steam { .. })) { return None }
-    let path = path()?;
-    let (game, app) = steam.app_for_path(&path)?;
-    let choice = choices.iter().find(|c| matches!(c, settings::PlayGame::Steam { app: a, .. } if Some(*a) == app))?;
+    if !choices.iter().any(|c| matches!(c, settings::PlayGame::Steam { mode: settings::Mode::Play, .. })) { return None }
+    let (game, app) = steam_game(pid, processes, steam)?;
+    let choice = choices.iter().find(|c| matches!(c, settings::PlayGame::Steam { app: a, mode: settings::Mode::Play, .. } if Some(*a) == app))?;
     Some((week::Playing { pid, exe: exe.clone(), game: game.into(), steam_app: app, choice: choice.key() }, steam::is_tool(&lower)))
 }
 
@@ -483,11 +521,13 @@ const MIXED_QUIET: Duration = Duration::from_secs(180);
 const MIXED_SHORTEST: u64 = 120;
 
 /// The Steam game a process is, to be recorded by itself, and what Steam says it is. None for online-only games and tools.
-fn auto_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog) -> Option<(week::Playing, steam::Kind)> {
+/// A game the settings record some other way isn't.
+fn auto_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog, choices: &[settings::PlayGame]) -> Option<(week::Playing, steam::Kind)> {
     if !AUTO_PLAY.load(Ordering::Relaxed) { return None }
     let exe = processes.get(&pid)?;
     if steam::is_tool(exe) { return None }
-    let (name, app) = steam.app_for_path(&steam::process_path(pid)?)?;
+    let (name, app) = steam_game(pid, processes, steam)?;
+    if steam_mode(app, choices).is_some() { return None }
     let app = app?;
     let kind = steam.kind(app).filter(|k| *k != steam::Kind::Online)?;
     // The name its matches have, so both are the same game on the dashboard.
@@ -571,7 +611,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         let front_pid = overlay::front_process();
         let mut front = choice_for(front_pid, &processes, &steam, &choices).filter(|(_, tool)| !tool).map(|(game, _)| game);
         if front.is_none() {
-            if let Some((p, kind)) = auto_for(front_pid, &processes, &steam) {
+            if let Some((p, kind)) = auto_for(front_pid, &processes, &steam, &choices) {
                 let in_match = current.as_ref().is_some_and(|m| !m.play && m.game == p.game);
                 if in_match || mixed_quiet.map_or(true, |(pid, _)| pid != p.pid) { mixed_quiet = Some((p.pid, Instant::now())) }
                 if kind == steam::Kind::Solo || mixed_quiet.is_some_and(|(_, t)| t.elapsed() >= MIXED_QUIET) { front = Some(p) }
@@ -579,7 +619,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         }
         let auto_on = AUTO_PLAY.load(Ordering::Relaxed);
         let changes = play.step(front, |pid, exe| processes.get(&pid).is_some_and(|e| e == exe),
-            |key| choices.iter().any(|c| c.key() == key) || (auto_on && key.starts_with("auto:")));
+            // A game whose choice is no longer play sessions ends its session, as does an automatic one the settings now cover.
+            |key| choices.iter().any(|c| c.key() == key && c.mode() == settings::Mode::Play)
+                || (auto_on && key.strip_prefix("auto:").and_then(|app| app.parse().ok()).is_some_and(|app| steam_mode(Some(app), &choices).is_none())));
         let mut this_second = None;
         // Cache only within this sample: PIDs can be reused after a game exits,
         // and a previously unknown process can become identifiable after a catalog refresh.
@@ -591,8 +633,10 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             let pkts = rx + tx;
             // Chosen games and single-player ones are recorded as play sessions, so their traffic never makes a match.
             let game = names.entry(k.pid).or_insert_with(|| {
-                let solo = || auto_for(k.pid, &processes, &steam).is_some_and(|(_, kind)| kind == steam::Kind::Solo);
-                if choice_for(k.pid, &processes, &steam, &choices).is_some() || solo() { None } else { game_of(k.pid, &processes, &steam) }
+                let solo = || auto_for(k.pid, &processes, &steam, &choices).is_some_and(|(_, kind)| kind == steam::Kind::Solo);
+                // A game the settings say not to record makes no match either.
+                let ignored = || steam_game(k.pid, &processes, &steam).is_some_and(|(_, app)| steam_mode(app, &choices) == Some(settings::Mode::Ignore));
+                if choice_for(k.pid, &processes, &steam, &choices).is_some() || solo() || ignored() { None } else { game_of(k.pid, &processes, &steam) }
             }).clone();
             if let Some(g) = game {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
@@ -1050,23 +1094,70 @@ fn switch_overlay(on: bool) {
     }
 }
 
-/// The installed Steam games offered in Settings, in the order shown.
-static STEAM_GAMES: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
-/// The chosen games, in the order the list shows them.
-static PLAY_SHOWN: Mutex<Vec<settings::PlayGame>> = Mutex::new(Vec::new());
+/// The installed Steam games offered in Settings, in the order shown, with what Steam says each is.
+static STEAM_GAMES: Mutex<Vec<(u32, String, Option<steam::Kind>)>> = Mutex::new(Vec::new());
+/// The Steam game chosen in Settings.
+static STEAM_PICKED: Mutex<Option<u32>> = Mutex::new(None);
+/// The Steam games recorded their own way, and the programs of other stores, in the order their lists show them.
+static PLAY_SHOWN: Mutex<(Vec<settings::PlayGame>, Vec<settings::PlayGame>)> = Mutex::new((Vec::new(), Vec::new()));
+
+const MODES: [Option<settings::Mode>; 4] = [None, Some(settings::Mode::Play), Some(settings::Mode::Matches), Some(settings::Mode::Ignore)];
 
 fn fill_play(play: &[settings::PlayGame]) {
     let mut steam = steam::Catalog::default();
     steam.refresh();
-    let offered: Vec<(u32, String)> = steam.installed().into_iter()
-        .filter(|(app, _)| !play.iter().any(|g| matches!(g, settings::PlayGame::Steam { app: a, .. } if a == app))).collect();
-    let names: Vec<String> = offered.iter().map(|g| g.1.clone()).collect();
-    ui::show_play(settings_window(), &names, &play.iter().map(|g| g.label()).collect::<Vec<_>>());
+    let offered: Vec<(u32, String, Option<steam::Kind>)> = steam.installed().into_iter().map(|(app, name)| (app, name, steam.kind(app))).collect();
+    let (changed, programs): (Vec<_>, Vec<_>) = play.iter().cloned().partition(|g| matches!(g, settings::PlayGame::Steam { .. }));
+    let labels = |list: &[settings::PlayGame]| list.iter().map(|g| g.label()).collect::<Vec<_>>();
+    ui::show_play(settings_window(), &offered.iter().map(|g| g.1.clone()).collect::<Vec<_>>(), &labels(&changed), &labels(&programs));
     *STEAM_GAMES.lock().unwrap() = offered;
-    *PLAY_SHOWN.lock().unwrap() = play.to_vec();
+    *PLAY_SHOWN.lock().unwrap() = (changed, programs);
+    show_steam_game(play);
 }
 
-/// Adding or removing a game works at once, like the overlay's switch.
+/// What Steam says a game is, and so how it is recorded when left to Steam.
+fn steam_about(kind: Option<steam::Kind>, auto: bool) -> &'static str {
+    match (kind, auto) {
+        (None, _) => "Steam doesn't list it as a game, so only its online matches are recorded.",
+        (Some(steam::Kind::Online), _) => "Steam lists it as online multiplayer, so its online matches are recorded.",
+        (Some(steam::Kind::Solo), true) => "Steam lists it as single-player, so it is recorded as play sessions.",
+        (Some(steam::Kind::Solo), false) => "Steam lists it as single-player. With single-player Steam games turned off, only online matches are recorded.",
+        (Some(steam::Kind::Mixed), true) => "Steam lists it as both single-player and online, or doesn't say. Online matches are recorded, and a play session after 3 minutes in the game without one.",
+        (Some(steam::Kind::Mixed), false) => "Steam lists it as both single-player and online, or doesn't say. With single-player Steam games turned off, only online matches are recorded.",
+    }
+}
+
+fn steam_said(kind: Option<steam::Kind>) -> &'static str {
+    match kind {
+        None => "Steam doesn't list it as a game.",
+        Some(steam::Kind::Online) => "Steam lists it as online multiplayer.",
+        Some(steam::Kind::Solo) => "Steam lists it as single-player.",
+        Some(steam::Kind::Mixed) => "Steam lists it as both single-player and online, or doesn't say.",
+    }
+}
+
+/// The chosen Steam game, how it is recorded, and why.
+fn show_steam_game(play: &[settings::PlayGame]) {
+    let picked = *STEAM_PICKED.lock().unwrap();
+    let games = STEAM_GAMES.lock().unwrap();
+    let Some((index, (app, _, kind))) = picked.and_then(|app| games.iter().enumerate().find(|(_, g)| g.0 == app)) else {
+        FILLING.store(true, Ordering::Relaxed);
+        ui::show_steam_game(settings_window(), None, 0, "");
+        FILLING.store(false, Ordering::Relaxed);
+        return
+    };
+    let mode = steam_mode(Some(*app), play);
+    let about = match mode {
+        None => steam_about(*kind, AUTO_PLAY.load(Ordering::Relaxed)).to_string(),
+        Some(_) => format!("{} Your choice is used instead.", steam_said(*kind)),
+    };
+    let position = MODES.iter().position(|m| *m == mode).unwrap_or(0) as i32;
+    FILLING.store(true, Ordering::Relaxed);
+    ui::show_steam_game(settings_window(), Some(index), position, &about);
+    FILLING.store(false, Ordering::Relaxed);
+}
+
+/// Changing a game works at once, like the overlay's switch.
 fn change_play(change: impl FnOnce(&mut Vec<settings::PlayGame>) -> Result<String, String>) -> bool {
     let mut message = String::new();
     let result = change_saved(|form| { message = change(&mut form.play)?; Ok(()) });
@@ -1076,23 +1167,56 @@ fn change_play(change: impl FnOnce(&mut Vec<settings::PlayGame>) -> Result<Strin
             fill_play(&form.play);
             settings_message(&message);
         }
-        Err(error) => settings_message(error),
+        Err(error) => {
+            // The choice shown goes back to the one saved.
+            fill_play(&PLAY_CHOICES.lock().unwrap().clone());
+            settings_message(error)
+        }
     }
     result.is_ok()
+}
+
+fn pick_steam_game() {
+    if FILLING.load(Ordering::Relaxed) { return }
+    let index = unsafe { Rcombo_box_get_selected(widget_find(settings_window(), "steam.game")) };
+    let app = usize::try_from(index).ok().and_then(|i| STEAM_GAMES.lock().unwrap().get(i).map(|g| g.0));
+    *STEAM_PICKED.lock().unwrap() = app;
+    show_steam_game(&PLAY_CHOICES.lock().unwrap().clone());
+}
+
+fn set_steam_mode() {
+    if FILLING.load(Ordering::Relaxed) { return }
+    let Some(app) = *STEAM_PICKED.lock().unwrap() else { settings_message("Choose a Steam game first."); return };
+    let Some(name) = STEAM_GAMES.lock().unwrap().iter().find(|g| g.0 == app).map(|g| g.1.clone()) else { return };
+    let index = unsafe { Rcombo_box_get_selected(widget_find(settings_window(), "steam.mode")) };
+    let Some(mode) = usize::try_from(index).ok().and_then(|i| MODES.get(i).copied()) else { return };
+    let _ = change_play(|list| {
+        list.retain(|g| !matches!(g, settings::PlayGame::Steam { app: a, .. } if *a == app));
+        let Some(mode) = mode else { return Ok(format!("{name} is recorded the way Steam describes it again.")) };
+        let game = settings::PlayGame::steam_as(app, &name, mode).ok_or("That game can't be chosen.")?;
+        settings::add_play(list, game)?;
+        Ok(match mode {
+            settings::Mode::Play => format!("{name} is recorded as play sessions from now on, starting the next time it is in front."),
+            settings::Mode::Matches => format!("Only {name}'s online matches are recorded from now on."),
+            settings::Mode::Ignore => format!("{name} isn't recorded from now on."),
+        })
+    });
+}
+
+fn reset_steam_game() {
+    let index = unsafe { Rlist_view_get_selected(widget_find(settings_window(), "steam.list")) };
+    let Some(chosen) = usize::try_from(index).ok().and_then(|i| PLAY_SHOWN.lock().unwrap().0.get(i).cloned()) else { settings_message("Choose a game in the list first."); return };
+    // The saved list can have changed since it was shown, so the game is found again by what it is.
+    let _ = change_play(|list| {
+        let Some(index) = list.iter().position(|g| g.same(&chosen)) else { return Err(format!("{} was already set back.", chosen.name())) };
+        let game = list.remove(index);
+        Ok(format!("{} is recorded the way Steam describes it again.", game.name()))
+    });
 }
 
 fn add_play(game: settings::PlayGame) -> bool {
     let name = game.name().to_string();
     change_play(|list| settings::add_play(list, game).map(|_| format!("{name} is recorded as play sessions from now on, starting the next time it is in front.")))
-}
-
-fn add_steam_game() {
-    let index = unsafe { Rcombo_box_get_selected(widget_find(settings_window(), "play.steam")) };
-    let chosen = usize::try_from(index).ok().and_then(|i| STEAM_GAMES.lock().unwrap().get(i).cloned());
-    match chosen.and_then(|(app, name)| settings::PlayGame::steam(app, &name)) {
-        Some(game) => { add_play(game); }
-        None => settings_message("Choose a Steam game first."),
-    }
 }
 
 fn add_program_game() {
@@ -1106,7 +1230,7 @@ fn add_program_game() {
 
 fn remove_play_game() {
     let index = unsafe { Rlist_view_get_selected(widget_find(settings_window(), "play.list")) };
-    let Some(chosen) = usize::try_from(index).ok().and_then(|i| PLAY_SHOWN.lock().unwrap().get(i).cloned()) else { settings_message("Choose a game in the list first."); return };
+    let Some(chosen) = usize::try_from(index).ok().and_then(|i| PLAY_SHOWN.lock().unwrap().1.get(i).cloned()) else { settings_message("Choose a game in the list first."); return };
     // The saved list can have changed since it was shown, so the game is found again by what it is.
     let _ = change_play(|list| {
         let Some(index) = list.iter().position(|g| g.same(&chosen)) else { return Err(format!("{} was already removed.", chosen.name())) };
@@ -1478,7 +1602,12 @@ fn main() {
         // Switches and lists that apply at once.
         action_bind("settings.theme", |_, _| { let theme = chosen("theme", &Theme::ALL); apply_setting(|f| f.theme = theme) });
         action_bind("settings.accent", |_, _| { let accent = chosen("accent", &Accent::ALL); apply_setting(|f| f.accent = accent) });
-        action_bind("settings.auto_play", |_, _| { let on = checked("auto_play"); apply_setting(|f| f.auto_play = on) });
+        action_bind("settings.auto_play", |_, _| {
+            let on = checked("auto_play");
+            apply_setting(|f| f.auto_play = on);
+            AUTO_PLAY.store(checked("auto_play"), Ordering::Relaxed);
+            show_steam_game(&PLAY_CHOICES.lock().unwrap().clone());
+        });
         action_bind("settings.updates", |_, _| { let on = checked("updates"); apply_setting(|f| f.updates = on) });
         action_bind("settings.hotkey", |_, _| apply_hotkey());
         action_bind("settings.autostart", |_, _| if !FILLING.load(Ordering::Relaxed) {
@@ -1487,7 +1616,9 @@ fn main() {
         action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
         action_bind("setup.skip", |_, _| skip_setup());
         action_bind("fps.fix", |_, _| fix_fps());
-        action_bind("play.add_steam", |_, _| add_steam_game());
+        action_bind("steam.pick", |_, _| pick_steam_game());
+        action_bind("steam.mode", |_, _| set_steam_mode());
+        action_bind("steam.reset", |_, _| reset_steam_game());
         action_bind("play.add_program", |_, _| add_program_game());
         action_bind("play.remove", |_, _| remove_play_game());
         if !exe_dir().join("PresentMon.exe").exists() {

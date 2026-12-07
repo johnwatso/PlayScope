@@ -155,10 +155,12 @@ pub struct Catalog {
     refreshed: Option<Instant>,
     kinds: HashMap<u32, Option<Kind>>, // None: Steam says it isn't a game
     kinds_read: Option<(Instant, Option<SystemTime>)>, // when Steam's app cache was last read, and its time then
+    running: Option<u32>, // the game Steam says it is running
 }
 
 impl Catalog {
     pub fn refresh(&mut self) {
+        self.running = running_app();
         if self.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) { return }
         self.load(&steam_roots());
         self.refreshed = Some(Instant::now());
@@ -206,6 +208,12 @@ impl Catalog {
         self.roots = roots.to_vec();
     }
 
+    /// The game Steam says it is running, if it is installed: its name and app id.
+    pub fn running(&self) -> Option<(&str, u32)> {
+        let app = self.running?;
+        self.games.iter().find(|g| app_number(&g.app) == Some(app)).map(|g| (g.name.as_str(), app))
+    }
+
     /// The game's Steam app id, by the name PlayScope records it under. Never 0.
     pub fn app_id(&self, game: &str) -> Option<u32> {
         match game {
@@ -227,21 +235,28 @@ impl Catalog {
         list
     }
 
-    /// The tall picture Steam keeps of a game for its library, if it has one. Nothing is downloaded.
+    /// A picture Steam keeps of a game for its library, if it has one: the tall one, or else its wide banner or
+    /// background, which is cut to fit. Steam saves them as the library shows each game. Nothing is downloaded.
     pub fn artwork(&self, game: &str) -> Option<PathBuf> {
         let app = self.app_id(game)?.to_string();
-        self.roots.iter().find_map(|root| {
+        let folders: Vec<(PathBuf, Vec<PathBuf>)> = self.roots.iter().map(|root| {
             let cache = root.join("appcache/librarycache");
             let folder = cache.join(&app);
             let inside = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir());
-            // Steam has moved and renamed these over the years.
-            std::iter::once(folder.clone()).chain(inside)
-                .flat_map(|dir| [dir.join("library_capsule.jpg"), dir.join("library_600x900.jpg")])
-                .chain(Some(cache.join(format!("{app}_library_600x900.jpg"))))
+            let dirs = std::iter::once(folder.clone()).chain(inside).collect();
+            (cache, dirs)
+        }).collect();
+        // Steam has moved and renamed these over the years.
+        let kinds: [(&[&str], &str); 3] = [(&["library_capsule.jpg", "library_600x900.jpg"], "library_600x900.jpg"),
+            (&["header.jpg"], "header.jpg"), (&["library_hero.jpg"], "library_hero.jpg")];
+        kinds.iter().find_map(|(names, old)| folders.iter().find_map(|(cache, dirs)| {
+            dirs.iter().flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+                .chain(Some(cache.join(format!("{app}_{old}"))))
                 .find(|file| file.is_file())
-        })
+        }))
     }
 
+    #[cfg(test)]
     pub fn game_for_path(&self, exe: &Path) -> Option<&str> {
         self.install_for_path(exe).map(|g| g.name.as_str())
     }
@@ -435,6 +450,22 @@ fn steam_roots() -> Vec<PathBuf> {
 
 #[cfg(not(windows))]
 fn steam_roots() -> Vec<PathBuf> { Vec::new() }
+
+/// The game Steam says it is running: Steam writes its app id while a game it started runs, and 0 otherwise.
+#[cfg(windows)]
+fn running_app() -> Option<u32> {
+    use windows_sys::Win32::System::Registry::*;
+    let subkey: Vec<u16> = r"Software\Valve\Steam".encode_utf16().chain(Some(0)).collect();
+    let value: Vec<u16> = "RunningAppID".encode_utf16().chain(Some(0)).collect();
+    let (mut app, mut size) = (0u32, 4u32);
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, subkey.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut app as *mut u32).cast(), &mut size)
+    };
+    (result == 0 && app > 0).then_some(app)
+}
+
+#[cfg(not(windows))]
+fn running_app() -> Option<u32> { None }
 
 /// A version as a program's file states it, tidied: "1, 2, 0, 5" becomes "1.2.0.5". None if it is empty or all zeros.
 pub fn clean_version(text: &str) -> Option<String> {
@@ -690,6 +721,15 @@ mod tests {
             assert_eq!(catalog.artwork(name), Some(cache.join(file)));
         }
         assert_eq!((catalog.artwork("Bad"), catalog.artwork("Not installed")), (None, None));
+        // Without a tall picture, the banner, then the background, wherever each is.
+        std::fs::create_dir_all(cache.join("20/a1")).unwrap();
+        let game20 = Catalog { games: vec![game("Banner", "20")], roots: vec![root.clone()], ..Default::default() };
+        std::fs::write(cache.join("20/a1/library_hero.jpg"), "x").unwrap();
+        assert_eq!(game20.artwork("Banner"), Some(cache.join("20/a1/library_hero.jpg")));
+        std::fs::write(cache.join("20_header.jpg"), "x").unwrap();
+        assert_eq!(game20.artwork("Banner"), Some(cache.join("20_header.jpg")));
+        std::fs::write(cache.join("20/library_600x900.jpg"), "x").unwrap();
+        assert_eq!(game20.artwork("Banner"), Some(cache.join("20/library_600x900.jpg")));
         std::fs::remove_dir_all(root).unwrap();
     }
 
