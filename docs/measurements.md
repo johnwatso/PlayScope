@@ -105,6 +105,8 @@ The dashboard works out each match's profile from the graphics card settings the
 | overclock + undervolt | both |
 | preset, higher or lower power limit, custom tuning | something else was changed |
 
+On NVIDIA cards only the power limit is known, so their matches are **higher power limit**, **lower power limit** or have no profile.
+
 Matches without these settings have no profile. Versions up to 0.6.0 sent a label instead, and one chosen by hand is kept. Live voltage and installed tuning tools are never used to guess. The profile covers the graphics card only, and doesn't mean the tuning is stable or faster.
 
 ## Server regions

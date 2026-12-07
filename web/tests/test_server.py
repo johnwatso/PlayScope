@@ -134,6 +134,9 @@ class CollectorLabelTests(unittest.TestCase):
             ("custom tuning", dict(tuning_factory="false", tuning_max_frequency_mhz=2500, tuning_default_max_frequency_mhz=2900)),
             (None, dict(tuning_voltage_mv=900)),
             (None, dict(gpu="GeForce", tuning_gpu="Radeon", tuning_auto_oc="true")),
+            # NVIDIA: only the power limit is known
+            ("lower power limit", dict(gpu="NVIDIA GeForce RTX 4080", tuning_gpu="NVIDIA GeForce RTX 4080", tuning_power_limit_pct=-20, tuning_default_power_limit_pct=0)),
+            (None, dict(gpu="NVIDIA GeForce RTX 4080", tuning_gpu="NVIDIA GeForce RTX 4080", tuning_power_limit_pct=0, tuning_default_power_limit_pct=0)),
         ]:
             self.assertEqual(label(**fields), expected, fields)
         self.assertIsNone(server.tuning_label({"gpu_voltage_avg": 0.7, "tools_running": "MSI Afterburner"}))

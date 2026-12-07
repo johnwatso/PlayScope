@@ -81,7 +81,7 @@ Not planned yet, but they fit with the above.
 - **Notes and tags on matches**, such as "new router" or "DLSS on", to filter and compare by.
 - **Before and after:** point out when FPS, temperatures or packet loss changed after a driver update or tuning change.
 - **Export and delete from the dashboard:** download matches as CSV, and remove a match, a PC or a friend's data.
-- **Tuning details for NVIDIA and Intel cards.** Only AMD cards are covered today.
+- **Tuning details for NVIDIA and Intel cards.** NVIDIA cards have their power limit recorded; clock and voltage offsets on NVIDIA cards, and Intel cards, aren't covered yet.
 - **Code signing for the installer**, so Windows stops warning about it.
 
 ## Always

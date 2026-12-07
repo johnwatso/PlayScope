@@ -48,6 +48,10 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
         (!value.is_empty()).then(|| (k.to_string(), value))
     }).collect()
 }
+/// Adrenalin version on an AMD card, NVIDIA's version (566.36) on an NVIDIA card, else the Windows driver version.
+fn driver_version(i: &HashMap<String, String>) -> String {
+    ["adrenalin", "nvidia", "driver"].iter().find_map(|k| i.get(*k).filter(|s| !s.is_empty())).cloned().unwrap_or_default()
+}
 pub fn all_sensors() -> impl Iterator<Item = &'static str> { SENSORS.iter().chain(SENSORS_EXTRA.iter()).copied() }
 /// Voltages need 3 decimals; everything else 1.
 pub fn fmt_sensor(key: &str, v: Option<f64>) -> String {
@@ -627,11 +631,7 @@ impl Session {
     pub fn info(&self) -> HashMap<String, String> { self.shared.lock().unwrap().info.clone() }
     pub fn peak(&self, k: &str) -> Option<f64> { self.peak.get(k).copied() }
     pub fn avg(&self, k: &str) -> Option<f64> { self.sum.get(k).map(|(s, n)| s / *n as f64) }
-    /// Adrenalin version if it's an AMD card, else the Windows driver version.
-    pub fn driver(&self) -> String {
-        let i = self.info();
-        i.get("adrenalin").filter(|s| !s.is_empty()).or(i.get("driver")).cloned().unwrap_or_default()
-    }
+    pub fn driver(&self) -> String { driver_version(&self.info()) }
 }
 
 impl Drop for Session {
@@ -966,5 +966,9 @@ mod tests {
         let m = kv("gpu=AMD Radeon RX 9070 XT\tdriver=32.0.21030.2001\tadrenalin=25.11.1");
         assert_eq!(m["gpu"], "AMD Radeon RX 9070 XT");
         assert_eq!(m["adrenalin"], "25.11.1");
+        assert_eq!(driver_version(&m), "25.11.1");
+        let m = kv("gpu=NVIDIA GeForce RTX 4080\tdriver=32.0.15.6636\tadrenalin=\tnvidia=566.36");
+        assert_eq!(driver_version(&m), "566.36");
+        assert_eq!(driver_version(&kv("gpu=Intel Arc A770\tdriver=32.0.101.6299\tadrenalin=\tnvidia=")), "32.0.101.6299");
     }
 }

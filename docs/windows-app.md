@@ -9,6 +9,8 @@ Runs on each gaming PC, records its matches and chosen play sessions and sends t
 | Frame rate (PresentMon) | FPS, 1% lows, frame times | Yes |
 | Sensors (LibreHardwareMonitor) | GPU temperature, clocks, power and fans | Yes |
 | AMD tuning detection | Records the graphics card's tuning settings on AMD cards | If you have AMD's driver |
+
+NVIDIA cards need nothing extra: the power limit is read with `nvidia-smi`, which comes with NVIDIA's driver.
 | CPU sensor driver (PawnIO) | CPU temperature and power, motherboard fans | Yes |
 | Start when I sign in | Starts in the system tray, without a Windows prompt each time | Yes |
 
@@ -166,7 +168,11 @@ CSV files and logs are kept for seven days. Raw captures are capped at about 2 G
 
 ## Graphics card settings
 
-When a match starts, PlayScope records what AMD's driver is set to: voltage, GPU and memory frequency, power limit, memory timing, presets and automatic tuning, with the defaults where the driver reports them. This needs the AMD helper, `playscope-amd.exe`, and an AMD card. Other makes, and PCs with several AMD cards, aren't recorded.
+When a match starts, PlayScope records what AMD's driver is set to: voltage, GPU and memory frequency, power limit, memory timing, presets and automatic tuning, with the defaults where the driver reports them. This needs the AMD helper, `playscope-amd.exe`, and an AMD card.
+
+On an NVIDIA card it records the power limit and the card's default limit, from `nvidia-smi`. Clock and voltage offsets set in tools such as MSI Afterburner can't be read this way, so they aren't recorded. Intel cards, and PCs with several AMD or several NVIDIA cards, aren't recorded.
+
+The driver version is AMD's Adrenalin version or NVIDIA's version (such as 566.36) where the app can tell, and the Windows driver version otherwise.
 
 The app doesn't judge these. The dashboard works out [the tuning profile](measurements.md#tuning-profiles). They are also in the `gpu_settings` column of `matches.csv`.
 

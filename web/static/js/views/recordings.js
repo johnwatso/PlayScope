@@ -165,7 +165,7 @@ function displayPanel(m) {
 function pcFacts(m) {
   return facts([["GPU", m.gpu], ["GPU driver", m.gpu_driver], ["CPU", m.cpu], ["Cores / threads", m.cpu_cores && m.cpu_threads ? `${m.cpu_cores} / ${m.cpu_threads}` : null], ["Memory", m.ram_gb ? `${m.ram_gb} GB usable` : null],
     ["Windows", m.windows], ["Power plan", m.power_plan], ["Tuning tools installed", m.tools_installed], ["Tuning tools running", m.tools_running], ["Sensors", m.sensors_status],
-    ["Tuning profile", m.profile === "unlabelled" ? null : m.profile], ["AMD tuning status", m.tuning_status], ["Tuned GPU", m.tuning_gpu], ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
+    ["Tuning profile", m.profile === "unlabelled" ? null : m.profile], ["Tuning status", m.tuning_status], ["Tuned GPU", m.tuning_gpu], ["AMD factory settings", m.tuning_factory], ["AMD preset", m.tuning_preset],
     ["Automatic GPU undervolt", m.tuning_auto_uv], ["Automatic GPU overclock", m.tuning_auto_oc], ["Automatic VRAM overclock", m.tuning_auto_vram_oc],
     ["Set voltage or offset (mV)", m.tuning_voltage_mv], ["Default voltage or offset (mV)", m.tuning_default_voltage_mv],
     ["Set max GPU frequency or offset (MHz)", m.tuning_max_frequency_mhz], ["Default max GPU frequency or offset (MHz)", m.tuning_default_max_frequency_mhz],

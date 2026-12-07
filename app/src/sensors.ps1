@@ -48,16 +48,55 @@ try {
 } catch { $info.tools_installed = 'Detection unavailable'; $info.tools_running = 'Detection unavailable' }
 $info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
 Say ("info`t" + (($info.Keys | Sort-Object | ForEach-Object { $_ + '=' + (InfoValue $info[$_]) }) -join "`t"))
+# NVIDIA's power limit from nvidia-smi, which comes with its driver: "name, limit W, default W" per card.
+# The offset from the default is recorded like AMD's power-limit percentage. Clock offsets aren't readable here.
+function NvidiaTuning($lines) {
+  $rows = @($lines | Where-Object { $_ -and $_.Trim() })
+  if ($rows.Count -ne 1) { return @{ tuning_status = $(if ($rows.Count) { 'multiple NVIDIA GPUs' } else { 'NVIDIA query unavailable' }) } }
+  $f = @($rows[0] -split ',' | ForEach-Object { $_.Trim() })
+  $out = @{ tuning_status = 'available'; tuning_gpu = (InfoValue $f[0]) }
+  $limit = 0.0; $default = 0.0; $ci = [Globalization.CultureInfo]::InvariantCulture; $n = [Globalization.NumberStyles]::Float
+  if ($f.Count -ge 3 -and [double]::TryParse($f[1], $n, $ci, [ref]$limit) -and [double]::TryParse($f[2], $n, $ci, [ref]$default) -and $default -gt 0) {
+    $out.tuning_power_limit_pct = [string][Math]::Round(($limit / $default - 1) * 100)
+    $out.tuning_default_power_limit_pct = '0'
+  }
+  return $out
+}
+# NVIDIA's own version number from the Windows one: 32.0.15.6636 is 566.36.
+function NvidiaVersion($driver) {
+  $d = ([string]$driver) -replace '\.', ''
+  if ($d -notmatch '^\d{5,}$') { return '' }
+  $d = $d.Substring($d.Length - 5)
+  return $d.Substring(0, 3) + '.' + $d.Substring(3)
+}
 # Prefer the graphics card over the CPU's built-in graphics ("AMD Radeon(TM) Graphics").
-$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Radeon|GeForce|Arc' })
-$gpu = @($gpus | Where-Object { $_.Name -match 'RX |GeForce|Arc' }) + $gpus | Select-Object -First 1
+$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Radeon|NVIDIA|GeForce|Quadro|Arc' })
+$gpu = @($gpus | Where-Object { $_.Name -match 'RX |NVIDIA|GeForce|Quadro|Arc' }) + $gpus | Select-Object -First 1
 $adr = ''
 try {
   $adr = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
     ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
     Where-Object { $_.DriverDesc -eq $gpu.Name } | Select-Object -First 1).RadeonSoftwareVersion
 } catch {}
-Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr)
+$nv = if ($gpu.Name -match 'NVIDIA|GeForce|Quadro') { NvidiaVersion $gpu.DriverVersion } else { '' }
+Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr + "`tnvidia=" + $nv)
+if ($nv) {
+  $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+  $lines = @()
+  try {
+    if (Test-Path -LiteralPath $smi) {
+      $smiRun = New-Object Diagnostics.Process
+      $smiRun.StartInfo.FileName = $smi
+      $smiRun.StartInfo.Arguments = '--query-gpu=name,power.limit,power.default_limit --format=csv,noheader,nounits'
+      $smiRun.StartInfo.UseShellExecute = $false; $smiRun.StartInfo.RedirectStandardOutput = $true; $smiRun.StartInfo.CreateNoWindow = $true
+      $null = $smiRun.Start()
+      $read = $smiRun.StandardOutput.ReadToEndAsync()
+      if ($smiRun.WaitForExit(5000)) { $lines = $read.Result -split "`r?`n" } else { try { $smiRun.Kill() } catch {} }
+    }
+  } catch {}
+  $t = NvidiaTuning $lines
+  Say ("info`t" + (($t.Keys | Sort-Object | ForEach-Object { $_ + '=' + $t[$_] }) -join "`t"))
+}
 if (-not (Test-Path -LiteralPath (Join-Path $Dir 'LibreHardwareMonitorLib.dll'))) {
   $info.sensors_status = 'LibreHardwareMonitor library not installed'
   $info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
@@ -99,8 +138,8 @@ $map = @(
   @('gpu_vram_mb', 'Gpu*', 'SmallData',   @('GPU Memory Used', 'D3D Dedicated Memory Used')),
   @('gpu_voltage', 'Gpu*', 'Voltage',     @('GPU Core')),
   @('gpu_mem_clock', 'Gpu*', 'Clock',     @('GPU Memory')),
-  @('gpu_fan_rpm', 'Gpu*', 'Fan',         @('GPU Fan')),
-  @('gpu_fan_pct', 'Gpu*', 'Control', @('GPU Fan')),
+  @('gpu_fan_rpm', 'Gpu*', 'Fan',         @('GPU Fan', 'GPU Fan 1')),
+  @('gpu_fan_pct', 'Gpu*', 'Control', @('GPU Fan', 'GPU Fan 1')),
   @('gpu_memory_temp', 'Gpu*', 'Temperature', @('GPU Memory', 'GPU Memory Junction')),
   @('ram_load', 'Memory', 'Load', @('Memory')),
   @('cpu_clock',   'Cpu',  'Clock',       @('Cores (Average)')),

@@ -6,6 +6,13 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🟩 NVIDIA graphics cards
+
+- The Windows app now records NVIDIA's own driver version, such as 566.36, instead of the Windows one, so the dashboard's driver filters and **Compare → Driver** read the way NVIDIA numbers its drivers.
+- The Windows app now records NVIDIA cards' fan speed, which was missing for most of them.
+- The Windows app now records an NVIDIA card's power limit against its default when a match starts, read from `nvidia-smi`, which comes with NVIDIA's driver. The dashboard shows a raised or lowered limit as the **higher power limit** or **lower power limit** tuning profile. Clock and voltage offsets on NVIDIA cards aren't readable this way, so other NVIDIA matches have no profile.
+- The dashboard's match details say **Tuning status** instead of **AMD tuning status**.
+
 ### 🪟 Windows app window
 
 - The Windows app is now one window with a sidebar: **Overview**, **Activity** and **Settings**. Settings and the recent matches no longer open in a window of their own, and **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between them.
