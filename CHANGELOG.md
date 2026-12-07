@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-07
+
+PlayScope 0.12.0 records single-player games and game versions, adds GPU and CPU cards and graphs, places servers outside Google Cloud and Vultr, and stops the Windows app looking like malware to antivirus software.
+
 ### 🎮 Single-player games
 
 - The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off under **Single-player games** in the app's settings.
