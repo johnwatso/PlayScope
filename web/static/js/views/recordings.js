@@ -90,8 +90,10 @@ const fanName = (m, i) => {
   const full = m[`fan_${i}_name`], short = shortFan(full);
   return !full ? `Fan ${i}` : fans(m).some((j) => j !== i && shortFan(m[`fan_${j}_name`]) === short) ? full : short;
 };
+// The app lists every fan header the board reports, connected or not, so a fan that never turned in the recording is left out.
 // The graphics card's fan has its own row and chart, so it is left out here when those have data.
-const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => (m[`fan_${i}_name`] || isNum(m[`fan_${i}_rpm_avg`]))
+const spun = (v) => isNum(v) && v > 0;
+const fans = (m) => Array.from({ length: 8 }, (_, i) => i + 1).filter((i) => (spun(m[`fan_${i}_rpm_max`]) || spun(m[`fan_${i}_rpm_avg`]))
   && !(isNum(m.gpu_fan_rpm_avg) && m.gpu && m[`fan_${i}_name`] === `${m.gpu} / GPU Fan`));
 function stutterPanel(m) {
   const s = m.stutters;

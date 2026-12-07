@@ -44,6 +44,12 @@ function hardwareMetrics(group, rows, series, wanted) {
   }
   // Inventory describes the device; it is not a sampled measurement.
   ["cpu_cores", "cpu_threads"].forEach((k) => keys.delete(k));
+  // The app lists every fan header the board reports, connected or not; a fan that never turned is not shown.
+  for (const key of [...keys]) {
+    const fan = key.match(/^fan_[1-8]_rpm/)?.[0];
+    if (fan && key !== wanted && !rows.some((r) => Object.keys(r).some((k) => k.startsWith(fan) && isNum(r[k]) && r[k] > 0))
+      && !(series?.[fan] || []).some?.((v) => isNum(v) && v > 0)) keys.delete(key);
+  }
   if (wanted && metricGroup(wanted) === group) keys.add(wanted);
   return [...keys].sort().map(metricSpec);
 }
