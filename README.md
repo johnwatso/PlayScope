@@ -67,3 +67,4 @@ PlayScope is under the [MIT licence](LICENSE), with these exceptions:
 - The installer includes [other programs](installer/THIRD-PARTY.txt) under their own licences.
 
 - The country flags in [`web/static/flags/`](web/static/flags/LICENSE.txt) are Twemoji graphics by Twitter and contributors, under CC BY 4.0.
+- The dashboard's charts are drawn with [Apache ECharts](https://echarts.apache.org), under the Apache License 2.0.

@@ -1,0 +1,105 @@
+"use strict";
+// Overview and session pages.
+
+/** Grouped endpoint uses the same duration-weighted summaries as the rest of the UI. */
+function gameBreakdown(games, total) {
+  return `<section class="panel game-breakdown"><div class="section-head"><h2>Games <span class="period-note">(${esc(RANGE_NAMES[state.days].toLowerCase())})</span></h2><span class="muted small">Avg</span></div>${[...games].sort((a, b) => b.minutes - a.minutes).map((g) => {
+    const pct = total > 0 ? Math.min(100, Math.max(0, g.minutes / total * 100)) : 0;
+    return `<div class="game-row">${gameLabel(g)}<div class="game-share"><div class="game-row-meta"><span>${dur(g.minutes)} (${f1(pct)}%)</span></div><div class="proportion" role="img" aria-label="${esc(g.game)}: ${f1(pct)}% of playtime"><i style="width:${pct}%"></i></div></div><span class="game-fps">${f0(g.fps_avg)} <small class="muted">FPS</small></span></div>`;
+  }).join("")}</section>`;
+}
+/** One artwork tile plus a count keeps multi-game sessions readable in compact rows. */
+function sessionBadges(s) {
+  const names = s.games.join(", ");
+  return `<span class="session-game-list" role="img" aria-label="${esc(names)}" title="${esc(names)}">${gameArtwork(sessionArtwork(s, s.games[0]))}${s.games.length > 1 ? `<span class="game-extra" aria-hidden="true">+${s.games.length - 1}</span>` : ""}</span>`;
+}
+/** A compact entry point; the complete sortable metrics stay in session history. */
+function recentSessionsPreview(sessions) {
+  return `<section class="panel recent-preview"><div class="section-head"><h2>Recent sessions</h2><button type="button" class="text-btn" id="view-history">View all →</button></div><div class="recent-table"><table><thead><tr><th scope="col" class="l"><span class="sr">Session</span></th><th scope="col"><span class="sr">Games</span></th><th scope="col">Played</th><th scope="col"><span class="label-wide">Recordings</span><abbr class="label-short" title="Recordings">Rec.</abbr></th><th scope="col" class="l">FPS</th></tr></thead><tbody>${sessions.slice(0, 4).map((r) => `<tr data-href="${href("session", r.id)}"><td class="l"><a href="${href("session", r.id)}" aria-label="${esc(when(r.start))} · ${esc(r.games.join(", "))} · ${esc(dur(r.minutes))}" title="${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}"><span class="session-date">${day(r.start)}</span><span class="session-time">${clock(r.start)}</span></a></td><td class="l">${sessionBadges(r)}</td><td>${dur(r.minutes)}</td><td>${f0(r.count)}</td><td class="l">${sparkBars(r.matches)}</td></tr>`).join("")}</tbody></table></div></section>`;
+}
+async function viewOverview() {
+  const [d, games] = await Promise.all([api(`/api/overview?${query({ game: state.game })}`), api(`/api/games?${query({ game: state.game })}`)]), s = d.summary;
+  const recordings = d.sessions.flatMap((session) => session.matches).sort((a, b) => a.start - b.start).slice(-40);
+  return {
+    title: "Overview",
+    html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
+      ${s.count ? summaryStats(s, null, recordings, true) : nothing("No recordings in this range.")}
+      ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
+      ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.session_total > d.sessions.length ? `Latest ${d.sessions.length} of ${d.session_total} sessions. ` : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.session_total > d.sessions.length ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
+    mount() {
+      bindFilters(); drawLive();
+      if (!d.sessions.length) return;
+      sessionChart("c-latest", d.sessions[0]);
+      document.getElementById("view-history").onclick = () => {
+        const history = document.getElementById("session-history");
+        history.open = true;
+        history.scrollIntoView({ block: "start", behavior: "auto" });
+        history.querySelector("summary").focus({ preventScroll: true });
+      };
+      document.querySelectorAll(".recent-table tr[data-href]").forEach((tr) => tr.onclick = (e) => {
+        if (!e.target.closest("a") && !String(getSelection())) location.hash = tr.dataset.href;
+      });
+      const drawSessions = (limit = 6) => dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", limit, link: (r) => href("session", r.id), cols: [
+        { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}<span class="sub">${clock(r.start)}–${clock(r.end)}</span>` }, COL.pc(),
+        { k: "games", label: "Games", l: true, v: (r) => r.games.join(), html: sessionGames },
+        { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Recordings" },
+        { k: "trend", label: "FPS by recording", l: true, v: (r) => r.fps_avg, html: (r) => sparkBars(r.matches) },
+        COL.fps, COL.low, COL.latency, COL.hotspot, COL.spikes, COL.lost] });
+      drawSessions();
+      const earlier = document.getElementById("earlier-sessions"), historyStatus = document.getElementById("history-status");
+      if (earlier) earlier.onclick = async () => {
+        earlier.disabled = true; historyStatus.textContent = "Loading earlier sessions…";
+        try {
+          const more = await api(`/api/sessions?${query({ game: state.game, offset: d.sessions.length, limit: 20 })}`);
+          if (!earlier.isConnected) return;
+          const known = new Set(d.sessions.map((s) => s.id));
+          d.sessions.push(...more.sessions.filter((s) => !known.has(s.id))); drawSessions(Infinity);
+          const remaining = Math.max(0, more.session_total - d.sessions.length);
+          earlier.hidden = !remaining || !more.sessions.length;
+          historyStatus.textContent = remaining && more.sessions.length ? `${remaining} earlier sessions remaining.` : "All sessions in this range are shown.";
+        } catch (e) { historyStatus.textContent = `Couldn’t load earlier sessions: ${e.message}. Try again.`; }
+        finally { earlier.disabled = false; }
+      };
+    },
+  };
+}
+const latestSession = (s) => `<section class="panel latest"><div class="latest-head"><div class="latest-summary">
+  <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> ${esc(s.games.join(", "))}</h2></div>
+  <p class="muted small">${day(s.start)}, ${clock(s.start)}–${clock(s.end)} · ${recordingCount(s)} · ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p></div>
+  <div class="latest-score"><strong>${f0(s.fps_avg)}</strong><span>average FPS</span></div>
+  <a class="btn primary" href="${href("session", s.id)}">View session →</a></div>
+  <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div>
+  <div class="sr">${s.matches.map((m) => `<a href="${matchLink(m)}">${esc(m.game)}, ${when(m.start)}: ${f0(m.fps_avg)} FPS, 1% low ${f0(m.fps_1pct_low)}</a>`).join(" ")}</div></section>`;
+/** A tooltip uses the selected recording's real samples and escapes all database text. */
+function sessionTooltip(matches, points) {
+  const items = Array.isArray(points) ? points : [points], m = matches[items[0]?.dataIndex];
+  if (!m) return "";
+  return `<div class="chart-tooltip-title">${esc(m.game)}</div><div class="chart-tooltip-sub">${esc(when(m.start))}${multiPc() ? ` · ${esc(m.pc)}` : ""}</div>${items.map((p) => `<div class="chart-tooltip-row"><span class="chart-tooltip-dot" style="background:var(--s${p.seriesIndex === 1 ? 2 : 1})"></span><span>${esc(p.seriesName)}</span><strong>${f0(p.value)} <small>FPS</small></strong></div>`).join("")}`;
+}
+/** Average and 1% low for each match of a session. Click a bar to open its match. */
+function sessionChart(id, s) {
+  const ms = s.matches;
+  chart(id, [bar("Average FPS", ms.map((m) => m.fps_avg), 0, {itemStyle: {color: barFill(INK.series[0]), borderRadius: [3, 3, 0, 0]}}), bar("1% low", ms.map((m) => m.fps_1pct_low), 1, {itemStyle: {color: barFill(INK.series[1]), borderRadius: [3, 3, 0, 0]}})],
+    { x: categories(ms.map((m) => (s.games.length > 1 && ms.length <= 6 ? `${clock(m.start)}\n${m.game}` : clock(m.start)))), fromZero: true, tooltip: {formatter: (points) => sessionTooltip(ms, points)} })
+    .on("click", (e) => { if (ms[e.dataIndex]) location.hash = matchLink(ms[e.dataIndex]); });
+}
+function sparkBars(ms) {
+  const max = Math.max(...ms.map((m) => m.fps_avg || 0), 1);
+  return `<span class="bars" style="gap:${ms.length > 40 ? 0 : 2}px" role="img" aria-label="Average FPS by match: ${ms.map((m) => f0(m.fps_avg)).join(", ")}">${ms.map((m) => `<i title="${esc(m.game)}, ${clock(m.start)}: ${f0(m.fps_avg)} fps" style="height:${isNum(m.fps_avg) ? Math.max(0, m.fps_avg / max * 100) : 0}%"></i>`).join("")}</span>`;
+}
+
+async function viewSession([id]) {
+  const s = await api(`/api/session/${encodeURIComponent(id)}`), p = s.previous, ms = s.matches;
+  return {
+    title: `Session, ${day(s.start)}`, page: "overview",
+    html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${recordingCount(s)}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
+      ${summaryStats(s, p)}
+      ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${href("session", p.id)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
+      <section class="panel section"><h3>FPS by recording</h3><div class="chart" id="c-session"></div></section>
+      <section class="section"><div class="section-head"><h2>Recordings</h2></div><div id="matches"></div></section>`,
+    mount() {
+      sessionChart("c-session", s);
+      dataTable(document.getElementById("matches"), { rows: ms, key: "start", asc: true, link: matchLink, cols: matchColumns() });
+    },
+  };
+}

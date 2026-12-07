@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import io
+import re
 import ipaddress
 import json
 import os
@@ -71,8 +73,43 @@ def gzipped_file(path: Path, body: bytes) -> bytes:
     return GZIPPED[key]
 
 
+# Only this dashboard's own files run in its pages, and no other site can show them in a frame. Inline style attributes are
+# allowed because the pages set bar widths and colours that way.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+ASSET = re.compile(rb'(<(?:script|link)\b[^>]*?(?:src|href)=")/([\w./-]+\.(?:js|css))(")')
+STATIC_INFO: dict[tuple[str, float], str] = {}  # file -> content hash
+
+
+def file_hash(path: Path) -> str:
+    """A short hash of a static file, as its ETag and in versioned links to it."""
+    key = (str(path), path.stat().st_mtime)
+    if key not in STATIC_INFO:
+        if len(STATIC_INFO) > 256:
+            STATIC_INFO.clear()
+        STATIC_INFO[key] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    return STATIC_INFO[key]
+
+
+def versioned_page(body: bytes) -> bytes:
+    """index.html with ?v=<hash> on each script and stylesheet, so browsers keep those for good and fetch a new
+    copy only when the file changes."""
+    def link(m: re.Match) -> bytes:
+        f = (STATIC / m.group(2).decode()).resolve()
+        return m.group(0) if not f.is_relative_to(STATIC.resolve()) or not f.is_file() else m.group(1) + b"/" + m.group(2) + b"?v=" + file_hash(f).encode() + m.group(3)
+    return ASSET.sub(link, body)
+
+
+def pick_fields(rows: list[dict], wanted: str) -> list[dict]:
+    """Only the named fields of each row, to keep big lists small. "*numbers" keeps every number."""
+    names = {f for f in wanted.split(",") if f}
+    numbers = "*numbers" in names
+    keep = lambda k, v: k in names or (numbers and isinstance(v, (int, float)) and not isinstance(v, bool))
+    return [{k: v for k, v in r.items() if k == "id" or keep(k, v)} for r in rows]
+
+
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json"}
 
 
 # ---------- InfluxDB ----------
@@ -142,6 +179,11 @@ def match_id(start: int, tag) -> str | int:
 def parse_match_id(mid: str) -> tuple[int, str]:
     start, _, tag = mid.partition("~")
     return int(start), tag
+
+
+def known_match_id(mid: str) -> bool:
+    start, _, _ = mid.partition("~")
+    return start.isdigit() and len(start) <= 12
 
 
 def match_order(mid) -> tuple[int, str]:
@@ -512,6 +554,8 @@ def columns(secs: list[dict]) -> dict[str, list]:
 
 
 def match_detail(mid: str) -> dict | None:
+    if not known_match_id(mid):
+        return None
     start, tag = parse_match_id(mid)
     ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start}, stop: {start + 1})
       |> filter(fn: (r) => r._measurement == "hopwatch_match" and {pc_filter(tag)})
@@ -923,11 +967,31 @@ def is_stranger(address: str) -> bool:
     return not ALLOW_PUBLIC and ipaddress.ip_address(address.partition("%")[0]).is_global
 
 
+class BadRequest(ValueError):
+    """A query value the dashboard can't use, answered with 400."""
+
+
+def number(p, name: str, default: str, low: float, high: float, kind=int):
+    try:
+        return max(low, min(high, kind(p.get(name, [default])[0])))
+    except (TypeError, ValueError):
+        raise BadRequest(f"{name} must be a number") from None
+
+
 class Handler(BaseHTTPRequestHandler):
+    def version_string(self):  # no Python version in the Server header
+        return "PlayScope"
+
     def log_message(self, *a):  # quiet; errors are printed below
         pass
 
-    def send(self, code, body: bytes, ctype: str, cache: str = "no-store", static: Path | None = None):
+    def send(self, code, body: bytes, ctype: str, cache: str = "no-store", static: Path | None = None, etag: str = ""):
+        if etag and etag in [t.strip() for t in self.headers.get("If-None-Match", "").split(",")]:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            return
         # Recordings and the chart library shrink to a tenth, which matters most over Wi-Fi.
         packed = len(body) > 1400 and ctype.startswith(COMPRESSIBLE) and "gzip" in self.headers.get("Accept-Encoding", "")
         if packed:
@@ -940,6 +1004,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        if ctype.startswith("text/html"):
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1007,9 +1078,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = cache.read(app)
                 return self.send(200, data or artwork.PLACEHOLDER, "image/jpeg" if data else "image/svg+xml", "private, max-age=86400" if data else "private, max-age=5")
             elif u.path == "/api/network":
-                minimum = max(3, min(100, int(p.get("minimum", ["3"])[0])))
-                spikes = max(1.0, min(1000000.0, float(p.get("spikes", [ROUGH_SPIKES])[0])))
-                loss = max(1.0, min(1000000.0, float(p.get("loss", ["60"])[0])))
+                minimum = number(p, "minimum", "3", 3, 100)
+                spikes = number(p, "spikes", str(ROUGH_SPIKES), 1.0, 1000000.0, float)
+                loss = number(p, "loss", "60", 1.0, 1000000.0, float)
                 ms, choices = selection({**p, "kind": ["match"]})
                 self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, spikes, loss),
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
@@ -1030,10 +1101,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(connect_info())
             elif u.path == "/api/overview":
                 ms, choices = selection(p)
-                self.json({**choices, "summary": summary(ms), "sessions": sessions_of(ms)[:30]})
+                every = sessions_of(ms)
+                self.json({**choices, "summary": summary(ms), "sessions": every[:30], "session_total": len(every)})
+            elif u.path == "/api/sessions":
+                # Newest first, a page at a time, for the Overview's session history.
+                ms, choices = selection(p)
+                every = sessions_of(ms)
+                offset, limit = number(p, "offset", "0", 0, 1000000), number(p, "limit", "20", 1, 100)
+                self.json({**choices, "sessions": every[offset:offset + limit], "session_total": len(every)})
             elif u.path == "/api/matches":
                 ms, choices = selection(p)
-                self.json({**choices, "matches": sorted(ms, key=lambda m: -m["start"])})
+                ms = sorted(ms, key=lambda m: -m["start"])
+                if "limit" in p:
+                    ms = ms[:number(p, "limit", "1", 1, 100000)]
+                if p.get("fields", [""])[0]:
+                    ms = pick_fields(ms, p["fields"][0])
+                self.json({**choices, "matches": ms})
             elif u.path.startswith("/api/session/"):
                 s = session_detail(matches(None), unquote(u.path.rsplit("/", 1)[1]))
                 self.json(s if s else {"error": "Session not found"}, 200 if s else 404)
@@ -1052,22 +1135,29 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/live":
                 self.json(live())
             elif u.path == "/api/live/series":
-                minutes = max(1, min(30, int(p.get("minutes", ["10"])[0])))
-                self.json(live_series(p.get("pc", [DEFAULT_PC])[0], minutes, max(0, int(p.get("since", ["0"])[0]))))
+                minutes = number(p, "minutes", "10", 1, 30)
+                self.json(live_series(p.get("pc", [DEFAULT_PC])[0], minutes, number(p, "since", "0", 0, 10**12)))
             elif u.path.startswith("/api/"):
                 self.json({"error": "unknown endpoint"}, 404)
             else:
                 f = (STATIC / u.path.lstrip("/")).resolve() if u.path != "/" else STATIC / "index.html"
-                if not str(f).startswith(str(STATIC.resolve())) or not f.is_file():
+                if not f.is_relative_to(STATIC.resolve()) or not f.is_file():
                     f = STATIC / "index.html"  # client-side routes
-                cache = "public, max-age=86400" if f.name == "echarts.min.js" else "no-cache"
-                self.send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"), cache, static=f)
+                body, tag = f.read_bytes(), file_hash(f)
+                if f.name == "index.html":
+                    body = versioned_page(body)
+                    tag = hashlib.sha256(body).hexdigest()[:16]
+                # A link with the file's current hash never changes, so browsers keep it. Anything else is checked each time.
+                cache = "public, max-age=31536000, immutable" if p.get("v", [""])[0] == tag else "no-cache"
+                self.send(200, body, TYPES.get(f.suffix, "application/octet-stream"), cache, static=f if f.name != "index.html" else None, etag=f'W/"{tag}"')
         except urllib.error.URLError as e:
             print("influx error:", e, flush=True)
             self.json({"error": influx_error(e)}, 502)
-        except Exception as e:  # keep serving; show the cause in the UI
+        except BadRequest as e:
+            self.json({"error": str(e)}, 400)
+        except Exception as e:  # keep serving; the details go to the log
             print("error:", repr(e), flush=True)
-            self.json({"error": repr(e)}, 500)
+            self.json({"error": "Something went wrong on the dashboard server. Its log has the details."}, 500)
 
 
 if __name__ == "__main__":

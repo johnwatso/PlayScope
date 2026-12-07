@@ -98,7 +98,7 @@ On smaller screens, the hamburger button at the left opens the navigation.
 
 ## Live view
 
-The dashboard refreshes live data every two seconds while the browser tab is visible. With Windows app and dashboard 0.10.0 or later, opening **Live** also asks the selected PC to upload every two seconds. When nobody is watching, uploads are batched every 15 seconds. Every recorded second is kept either way. Closing, hiding or leaving Live lets the faster mode expire after ten seconds; the app checks for viewing interest every five seconds. Older or unreachable dashboards keep the app's usual two-second uploads.
+While the browser tab is visible, the dashboard checks for games in progress every 15 seconds, and refreshes live data every two seconds while a PC is playing or a live view is open. With Windows app and dashboard 0.10.0 or later, opening **Live** also asks the selected PC to upload every two seconds. When nobody is watching, uploads are batched every 15 seconds. Every recorded second is kept either way. Closing, hiding or leaving Live lets the faster mode expire after ten seconds; the app checks for viewing interest every five seconds. Older or unreachable dashboards keep the app's usual two-second uploads.
 
 The Windows app also shows a notice when the dashboard reports an available update. Open its dashboard settings from that notice to check the update controls. This follows the dashboard's existing release check; turning off `UPDATE_CHECK` means no latest-release notice.
 

@@ -31,3 +31,4 @@ push.ini
 
 # Packaged releases
 /dist/
+web/echarts/node_modules/

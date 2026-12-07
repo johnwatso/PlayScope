@@ -7,16 +7,17 @@ const path = require('node:path');
 function page(saved = {}, { light = false, blocked = false } = {}) {
   const events = [];
   const dataset = {};
+  const metas = [{ content: '', removeAttribute() { this.media = null; } }];
   const media = { matches: light, addEventListener: (_, fn) => { media.change = fn; } };
   const window = { matchMedia: () => media, dispatchEvent: (e) => events.push(e.type) };
-  const context = vm.createContext({ window, document: { documentElement: { dataset } }, Event,
+  const context = vm.createContext({ window, document: { documentElement: { dataset }, querySelectorAll: () => metas }, Event,
     localStorage: {
       getItem: (k) => { if (blocked) throw Error('blocked'); return saved[k] ?? null; },
       setItem: (k, v) => { if (blocked) throw Error('blocked'); saved[k] = v; },
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/appearance.js'), 'utf8'), context);
-  return { appearance: window.playScopeAppearance, dataset, media, events, saved };
+  return { appearance: window.playScopeAppearance, dataset, media, events, saved, metas };
 }
 
 test('first visit follows the device, including changes while the page is open', () => {
@@ -53,4 +54,11 @@ test('appearance works when browser storage is blocked', () => {
   p.appearance.set('theme', 'light');
   p.appearance.set('accent', 'rose');
   assert.deepEqual(p.dataset, { theme: 'light', accent: 'rose' });
+});
+
+test('the browser bar takes the chosen theme, not only the device one', () => {
+  const p = page({ theme: 'light' }, { light: false });
+  assert.equal(p.metas[0].content, '#f4f4f9');
+  p.appearance.set('theme', 'dark');
+  assert.equal(p.metas[0].content, '#0b0c19');
 });

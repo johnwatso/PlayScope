@@ -26,6 +26,21 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Dashboard pages load faster, especially over Wi-Fi: the server compresses its pages and data, and the GPU and CPU pages reuse data they have already downloaded.
 - With a single recording chosen, summary-only metrics such as 1% low show that recording's value instead of a dash.
 
+### 🖥️ Dashboard
+
+- The dashboard downloads less: browsers keep its scripts and stylesheet until they change instead of fetching them on every visit, the chart library is about 40% smaller, and the Matches and Play sessions lists fetch only the columns they show.
+- **Load earlier sessions** on the dashboard's Overview fetches 20 sessions at a time instead of every recording in the range.
+- When no PC is playing, the dashboard checks for a new game every 15 seconds instead of every 2. It goes back to every 2 seconds as soon as a game starts or a live view is open.
+- Dashboard graphs fit their space when it changes without the window resizing, such as in a tablet's split view.
+- In the dashboard, small labels are at least 12 pixels, the CPU links under the Overview cards are easier to tap, and the drop-down arrows match the light theme.
+- After opening a page in the dashboard, screen readers start at its heading, and changing a filter reads out what is now shown.
+- The dashboard can be added to a phone's home screen with PlayScope's icon, and the phone's browser bar matches the dashboard's theme.
+
+### 🔒 Dashboard security
+
+- The dashboard tells browsers to run only its own scripts and not to show it inside other sites, so another page on your network can't trick someone into changing its settings.
+- A link to a recording that doesn't exist says **Match not found**. Server errors no longer show Python details in the dashboard; they are in its log.
+
 ### 🐛 Bug fixes
 
 - The dashboard shows icons for games whose Steam community page has no icon, such as Cyberpunk 2077 and Baldur's Gate 3, and tries again after 15 minutes instead of a day when Steam is busy.

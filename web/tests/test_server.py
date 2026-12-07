@@ -2,6 +2,7 @@ import importlib.util
 import os
 import tempfile
 import time
+import json
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -169,12 +170,12 @@ class CollectorLabelTests(unittest.TestCase):
         thread.start()
         origin = f"http://127.0.0.1:{http.server_port}"
         try:
-            plain = (server.STATIC / "app.js").read_bytes()
+            plain = (server.STATIC / "js" / "core.js").read_bytes()
             for _ in range(2):  # the second answer comes from the server's own copy
-                with urllib.request.urlopen(urllib.request.Request(origin + "/app.js", headers={"Accept-Encoding": "gzip"})) as r:
+                with urllib.request.urlopen(urllib.request.Request(origin + "/js/core.js", headers={"Accept-Encoding": "gzip"})) as r:
                     self.assertEqual(r.headers["Content-Encoding"], "gzip")
                     self.assertEqual(gzip.decompress(r.read()), plain)
-            with urllib.request.urlopen(origin + "/app.js") as r:
+            with urllib.request.urlopen(origin + "/js/core.js") as r:
                 self.assertIsNone(r.headers["Content-Encoding"])
                 self.assertEqual(r.read(), plain)
             with urllib.request.urlopen(urllib.request.Request(origin + "/icon.svg", headers={"Accept-Encoding": "gzip"})) as r:
@@ -183,6 +184,71 @@ class CollectorLabelTests(unittest.TestCase):
             http.shutdown()
             http.server_close()
             thread.join()
+
+
+class PageTests(unittest.TestCase):
+    """Headers, caching and errors that every page and file gets."""
+    def setUp(self):
+        import threading
+        self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+        self.origin = f"http://127.0.0.1:{self.http.server_port}"
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join()
+
+    def get(self, path, headers=None):
+        import urllib.error, urllib.request
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.origin + path, headers=headers or {})) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_pages_cannot_be_framed_or_run_other_sites_scripts(self):
+        status, headers, _ = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertNotIn("Python", headers["Server"])
+
+    def test_scripts_are_linked_by_hash_kept_for_good_and_checked_otherwise(self):
+        import re
+        _, _, page = self.get("/")
+        links = re.findall(rb'(?:src|href)="(/[\w/.-]+\.(?:js|css))\?v=(\w+)"', page)
+        self.assertTrue({b"/js/router.js", b"/app.css", b"/echarts.min.js"} <= {l for l, _ in links})
+        path, version = [(l, v) for l, v in links if l == b"/js/router.js"][0]
+        _, headers, _ = self.get(f"{path.decode()}?v={version.decode()}")
+        self.assertIn("immutable", headers["Cache-Control"])
+        status, headers, _ = self.get("/js/router.js")
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        status, _, body = self.get("/js/router.js", {"If-None-Match": headers["ETag"]})
+        self.assertEqual((status, body), (304, b""))
+        _, headers, _ = self.get("/js/router.js?v=old")
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+
+    def test_a_bad_link_is_not_found_and_errors_do_not_show_python(self):
+        with mock.patch.object(server, "flux", side_effect=AssertionError("no query for a bad id")):
+            status, _, body = self.get("/api/match/doesnotexist")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)["error"], "Match not found")
+        status, _, body = self.get("/api/live/series?minutes=lots")
+        self.assertEqual((status, json.loads(body)["error"]), (400, "minutes must be a number"))
+        with mock.patch.object(server, "pcs", side_effect=RuntimeError("secret detail")):
+            status, _, body = self.get("/api/pcs")
+        self.assertEqual(status, 500)
+        self.assertNotIn(b"secret detail", body)
+
+    def test_lists_can_ask_for_only_the_fields_they_show(self):
+        rows = [{"id": 1, "game": "A", "fps_avg": 200, "display": {"w": 1}, "cpu": "X", "ok": True}]
+        self.assertEqual(server.pick_fields(rows, "game"), [{"id": 1, "game": "A"}])
+        self.assertEqual(server.pick_fields(rows, "*numbers,cpu"), [{"id": 1, "fps_avg": 200, "cpu": "X"}])
 
 
 class AgentTests(unittest.TestCase):

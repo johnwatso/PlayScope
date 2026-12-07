@@ -11,6 +11,9 @@
   const apply = () => {
     document.documentElement.dataset.theme = theme === "system" ? (media.matches ? "light" : "dark") : theme;
     document.documentElement.dataset.accent = accent;
+    // The phone's browser bar matches the page, also when the theme chosen here differs from the device's.
+    const bar = document.documentElement.dataset.theme === "light" ? "#f4f4f9" : "#0b0c19";
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = bar; m.removeAttribute("media"); });
     window.dispatchEvent(new Event("appearancechange"));
   };
   window.playScopeAppearance = {

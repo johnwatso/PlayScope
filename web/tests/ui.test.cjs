@@ -3,8 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+// The dashboard's own scripts, in the order index.html loads them.
+const appSource = () => [...fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8').matchAll(/<script src="\/(js\/[^"]+)"/g)]
+  .map((m) => fs.readFileSync(path.join(__dirname, '../static', m[1]), 'utf8')).join('\n');
 const context = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl });
-vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), context);
+vm.runInContext(appSource(), context);
 const run = (expression) => vm.runInContext(expression, context);
 const json = (expression) => JSON.parse(JSON.stringify(run(expression)));
 
@@ -13,7 +16,7 @@ test('only visible Live pages renew viewing interest, including PC selection bef
   const sandbox = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl,
     document: { hidden: false }, location: { hash: '#/live/Living%20room' }, AbortSignal,
     fetch: async (url, options) => { calls.push([url, JSON.parse(options.body).pc]); return { ok: true }; } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), sandbox);
+  vm.runInContext(appSource(), sandbox);
   const exec = (code) => vm.runInContext(code, sandbox);
   await exec('watchLive()');
   await exec('document.hidden = true; watchLive()');
@@ -269,8 +272,14 @@ test('game proportions use recorded duration and escape database names', () => {
   assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'));
   assert.ok(!run('gameBreakdown([{game:"A",minutes:0}],0)').includes('NaN'));
 });
-test('history discovers sessions per PC with the server gap rule and overlapping ends', () => {
-  assert.deepEqual(json('sessionIds([{id:"a",pc:"A",start:100,end:500},{id:"b",pc:"A",start:200,end:300},{id:"c",pc:"B",start:250,end:350},{id:"d",pc:"A",start:3200,end:3300},{id:"e",pc:"A",start:6001,end:6100}],45)'), ['e','c','a']);
+test('live polling is quick only while something is live', () => {
+  const sandbox = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl, location: { hash: '#/' } });
+  vm.runInContext(appSource(), sandbox);
+  const exec = (code) => vm.runInContext(code, sandbox);
+  assert.equal(exec('pollDelay()'), 15000);
+  assert.equal(exec('location.hash = "#/live"; pollDelay()'), 2000);
+  assert.equal(exec('location.hash = "#/gpu/fps_avg/live%3APC"; pollDelay()'), 2000);
+  assert.equal(exec('location.hash = "#/gpu"; state.live = [{name: "PC"}]; pollDelay()'), 2000);
 });
 test('recording mini charts do not invent bars for missing or zero FPS', () => {
   const html = run('sparkBars([{game:"A",start:1,fps_avg:null},{game:"A",start:2,fps_avg:0}])');

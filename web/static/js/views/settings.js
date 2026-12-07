@@ -1,0 +1,114 @@
+"use strict";
+// PCs, Settings and help pages.
+
+async function viewPcs() {
+  await loadPcs();
+  drawHeader();
+  const playing = (p) => state.live.find((l) => l.name === p.name);
+  return {
+    title: "PCs",
+    html: `${pageHead("PCs", "")}${state.pcs.length ? `<div id="pcs"></div><section class="panel section prose"><h2 style="margin-top:0">Add another PC</h2>${addPcSteps()}</section>` : nothing("")}`,
+    mount() {
+      if (!state.pcs.length) return;
+      dataTable(document.getElementById("pcs"), { rows: state.pcs, key: "last", cols: [
+        { k: "name", label: "Name", l: true }, { k: "status", label: "Now", l: true, v: (p) => (playing(p) ? 1 : 0), html: (p) => (playing(p) ? `<span class="rating smooth">Playing ${esc(playing(p).now.game)}</span>` : `<span class="muted">Not playing</span>`) },
+        { k: "last", label: "Last recording", html: (p) => (p.matches ? when(p.last) : "–") }, { k: "matches", label: "Recordings" }, { k: "gpu", label: "GPU", l: true, opt: true, html: (p) => esc(p.gpu || "–") }, { k: "cpu", label: "CPU", l: true, opt: true, html: (p) => esc(p.cpu || "–") }] });
+    },
+  };
+}
+
+const UPDATE_STATES = { checking: "Checking for a new version, and installing it if there is one.", current: "Already up to date.", updated: "Installed a new version.",
+  offline: "The download failed. Check the server’s internet connection.", failed: "The update failed. The updater’s log on the server says why.",
+  reverted: "The new version didn’t start, so the previous one is back.", waiting: "The newest version didn’t start earlier, so it’s waiting for another." };
+function updateState(u) {
+  if (u.requested) return "Starting…";
+  if (u.state === "current" && u.update) return "Nothing newer for the version chosen in <code>PLAYSCOPE_IMAGE</code>.";
+  return Object.hasOwn(UPDATE_STATES, u.state) ? `${UPDATE_STATES[u.state]}${u.state !== "checking" && u.at ? ` <span class="muted">${when(u.at)}</span>` : ""}` : "Not checked yet.";
+}
+const updateBusy = (u) => u.available && (u.requested || u.state === "checking");
+const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.version)}</b>.` : "This copy of PlayScope isn’t a published version."}${u.update ? ` <a href="${esc(u.update.url)}" target="_blank" rel="noopener">See what’s new in ${esc(u.update.version)}</a>` : ""}</p>
+  ${u.available ? `<p><label class="check"><input type="checkbox" id="auto-update"${u.auto ? " checked" : ""}> Install new versions automatically, once a day</label></p>
+    <p><button type="button" class="btn" id="update-now"${updateBusy(u) ? " disabled" : ""}>Update now</button></p>
+    <p role="status" id="update-state">${updateState(u)}</p>
+    <p class="muted small">Matches and settings are kept. The dashboard is away for a few seconds while a new version starts.</p>`
+  : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
+/** Game artwork is a server setting, so it applies to every browser. GAME_ARTWORK=false on the server overrides it. */
+const artworkPanel = (a) => a.allowed
+  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game icons from Steam</label></p>
+    <p role="status" id="artwork-state" class="muted small">The server caches Steam’s square library-list icons, so browsers only contact this dashboard. When off, games show their initials and nothing is downloaded. This applies to everyone who uses this dashboard.</p>`
+  : `<p>Game artwork is turned off on the server with <code>GAME_ARTWORK=false</code> in its <code>.env</code> file. Remove that line and run <code>docker compose up -d</code> to choose here instead.</p>`;
+async function viewUpdates() {
+  const [u, a] = await Promise.all([api("/api/updates"), api("/api/artwork")]);
+  return {
+    title: "Settings",
+    html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
+      <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>`,
+    mount() {
+      const art = document.getElementById("game-artwork");
+      if (art) art.onchange = async () => {
+        const state = document.getElementById("artwork-state");
+        try {
+          const r = await fetch("/api/artwork", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: art.checked }) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          art.checked = j.on;
+          state.textContent = j.on ? "Artwork is on. Thumbnails appear as pages load them." : "Artwork is off. Games show their initials.";
+        } catch (e) { art.checked = !art.checked; state.textContent = e.message || "That didn’t work."; }
+      };
+      const box = document.getElementById("updates"), auto = document.getElementById("auto-update"), now = document.getElementById("update-now");
+      if (!auto) return;
+      const send = async (change) => {
+        try {
+          const r = await fetch("/api/updates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          await refresh();
+        } catch (e) { auto.checked = u.auto; document.getElementById("update-state").textContent = e.message || "That didn’t work."; }
+      };
+      auto.onchange = () => send({ auto: auto.checked });
+      now.onclick = () => { now.disabled = true; send({ now: true }).finally(() => { if (box.isConnected) now.disabled = false; }); };
+      // Follow an update to its end. The dashboard doesn't answer while it is being replaced.
+      const follow = async () => {
+        if (!box.isConnected) return;
+        let next;
+        try { next = await api("/api/updates"); } catch { document.getElementById("update-state").textContent = "Restarting…"; setTimeout(follow, 3000); return; }
+        if (!box.isConnected) return;
+        if (next.version !== u.version) location.reload();
+        else if (updateBusy(next)) { document.getElementById("update-state").innerHTML = updateState(next); setTimeout(follow, 3000); }
+        else refresh();
+      };
+      if (updateBusy(u)) setTimeout(follow, 3000);
+    },
+  };
+}
+
+async function viewHelp() {
+  return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
+    <h2>Insights</h2><p>Each match page starts with a few sentences worked out from that match’s own figures: which part of the PC set the frame rate, high temperatures, a rough connection, how steady frame times were, frame stutters, and FPS against the monitor’s refresh rate and FreeSync range. A sentence only appears when its data was recorded. The limits behind them, such as 85% busy or 100°C, are judgements.</p>
+    <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for at least 100 milliseconds, and at least three times longer than the usual wait between updates. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
+    <p>“Every 1m 12s” is how often they happened on average. At most one is counted per second. “Longest” is the longest the server was quiet for.</p>
+    <p>Some gaps aren’t counted: the first and last 15 seconds of a match, moments when the server changes how often it sends updates (such as the end of a round), and moments when a frame hung on your PC in the same second. Those last ones are shown on the match page as “This PC froze”. The 100 millisecond limit is a judgement, so a spike won’t always be something you felt.</p>
+    <h2>Connection</h2><p><b>Rough</b> means at least one lag spike a minute, or 1% packet loss. <b>Some lag</b> means at least one every four minutes, or 0.1% packet loss. Anything less is <b>Smooth</b>. Matches under three minutes, or without second-by-second data, aren’t rated.</p>
+    <p>PlayScope sees what arrives at your PC. It can’t tell whether the game server, your internet provider or your home network caused a problem. Spikes on every server point towards your side; spikes in one region point towards that region.</p>
+    <h2>Lost packets and packet loss</h2><p>Updates that never arrived, estimated from gaps in the stream. Packet loss is the share of all updates that went missing. On the Network page it only covers matches recorded by a recent version of the Windows app.</p>
+    <h2>FPS, 1% low and 0.1% low</h2><p>The 1% low is the frame rate during the slowest 1% of a match. It shows stutter better than the average does. Over several matches, these are averages of each match’s figure, with longer matches counting for more.</p>
+    <h2>Frame stutters</h2><p>A stutter is an unusually slow frame, separate from a network lag spike. Each frame counts once, so a burst can include several stutters. After 30 valid frames, the Windows app compares each frame with the median of up to 120 preceding frames. It must exceed 20 ms, 2.5 times that median and the median plus 8 ms.</p>
+    <p>A likely GPU or CPU/game cause needs that part’s busy time in the same frame to exceed its own recent median by both 1.5 times and 4 ms. Both or neither means unclear. This is a heuristic, not proof. Rates use only the seconds in which frames were checked; missing capture is never treated as zero.</p>
+    <p>Older matches show <b>Slow seconds (estimate)</b>, using their longest frame each second against recent average frame times. This counts seconds, cannot count individual stutters or their causes, and is kept separate in comparisons. Matches without enough frame data show Not recorded.</p>
+    <h2>Display and sync</h2><p>Output resolution and refresh rate describe Windows’ mode on the game’s monitor. Game window size is its client area in physical pixels. Neither reveals internal render resolution, upscaling or graphics quality. The summary uses the most frequently sampled output configuration and flags changes; if its limit is reached, only the most frequently tracked settings are shown. Compare can filter on those captured settings before calculating averages.</p>
+    <p>Windows HDR uses the newer display API where available. Legacy Advanced Color can also mean wide colour on an SDR display, so it is shown separately. Neither proves the game rendered HDR.</p>
+    <p><b>FreeSync supported</b> and <b>enabled at recording start</b> are separate AMD driver readings. Missing APIs and ambiguous monitor matches stay unknown. <b>VRR active during gameplay</b> is not measured. G-Sync and other VRR readings are not available yet.</p>
+    <p><b>Time inside the FreeSync range</b> adds individual captured frame times inside the monitor’s advertised range, with separate below/above shares and checked-time coverage. It does not use second-average FPS or treat missing readings as outside the range. Each long frame contributes at most one second. This is not proof of VRR activity: low frame rate compensation can work below the advertised range, and driver range overrides are not read.</p>
+    <p><b>V-Sync request</b> uses the most common PresentMon SyncInterval each captured second: 0 requests off, 1 or more requests on. Changes between seconds can show mixed requests. Driver overrides can change the effective setting. <b>Frame rate limits</b> are not recorded and are never guessed from steady FPS.</p>
+    <h2>Latency</h2><p><b>PC latency</b> is PresentMon’s estimate of how long your PC takes to turn input into a displayed frame. <b>Until displayed</b> and <b>display latency</b> cover only the last part of that, after the frame is handed over, so they’re much smaller. They’re different measurements and can’t be compared with each other.</p>
+    <p>Click and keyboard measurements cover mouse and keyboard only, not controllers, and leave out part of the delay in your mouse and monitor. They can be thrown off by a few odd readings, so they’re shown for single matches and never averaged across them.</p>
+    <h2>GPU busy</h2><p>The share of the time the graphics card was working on a frame, averaged over the matches shown.</p>
+    <h2>Held back by</h2><p>If the GPU is busy for nearly all of each frame, it sets the frame rate, and lower graphics settings will help. If the CPU is, they mostly won’t.</p>
+    <h2>Regions</h2><p>Regions come from the address ranges Google Cloud and Vultr publish, refreshed daily. That’s where the server is hosted, which may not match the region name your game shows.</p>
+    <p>A region is called out on the Network page only if it has at least 3 matches, 30 minutes and 2 sessions, loses at least 60 packets an hour, and loses at least 3 times as many as the best region for that game. It must still do so with its worst match left out.</p>
+    <h2>Server advice</h2><p>Advice is about single server addresses. Many games hand you a new one each match, so “Insufficient history” is normal. Judging one takes at least 3 measured matches, 15 minutes and 2 sessions.</p>
+    <p><b>No repeated issues:</b> no match reached 1% packet loss. <b>Watch:</b> loss was seen, but not enough to blame this server.</p>
+    <p><b>Consider blocking</b> needs at least 5 matches and 30 minutes with a packet loss percentage, covering 80% of the time played there. Two-thirds of those matches must reach 1% loss, across 3 sessions. Other servers must also have done clearly better in the same sessions: at most 0.2% loss, at least 3 times less and 0.5 points lower, for the same game, tuning and driver within 90 minutes. That must hold in at least 2 sessions and two-thirds of those compared.</p>
+    <p>Ping, lag spikes and FPS never lead to blocking advice, and PlayScope never blocks anything itself.</p>
+    <h2>Tuning profiles</h2><p>The Windows app records the graphics card’s driver settings when a match starts, and this dashboard works out the profile. A lower voltage than the default is an undervolt. A higher maximum GPU or memory frequency is an overclock. This needs an AMD card and the AMD part of the installer; other matches have no profile. Labels chosen by hand in older versions are kept. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p><h2>Image credits</h2><p>Country flags are <a href="https://github.com/twitter/twemoji/tree/v14.0.2">Twemoji</a> by Twitter and contributors, used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Game icons belong to their respective publishers and are cached from Steam.</p></article>`, mount() {} };
+}

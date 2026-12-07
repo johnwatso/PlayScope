@@ -29,6 +29,10 @@ Set `PLAYSCOPE_IMAGE=playscope:local` and `AUTO_UPDATE=0` in `.env`, then run `d
 
 `python3 scripts/preview-dashboard.py` runs it with made-up matches, without Docker or a database, at `http://127.0.0.1:3070`. Add a file name to save a picture of the Overview page instead, which is how `docs/dashboard.png` is made.
 
+The dashboard's pages are plain scripts in `web/static/js/`, with no build step. They share one global scope and load in the order `index.html` lists them: `core.js` first, then the charts, header and one file per page under `views/`, and `router.js` last, which starts the page. A new file needs a `<script>` line there; the server adds each file's hash to its link so browsers keep it until it changes, and the tests load the scripts from the same list.
+
+`web/static/echarts.min.js` is a copy of ECharts with only the charts and parts the dashboard uses, listed in `web/echarts/entry.js`. After changing that list or the version in `web/echarts/package.json`, run `scripts/build-echarts.sh` (needs Node.js) and commit the new file.
+
 ## Tests
 
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
