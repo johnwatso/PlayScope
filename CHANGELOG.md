@@ -9,7 +9,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📶 Ping
 
 - When a game server doesn't answer ping, the Windows app now times the last network router on the way to it instead, so most servers get a ping figure. The app's window shows it with a ~, for example ~156 ms.
-- The dashboard shows these figures as estimated, with a ~ in tables and an **Estimated ?** note on server and match pages that explains where the number came from. They are never averaged with real pings, and don't count toward a server's connection rating. Matches recorded before this update still show **Not recorded**.
+- The dashboard shows these figures as estimated, with a ~ in tables and an **Estimated ?** note on server and match pages that opens a short explanation of where the number came from. They are never averaged with real pings, and don't count toward a server's connection rating. Matches recorded before this update still show **Not recorded**.
 
 ## 0.12.0 - 2026-12-07
 
