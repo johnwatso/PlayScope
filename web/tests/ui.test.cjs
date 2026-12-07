@@ -345,10 +345,11 @@ test('component cards are grouped and coloured like the Overview cards, and labe
   assert.equal(run('HARDWARE_HEADLINES.gpu.length + HARDWARE_HEADLINES.cpu.length'), 16);
 });
 
-test('graph points can show each recording’s game icon, sized to fit', () => {
+test('graph points can show the game’s icon where the game changes, sized to fit', () => {
   assert.equal(run('state.gameMarks'), 'icons');
   assert.deepEqual(json('gameMarker({game:"Cyberpunk 2077", icon_url:"/artwork/steam-icons/1091500.jpg"}, 20)'), { symbol: 'image:///artwork/steam-icons/1091500.jpg', symbolSize: 20 });
   assert.deepEqual(json('gameMarker({game:"Some game", icon_url:"https://elsewhere.example/x.jpg"}, 20)'), { symbol: 'circle', symbolSize: 10 });
+  assert.deepEqual(json('gameChanges([{game:"A"},{game:"A"},{game:"B"},{game:"B"},{game:"A"},{game:"C"}], [1, 2, null, 3, 4, null])'), [0, 3, 4]);
   assert.equal(run('markerSize(5, 900)'), 24);
   assert.equal(run('markerSize(45, 900)'), 20);
   assert.equal(run('markerSize(400, 900)'), 14);
