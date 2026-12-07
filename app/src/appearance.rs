@@ -23,8 +23,8 @@ impl Accent {
 }
 
 /// What a colour says. It means the same in every theme and accent.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tone { Good, Warn, Bad, Quiet, Text }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tone { Good, Warn, Bad, #[default] Quiet, Text }
 
 /// What the windows look like now, with Follow Windows already settled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,20 +37,20 @@ impl Look {
 
     pub fn tone(self, tone: Tone) -> u32 {
         match (tone, self.dark) {
-            (Tone::Good, true) => 0x3DD68C, (Tone::Good, false) => 0x167448,
-            (Tone::Warn, true) => 0xE8B23B, (Tone::Warn, false) => 0x8A5A00,
+            (Tone::Good, true) => 0x43D69A, (Tone::Good, false) => 0x167448,
+            (Tone::Warn, true) => 0xE5B75A, (Tone::Warn, false) => 0x8A5A00,
             (Tone::Bad, true) => 0xF07575, (Tone::Bad, false) => 0xBB303B,
             (Tone::Quiet, true) => 0x969CA8, (Tone::Quiet, false) => 0x5F6B7C,
-            (Tone::Text, true) => 0xEBEDF2, (Tone::Text, false) => 0x202631,
+            (Tone::Text, true) => 0xF0F2F5, (Tone::Text, false) => 0x1B1F24,
         }
     }
 
     /// Smaller text that explains.
-    pub fn muted(self) -> u32 { if self.dark { 0xA6ADB9 } else { 0x535F70 } }
+    pub fn muted(self) -> u32 { if self.dark { 0xA5ABB4 } else { 0x56606D } }
 
     pub fn accent(self) -> u32 {
         match (self.accent, self.dark) {
-            (Accent::Green, true) => 0x3DD68C, (Accent::Green, false) => 0x167448,
+            (Accent::Green, true) => 0x43D69A, (Accent::Green, false) => 0x167448,
             (Accent::Blue, true) => 0x8CBCF5, (Accent::Blue, false) => 0x165EAC,
             (Accent::Purple, true) => 0xC2A7FF, (Accent::Purple, false) => 0x7040B5,
             (Accent::Rose, true) => 0xF6A4C3, (Accent::Rose, false) => 0xA72E60,
@@ -60,10 +60,15 @@ impl Look {
     /// On a button of the accent colour.
     pub fn on_accent(self) -> u32 { if self.dark { 0x000000 } else { 0xFFFFFF } }
 
-    /// Behind a group of things: colour and how solid it is, over what Windows shows behind the window.
-    pub fn card(self) -> (u32, u8) { if self.dark { (0xFFFFFF, 0x0D) } else { (0xFFFFFF, 0xB3) } }
-    pub fn notice(self) -> (u32, u8) { (0xE8B23B, 0x24) }
-    pub fn recap(self) -> (u32, u8) { (self.accent(), if self.dark { 0x24 } else { 0x14 }) }
+    /// Behind everything: the window, the sidebar beside the pages, a card, and something raised on a card.
+    pub fn window(self) -> u32 { if self.dark { 0x17191C } else { 0xF3F4F6 } }
+    pub fn sidebar(self) -> u32 { if self.dark { 0x1C1E22 } else { 0xEBEDF0 } }
+    pub fn card(self) -> u32 { if self.dark { 0x22252A } else { 0xFFFFFF } }
+    pub fn raised(self) -> u32 { if self.dark { 0x2B3033 } else { 0xF4F5F7 } }
+    /// The quiet outline of cards, and the lines between rows.
+    pub fn line(self) -> u32 { if self.dark { 0x343B40 } else { 0xDCE0E5 } }
+    /// A warning card: amber, mostly see-through, over a card.
+    pub fn notice(self) -> (u32, u8) { (0xE8B23B, if self.dark { 0x24 } else { 0x2E }) }
 }
 
 /// Whether Windows is set to dark for apps. Windows itself counts a missing setting as light.
@@ -82,9 +87,10 @@ mod tests {
     use super::*;
     fn looks() -> impl Iterator<Item = Look> { [true, false].into_iter().flat_map(|dark| Accent::ALL.map(|accent| Look { dark, accent })) }
     fn channels(c: u32) -> [f64; 3] { [16, 8, 0].map(|s| (c >> s & 255) as f64) }
-    fn over((top, alpha): (u32, u8), under: u32) -> [f64; 3] {
+    fn over((top, alpha): (u32, u8), under: u32) -> u32 {
         let (t, u, a) = (channels(top), channels(under), alpha as f64 / 255.0);
-        [0, 1, 2].map(|i| t[i] * a + u[i] * (1.0 - a))
+        let [r, g, b] = [0, 1, 2].map(|i| (t[i] * a + u[i] * (1.0 - a)).round() as u32);
+        r << 16 | g << 8 | b
     }
     /// As WCAG measures it.
     fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -111,12 +117,11 @@ mod tests {
     #[test]
     fn text_is_readable_on_everything_it_is_on() {
         for look in looks() {
-            let window = if look.dark { 0x202020 } else { 0xF3F3F3 }; // what Windows 11 shows behind, about
-            for (name, behind) in [("window", (0, 0)), ("card", look.card()), ("recap", look.recap()), ("notice", look.notice())] {
-                let behind = over(behind, window);
+            for (name, behind) in [("window", look.window()), ("sidebar", look.sidebar()), ("card", look.card()), ("raised", look.raised()), ("notice", over(look.notice(), look.card()))] {
+                let behind = channels(behind);
                 let mut on = vec![("text", look.tone(Tone::Text)), ("muted", look.muted())];
                 if name != "notice" { on.extend([("warn", look.tone(Tone::Warn)), ("accent", look.accent())]) }
-                if name == "window" || name == "card" { on.extend([("good", look.tone(Tone::Good)), ("bad", look.tone(Tone::Bad)), ("quiet", look.tone(Tone::Quiet))]) }
+                if name != "notice" { on.extend([("good", look.tone(Tone::Good)), ("bad", look.tone(Tone::Bad)), ("quiet", look.tone(Tone::Quiet))]) }
                 for (what, color) in on {
                     let c = contrast(channels(color), behind);
                     assert!(c >= 4.5, "{what} on {name}, {look:?}: {c:.2}");

@@ -22,6 +22,18 @@ For an unattended install, run `PlayScope-Setup.exe /S`. Add `/NODRIVER` to leav
 
 To remove PlayScope, use **Settings → Apps**. Your matches and settings are kept. PawnIO is listed separately, because other tools may use it.
 
+## The window
+
+PlayScope opens in the system tray. Click its icon, or choose **Show PlayScope** in its menu, to open the window. Closing the window puts PlayScope back in the tray; it keeps recording. **Quit** in the tray menu stops it.
+
+The sidebar has three pages, also on **Ctrl+1**, **Ctrl+2** and **Ctrl+3**:
+
+- **Overview**: whether PlayScope is ready, waiting for a match or recording. During a recording it shows the game, how long it has run, FPS, 1% low, ping and packet loss, the frame rate of the last two minutes, GPU and CPU temperature and lag spikes. Single-player sessions leave out ping, packet loss and lag spikes. Otherwise it shows your last session and the games you played most recently.
+- **Activity**: the last seven days on this PC: totals, each game with a square per match (green without lag spikes, amber with, grey for a play session), and every match by day.
+- **Settings**: everything below. The theme, accent, games, overlay and starting and updating apply as soon as they change. The dashboard connection, the name of this PC and the overlay shortcut wait for **Save** or **Apply**.
+
+The bar at the bottom says whether the dashboard is connected, connecting, unreachable or not set up, and **Open dashboard** opens it. The window remembers its size and place, and the sidebar shows only its icons when the window is narrow.
+
 ## Updates
 
 PlayScope looks for a new version once a day and installs it when no game is running, then starts again. To stop automatic updates, turn them off in **Settings**.
@@ -35,7 +47,7 @@ Updates are signed, and one that has been changed is refused. The check contacts
 ## Which games are recorded
 
 - Steam games are found from Steam's files on your PC, including other drives. No Steam login or internet lookup is needed.
-- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added explicitly under Single-player games in Settings.
+- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added under **Settings → Game detection**.
 - A match starts after three seconds of at least 20 packets a second over public UDP.
 - Steam games without an online match are recorded as play sessions, as described below. Games outside Steam can be chosen for that.
 - A launcher or tool inside a game's folder can be recorded as that game.
@@ -48,9 +60,9 @@ Steam lists each game's modes in its store categories, and keeps a copy in its f
 - **Online multiplayer only**: online matches, as before.
 - **Both**, or no categories listed: online matches are recorded as usual. After 3 minutes in the game without a match, a play session starts, and it ends when a match starts. A play session cut short by a match is kept only if it lasted 2 minutes, so lobbies and matchmaking don't add short sessions.
 
-To record only online matches and the games you choose, turn off **Record Steam games without an online match** in **Settings → Single-player games**, then **Save**. If Steam's files can't be read, Steam games are treated as having both.
+To record only online matches and the games you choose, turn off **Record Steam games without an online match** in **Settings → Game detection**. It applies at once. If Steam's files can't be read, Steam games are treated as having both.
 
-To record a game outside Steam, or a Steam game that isn't recorded the way you want, in **Settings → Single-player games**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Choose **Save** to apply the list. Select an entry and choose **Remove**, then **Save**, to stop recording it this way.
+To record a game outside Steam, or a Steam game that isn't recorded the way you want, in **Settings → Game detection**, choose a game under **Installed on Steam** and choose **Add**. For Xbox, Epic or other stores, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. The list applies at once. Select an entry and choose **Remove** to stop recording it this way.
 
 A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game is removed from the list, or another game PlayScope records is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
 
@@ -60,34 +72,34 @@ PlayScope must run as administrator to see network events. It listens to traffic
 
 ## Appearance
 
-In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent**, then **Save**. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
+In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent colour**. They apply at once. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
 
-The accent colours buttons, switches and the last session. Green, amber and red keep their meaning in every accent. The [in-game overlay](#in-game-overlay) stays black. The dashboard has [its own choice](dashboard.md#appearance).
+The accent colours buttons, switches, the selected page and icons. Green, amber and red keep their meaning in every accent. The [in-game overlay](#in-game-overlay) stays black. The dashboard has [its own choice](dashboard.md#appearance).
 
 ## In-game overlay
 
-A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and accept the warning about anti-cheat. The switch works at once. While Settings is open, an example shows where the pill goes.
+A small black pill at the top of the screen, with CPU and GPU temperature and power, and FPS. It is off until you turn on **Show CPU, GPU and FPS over the game** in **Settings** and accept the warning about anti-cheat. The switch works at once. While the Settings page is open, an example shows where the pill goes.
 
 - It shows while a [recognised game](#which-games-are-recorded) is running, in a match or not, and needs the game's window in front. It also stays while you use a window on another screen. Clicks go through it.
-- **Ctrl+Shift+F10** hides it, and shows it again. It stays hidden until you press it again or PlayScope restarts. To use another shortcut, type it in **Settings** and choose **Save**. Letters and digits need Ctrl or Alt, and F1 to F24, Insert, Delete, Home, End, PageUp and PageDown work alone too. The game doesn't receive the shortcut. Leave it empty for none.
+- **Ctrl+Shift+F10** hides it, and shows it again. It stays hidden until you press it again or PlayScope restarts. To use another shortcut, type it in **Settings** and press Enter or choose **Apply**. Letters and digits need Ctrl or Alt, and F1 to F24, Insert, Delete, Home, End, PageUp and PageDown work alone too. The game doesn't receive the shortcut. Leave it empty for none.
 - Windows tells PlayScope when the shortcut is pressed. PlayScope doesn't watch the keyboard.
 - Outside a recorded match or chosen play session, FPS and temperatures are measured only for the overlay, and only while it is on and not hidden. Nothing is recorded.
 - When a match starts or ends, measuring starts again, so FPS can show a dash for a moment.
 - It is a window of PlayScope's own, on top of the game. Nothing else is installed, and nothing is added to the game. Anti-cheat software could still object to a window on top of a game, so check your game's rules.
 - It can't show over a game in exclusive full screen. Use borderless or windowed mode.
 - Readings this PC doesn't have are left out. CPU temperature and power need the CPU sensor driver.
-- The GPU temperature is the core's. PlayScope's main window shows the hottest spot where the card reports it, which is higher.
+- The GPU temperature is the core's. PlayScope's window shows the hottest spot where the card reports it, which is higher.
 - A window on top can change how Windows displays the game. To check, compare `present_mode`, `fps` and `display_latency_ms` in `hopwatch-seconds.csv` with it on and off.
 
 ## Without a dashboard
 
-Choose **Use without one** when PlayScope first opens. The window then shows the current match, and **Recent matches** shows your last session, each game from the last seven days and your last 10 matches. While a game is running, choose **See all** to open it and **Back** to return. Game posters come from Steam's own files on the PC. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
+Choose **Use without one** when PlayScope first opens. **Overview** then shows the current match and your last session, and **Activity** each game from the last seven days and your last 40 matches, also while a game is running. Game posters come from Steam's own files on the PC. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
 
 You can connect one at any time, but matches recorded before then are not uploaded.
 
 ## Entering the server settings by hand
 
-**Connect this PC** on the dashboard does this for you. It needs the installer, and nothing changes until you choose **Save**. If a link you didn't expect opens the settings window, close it.
+**Connect this PC** on the dashboard does this for you. It needs the installer, and nothing changes until you choose **Save**. If a link you didn't expect opens the Settings page, leave it without saving.
 
 To do it yourself, open **Settings** from the tray menu:
 

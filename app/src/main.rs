@@ -746,8 +746,17 @@ unsafe fn is_shown(window: Rid) -> bool {
 /// "2026-12-04 20:41:00" -> "Today 20:41"
 fn when(start: &str) -> String {
     let Ok(t) = chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S") else { return start.into() };
-    let day = match (chrono::Local::now().date_naive() - t.date()).num_days() { 0 => "Today".into(), 1 => "Yesterday".into(), _ => t.format("%a").to_string() };
-    format!("{day} {}", t.format("%H:%M"))
+    format!("{} {}", short_day(t), t.format("%H:%M"))
+}
+
+fn short_day(t: chrono::NaiveDateTime) -> String {
+    match (chrono::Local::now().date_naive() - t.date()).num_days() { 0 => "Today".into(), 1 => "Yesterday".into(), _ => t.format("%a").to_string() }
+}
+
+/// The heading a match is listed under: "Today", "Yesterday", "Wednesday 3 December".
+fn day(start: &str) -> String {
+    let Ok(t) = chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S") else { return String::new() };
+    match (chrono::Local::now().date_naive() - t.date()).num_days() { 0 => "Today".into(), 1 => "Yesterday".into(), _ => t.format("%A %-d %B").to_string() }
 }
 
 fn minutes(m: f64) -> String {
@@ -764,35 +773,55 @@ fn sessions<'a>(list: impl IntoIterator<Item = &'a week::Recent>) -> String {
     let plays = match plays { 0 => None, 1 => Some("1 play session".to_string()), n => Some(format!("{n} play sessions")) };
     match (online, plays) { (0, Some(p)) => p, (n, None) => matches(n), (n, Some(p)) => format!("{}, {p}", matches(n)) }
 }
+/// What a count of these is called, under the number.
+fn count_label<'a>(list: impl IntoIterator<Item = &'a week::Recent>) -> String {
+    let (plays, online) = list.into_iter().fold((0, 0), |(p, o), m| if m.play { (p + 1, o) } else { (p, o + 1) });
+    match (online, plays) { (_, 0) => "Matches", (0, _) => "Play sessions", _ => "Matches and play sessions" }.into()
+}
 
-/// The latest session, and each game with its picture from Steam.
-fn history_view(recent: &[week::Recent]) -> (Option<ui::Recap>, Vec<ui::Game>) {
+/// Everything the window shows about the last 7 days. Reads Steam's files for the pictures, so only when a match is added.
+#[derive(Clone, Default)]
+struct History { recap: Option<ui::Recap>, shelf: Vec<ui::Game>, totals: Option<ui::Totals>, rows: Vec<ui::Row> }
+
+fn history_view(recent: &[week::Recent]) -> History {
     let time = |start: &str| chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S").ok();
     let session = week::session(recent, |start| time(start).map(|t| t.and_utc().timestamp() as f64 / 60.0));
     let total = |list: &mut dyn Iterator<Item = &week::Recent>| minutes(list.map(|m| m.minutes).sum());
     let recap = session.last().map(|first| ui::Recap {
-        when: when(&first.start).split(' ').next().map(|day| format!("Last session · {day}")).unwrap_or_default(),
-        summary: format!("{}, {}", sessions(session), total(&mut session.iter())),
+        when: format!("{} · {}", time(&first.start).map(short_day).unwrap_or_default(), total(&mut session.iter())),
         fps: week::average_fps(session),
         // Play sessions have no network to judge.
         spikes: session.iter().filter(|m| !m.play).map(|m| m.stalls).sum(),
-        smooth: session.iter().filter(|m| !m.play && m.stalls == 0).count(),
+        count: session.len(),
+        count_label: count_label(session),
         network: session.iter().any(|m| !m.play),
     });
     let mut steam = steam::Catalog::default();
     steam.refresh();
+    let mut art: HashMap<String, Option<std::path::PathBuf>> = HashMap::new();
+    let mut art_for = |game: &str| art.entry(game.to_string()).or_insert_with(|| steam.artwork(game)).clone();
     let shelf = week::by_game(recent).into_iter().take(ui::GAMES).map(|(game, list)| ui::Game {
         name: game.into(),
         summary: format!("{} · {}", sessions(list.iter().copied()), total(&mut list.iter().copied())),
         fps: week::average_fps(list.iter().copied()),
-        art: steam.artwork(game),
+        art: art_for(game),
         matches: list.iter().take(ui::SQUARES).rev().map(|m| ((!m.play).then_some(m.stalls == 0),
             format!("{} · {}{} · {}", when(&m.start), minutes(m.minutes), m.fps.map_or(String::new(), |f| format!(" · {f:.0} fps")), network_text(m)))).collect(),
     }).collect();
-    (recap, shelf)
+    let totals = (!recent.is_empty()).then(|| ui::Totals {
+        count: recent.len(), count_label: count_label(recent), time: total(&mut recent.iter()), fps: week::average_fps(recent),
+    });
+    let rows = recent.iter().take(ui::ROWS).map(|m| ui::Row {
+        day: day(&m.start),
+        game: m.game.clone(),
+        when: format!("{} · {}", time(&m.start).map_or(String::new(), |t| t.format("%H:%M").to_string()), minutes(m.minutes)),
+        fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
+        network: network_text(m),
+        network_color: if m.stalls > 0 && !m.play { Tone::Warn } else { Tone::Quiet },
+        art: art_for(&m.game),
+    }).collect();
+    History { recap, shelf, totals, rows }
 }
-
-type History = (Option<ui::Recap>, Vec<ui::Game>);
 
 /// Shown while FPS isn't being recorded. Kept after the match, so it can be read and fixed then.
 #[derive(Clone, Default, PartialEq)]
@@ -839,38 +868,40 @@ fn fix_fps() {
     });
 }
 
-fn view(s: &Status, dashboard: bool, setup: bool, history: Option<History>, fps: &FpsNotice, dashboard_update: &Option<String>) -> ui::View {
+/// How things are with the dashboard, for the status bar and Settings. `wanted`: uploads are turned on in the saved settings.
+fn link(wanted: bool, push: &push::State) -> ui::Link {
+    let (tone, text, detail) = match (wanted || push.enabled, push.enabled, push.error.is_empty()) {
+        (false, ..) => (Tone::Quiet, "Saved on this PC only", ""),
+        // Turned on, and the uploader hasn't tried yet.
+        (true, false, _) => (Tone::Warn, "Connecting to the dashboard…", ""),
+        (_, _, true) => (Tone::Good, "Dashboard connected", if push.queued > 0 { "Sending matches" } else { "" }),
+        _ if push.refused() => (Tone::Bad, "The dashboard's server refused this PC", "See Settings"),
+        _ => (Tone::Bad, "Can't reach the dashboard", if push.queued > 0 { "Matches wait on this PC" } else { "" }),
+    };
+    ui::Link { tone, text: text.into(), detail: detail.into(), error: push.error.clone() }
+}
+
+/// What the window shows. `art` is the picture of the game being played.
+fn view(s: &Status, saved: &settings::Form, setup: bool, history: &History, fps: &FpsNotice, dashboard_update: &Option<String>, art: Option<std::path::PathBuf>) -> ui::View {
     let idle = !s.error && s.game.is_none();
-    let open = history.is_some();
-    let (recap, shelf) = history.unwrap_or_default();
-    let (dot, title, subtitle) = match (s.error, &s.game, &s.live) {
-        (true, ..) => (Tone::Bad, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
-        (_, Some(g), Some(l)) if l.play => (Tone::Good, g.clone(), "Play session".into()),
-        (_, Some(g), Some(_)) => (Tone::Good, g.clone(), s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Playing".into(), |r| format!("Playing in {r}"))),
-        (_, Some(g), None) => (Tone::Warn, g.clone(), "Waiting for a match to start".into()),
-        (_, None, _) => (Tone::Quiet, "Ready".into(), "Play an online match, or a game chosen in Settings, and it is recorded here.".into()),
+    let (dot, title, subtitle) = match (s.error, &s.game) {
+        (true, _) => (Tone::Bad, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
+        (_, Some(g)) => (Tone::Warn, g.clone(), "The game is running. Recording starts with the next match.".into()),
+        (_, None) => (Tone::Good, "Ready to record".into(), "Waiting for your next game. Online matches are recorded by themselves, and the single-player games chosen in Settings.".into()),
     };
-    let upload = match (s.push.enabled, s.push.error.is_empty(), s.push.queued) {
-        (false, ..) => (Tone::Quiet, "Saved on this PC".into()),
-        (_, true, 0) => (Tone::Good, "Connected".into()),
-        (_, true, _) => (Tone::Good, "Sending…".into()),
-        _ if s.push.refused() => (Tone::Bad, "Server refused, see Settings".into()),
-        _ => (Tone::Bad, "Can't reach server".into()),
+    let place = match (&s.game, &s.live) {
+        (_, Some(l)) if l.play => "Single-player session".into(),
+        (Some(g), Some(_)) => s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Online match".into(), |r| format!("Online match · {r}")),
+        _ => String::new(),
     };
-    let total = minutes(s.recent.iter().map(|m| m.minutes).sum());
+    let pc = if saved.pc.trim().is_empty() { push::computer_name() } else { saved.pc.trim().to_string() };
     ui::View {
-        recap, shelf, dot, title, subtitle, live: s.live.clone(), upload, dashboard,
+        dot, title, subtitle, place, art: art.filter(|_| s.live.is_some()), live: s.live.clone(),
+        recap: history.recap.clone(), shelf: history.shelf.clone(), totals: history.totals.clone(), recent: history.rows.clone(),
+        link: link(saved.enabled, &s.push), dashboard: saved.dashboard_url().is_some(),
         fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
         dashboard_notice: dashboard_update.as_ref().map(|v| format!("Your dashboard is out of date. Version {v} is available.")),
-        setup, idle, history: open,
-        week: if s.recent.is_empty() { String::new() } else { format!("{} in 7 days · {total}", sessions(&s.recent)) },
-        recent: s.recent.iter().take(ui::ROWS).map(|m| ui::Row {
-            game: m.game.clone(),
-            when: format!("{} · {}", when(&m.start), minutes(m.minutes)),
-            fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
-            network: network_text(m),
-            network_color: if m.stalls > 0 && !m.play { Tone::Warn } else { Tone::Quiet },
-        }).collect(),
+        setup, idle, pc,
     }
 }
 
@@ -882,39 +913,58 @@ fn saved_settings() -> settings::Form { read_settings().unwrap_or_default() }
 
 fn look(form: &settings::Form) -> Look { Look::new(form.theme, form.accent, appearance::system_dark) }
 
-/// The address the settings window was filled in with, and the dashboard that goes with it.
+/// The address the settings page was filled in with, and the dashboard that goes with it.
 static FILLED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
-static SETTINGS_WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static SETTINGS_TEST: OnceLock<Mutex<Option<std::sync::mpsc::Receiver<String>>>> = OnceLock::new();
+/// The settings page is being filled in from the file: its switches and lists aren't being changed by a person.
+static FILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A setting the window shows was saved: read the file again now rather than within the second.
+static REREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The settings live in the main window.
+fn settings_window() -> Rid { WINDOW.load(Ordering::Relaxed) }
+
+fn input_text(name: &str) -> String {
+    unsafe {
+        let ptr = Rtext_input_get_text(widget_find(settings_window(), name));
+        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+    }
+}
+fn checked(name: &str) -> bool { unsafe { Rcheckbox_is_checked(widget_find(settings_window(), name)) != 0 } }
+fn chosen<T: Copy + Default>(name: &str, all: &[T]) -> T {
+    let index = unsafe { Rcombo_box_get_selected(widget_find(settings_window(), name)) };
+    usize::try_from(index).ok().and_then(|i| all.get(i).copied()).unwrap_or_default()
+}
 
 fn settings_form() -> settings::Form {
-    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    let text = |name| unsafe {
-        let ptr = Rtext_input_get_text(widget_find(window, name));
-        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
-    };
-    fn chosen<T: Copy + Default>(name: &str, all: &[T]) -> T {
-        let index = unsafe { Rcombo_box_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), name)) };
-        usize::try_from(index).ok().and_then(|i| all.get(i).copied()).unwrap_or_default()
-    }
     settings::Form {
-        enabled: unsafe { Rcheckbox_is_checked(widget_find(window, "enabled")) != 0 },
-        updates: unsafe { Rcheckbox_is_checked(widget_find(window, "updates")) != 0 },
-        overlay: unsafe { Rcheckbox_is_checked(widget_find(window, "overlay")) != 0 },
-        auto_play: unsafe { Rcheckbox_is_checked(widget_find(window, "auto_play")) != 0 },
-        hotkey: text("hotkey"),
+        enabled: checked("enabled"), updates: checked("updates"), overlay: checked("overlay"), auto_play: checked("auto_play"),
+        hotkey: input_text("hotkey"),
         theme: chosen("theme", &Theme::ALL), accent: chosen("accent", &Accent::ALL),
-        url: text("url"), org: text("org"), bucket: text("bucket"), token: text("token"), pc: text("pc"),
+        url: input_text("url"), org: input_text("org"), bucket: input_text("bucket"), token: input_text("token"), pc: input_text("pc"),
         // Another server has another dashboard.
-        dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == text("url") { filled.1.clone() } else { String::new() } },
+        dashboard: { let filled = FILLED.lock().unwrap(); if filled.0 == input_text("url") { filled.1.clone() } else { String::new() } },
         // Chosen games are saved as they are added and removed.
         play: PLAY_CHOICES.lock().unwrap().clone(),
     }
 }
 
+/// The settings page as it was last filled in or saved, to tell what has been typed since.
+static BASELINE: Mutex<Option<settings::Form>> = Mutex::new(None);
+fn set_baseline() { *BASELINE.lock().unwrap() = Some(settings_form()) }
+
+/// Something typed into the settings page that waits for Save or Apply: the connection, the name of this PC, the shortcut.
+/// Compared with what the page showed, not with the file, so a change saved elsewhere isn't taken for one.
+fn settings_draft() -> bool {
+    let Some(base) = BASELINE.lock().unwrap().clone() else { return false };
+    let form = settings_form();
+    form.enabled != base.enabled || form.url != base.url || form.org != base.org || form.bucket != base.bucket
+        || form.token != base.token || form.pc != base.pc || form.hotkey != base.hotkey || form.dashboard != base.dashboard
+}
+
 fn settings_message(message: &str) {
-    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    if window != R_INVALID_ID { ui::set_label(widget_find(window, "message"), message); }
+    let window = settings_window();
+    if window != R_INVALID_ID { ui::set_message(window, message) }
 }
 
 fn save_settings() {
@@ -925,27 +975,68 @@ fn save_settings() {
     }
     match form.save(&data_dir().join("push.ini")) {
         Ok(()) => {
-            ui::show_setup(SETTINGS_WINDOW.load(Ordering::Relaxed), !form.enabled);
+            REREAD.store(true, Ordering::Relaxed);
+            set_baseline();
+            ui::show_setup(settings_window(), !form.enabled);
             if let Err(error) = save_autostart() { log_line(&error); settings_message(&format!("Everything else was saved. {error}")); return }
             settings_message("Saved.");
             if form.enabled { test_settings(true) }
         }
         Err(error) => {
-            ui::show_details(SETTINGS_WINDOW.load(Ordering::Relaxed), true);
+            ui::show_details(settings_window(), true);
             settings_message(&error)
         }
     }
 }
 
-/// The overlay's switch works at once. Everything else in the form still waits for Save.
-fn switch_overlay(on: bool) {
+/// Changes one setting in the saved file, leaving the rest as they were saved: what is typed into the connection details
+/// still waits for Save.
+fn change_saved(change: impl FnOnce(&mut settings::Form) -> Result<(), String>) -> Result<settings::Form, String> {
     let path = data_dir().join("push.ini");
-    let saved = match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(settings::Form::parse(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(settings::Form::default()),
-        Err(e) => Err(format!("Could not read settings: {e}")), // saving now would lose them
+    let mut form = match std::fs::read_to_string(&path) {
+        Ok(text) => settings::Form::parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
+        Err(e) => return Err(format!("Could not read settings: {e}")), // saving now would lose them
     };
-    match saved.and_then(|form| { let form = settings::Form { overlay: on, ..form }; form.save(&path).map(|_| form) }) {
+    change(&mut form)?;
+    form.save(&path)?;
+    REREAD.store(true, Ordering::Relaxed);
+    Ok(form)
+}
+
+/// A switch or a list that applies at once. Says so only if it couldn't be saved.
+fn apply_setting(change: impl FnOnce(&mut settings::Form)) {
+    if FILLING.load(Ordering::Relaxed) { return }
+    match change_saved(|form| { change(form); Ok(()) }) {
+        Ok(_) => settings_message(""),
+        Err(error) => {
+            // Back to what is saved, so the switch doesn't show a change that didn't happen. What is typed stays.
+            // If the file can't be read, as it was last shown.
+            if let Some(saved) = read_settings().or_else(|| BASELINE.lock().unwrap().clone()) { fill_immediate(&saved) }
+            settings_message(&error)
+        }
+    }
+}
+
+fn apply_hotkey() {
+    let text = input_text("hotkey");
+    let saved = saved_settings();
+    if settings::hotkey(&text).is_some_and(|k| saved.overlay && settings::hotkey(&saved.hotkey) != Some(k) && !overlay::hotkey_is_free(k)) {
+        settings_message(&format!("Another program uses {}, so choose another shortcut.", text.trim()));
+        return
+    }
+    let result = change_saved(|form| { form.hotkey = text.clone(); Ok(()) });
+    if result.is_ok() { if let Some(base) = BASELINE.lock().unwrap().as_mut() { base.hotkey = text.clone() } }
+    match result {
+        Ok(_) if text.trim().is_empty() => settings_message("The overlay has no shortcut now."),
+        Ok(_) => settings_message(&format!("{} shows or hides the overlay.", text.trim())),
+        Err(error) => settings_message(&error),
+    }
+}
+
+/// The overlay's switch works at once.
+fn switch_overlay(on: bool) {
+    match change_saved(|form| { form.overlay = on; Ok(()) }) {
         Ok(form) if on => {
             OVERLAY_HIDDEN.store(false, Ordering::Relaxed);
             let key = form.hotkey.trim();
@@ -953,7 +1044,7 @@ fn switch_overlay(on: bool) {
         }
         Ok(_) => settings_message("The overlay is off."),
         Err(error) => {
-            unsafe { Rcheckbox_set_checked(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "overlay"), !on as i32) }
+            unsafe { Rcheckbox_set_checked(widget_find(settings_window(), "overlay"), !on as i32) }
             settings_message(&error)
         }
     }
@@ -961,6 +1052,8 @@ fn switch_overlay(on: bool) {
 
 /// The installed Steam games offered in Settings, in the order shown.
 static STEAM_GAMES: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+/// The chosen games, in the order the list shows them.
+static PLAY_SHOWN: Mutex<Vec<settings::PlayGame>> = Mutex::new(Vec::new());
 
 fn fill_play(play: &[settings::PlayGame]) {
     let mut steam = steam::Catalog::default();
@@ -968,26 +1061,23 @@ fn fill_play(play: &[settings::PlayGame]) {
     let offered: Vec<(u32, String)> = steam.installed().into_iter()
         .filter(|(app, _)| !play.iter().any(|g| matches!(g, settings::PlayGame::Steam { app: a, .. } if a == app))).collect();
     let names: Vec<String> = offered.iter().map(|g| g.1.clone()).collect();
-    ui::show_play(SETTINGS_WINDOW.load(Ordering::Relaxed), &names, &play.iter().map(|g| g.label()).collect::<Vec<_>>());
+    ui::show_play(settings_window(), &names, &play.iter().map(|g| g.label()).collect::<Vec<_>>());
     *STEAM_GAMES.lock().unwrap() = offered;
+    *PLAY_SHOWN.lock().unwrap() = play.to_vec();
 }
 
-/// Adding or removing a game works at once, like the overlay's switch. Everything else in the form still waits for Save.
+/// Adding or removing a game works at once, like the overlay's switch.
 fn change_play(change: impl FnOnce(&mut Vec<settings::PlayGame>) -> Result<String, String>) -> bool {
-    let path = data_dir().join("push.ini");
-    let saved = match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(settings::Form::parse(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(settings::Form::default()),
-        Err(e) => Err(format!("Could not read settings: {e}")), // saving now would lose them
-    };
-    let result = saved.and_then(|mut form| {
-        let message = change(&mut form.play)?;
-        form.save(&path)?;
-        *PLAY_CHOICES.lock().unwrap() = form.play.clone();
-        fill_play(&form.play);
-        Ok(message)
-    });
-    settings_message(result.as_ref().unwrap_or_else(|e| e));
+    let mut message = String::new();
+    let result = change_saved(|form| { message = change(&mut form.play)?; Ok(()) });
+    match &result {
+        Ok(form) => {
+            *PLAY_CHOICES.lock().unwrap() = form.play.clone();
+            fill_play(&form.play);
+            settings_message(&message);
+        }
+        Err(error) => settings_message(error),
+    }
     result.is_ok()
 }
 
@@ -997,7 +1087,7 @@ fn add_play(game: settings::PlayGame) -> bool {
 }
 
 fn add_steam_game() {
-    let index = unsafe { Rcombo_box_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "play.steam")) };
+    let index = unsafe { Rcombo_box_get_selected(widget_find(settings_window(), "play.steam")) };
     let chosen = usize::try_from(index).ok().and_then(|i| STEAM_GAMES.lock().unwrap().get(i).cloned());
     match chosen.and_then(|(app, name)| settings::PlayGame::steam(app, &name)) {
         Some(game) => { add_play(game); }
@@ -1006,24 +1096,20 @@ fn add_steam_game() {
 }
 
 fn add_program_game() {
-    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    let text = |name| unsafe {
-        let ptr = Rtext_input_get_text(widget_find(window, name));
-        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
-    };
-    match settings::PlayGame::program(&text("play.exe"), &text("play.name")) {
+    match settings::PlayGame::program(&input_text("play.exe"), &input_text("play.name")) {
         Ok(game) => if add_play(game) {
-            for name in ["play.exe", "play.name"] { unsafe { Rtext_input_set_text(widget_find(window, name), cstr("").as_ptr()) } }
+            for name in ["play.exe", "play.name"] { unsafe { Rtext_input_set_text(widget_find(settings_window(), name), cstr("").as_ptr()) } }
         },
         Err(error) => settings_message(&error),
     }
 }
 
 fn remove_play_game() {
-    let index = unsafe { Rlist_view_get_selected(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "play.list")) };
-    let Ok(index) = usize::try_from(index) else { settings_message("Choose a game in the list first."); return };
+    let index = unsafe { Rlist_view_get_selected(widget_find(settings_window(), "play.list")) };
+    let Some(chosen) = usize::try_from(index).ok().and_then(|i| PLAY_SHOWN.lock().unwrap().get(i).cloned()) else { settings_message("Choose a game in the list first."); return };
+    // The saved list can have changed since it was shown, so the game is found again by what it is.
     let _ = change_play(|list| {
-        if index >= list.len() { return Err("Choose a game in the list first.".into()) }
+        let Some(index) = list.iter().position(|g| g.same(&chosen)) else { return Err(format!("{} was already removed.", chosen.name())) };
         let game = list.remove(index);
         Ok(format!("{} is no longer recorded as play sessions. A session already running ends now.", game.name()))
     });
@@ -1035,12 +1121,13 @@ fn autostart_state() -> Option<bool> {
 }
 
 fn save_autostart() -> Result<(), String> {
-    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    let wanted = unsafe { Rcheckbox_is_checked(widget_find(window, "autostart")) != 0 };
+    let wanted = checked("autostart");
     match autostart_state() {
         Some(now) if now != wanted => {
             let result = autostart::set(wanted, &exe_dir());
-            ui::show_autostart(window, autostart_state());
+            FILLING.store(true, Ordering::Relaxed);
+            ui::show_autostart(settings_window(), autostart_state());
+            FILLING.store(false, Ordering::Relaxed);
             result
         }
         _ => Ok(()),
@@ -1058,7 +1145,7 @@ fn test_settings(saved: bool) {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     *receiver.lock().unwrap() = Some(rx);
-    unsafe { Rwidget_set_enabled(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "test"), R_FALSE); }
+    unsafe { Rwidget_set_enabled(widget_find(settings_window(), "test"), R_FALSE); }
     settings_message("Testing server access…");
     std::thread::spawn(move || {
         let result = match push::test_connection(&config) {
@@ -1081,7 +1168,7 @@ fn poll_settings_test() {
         };
         if let Some(message) = result {
             settings_message(&message);
-            unsafe { Rwidget_set_enabled(widget_find(SETTINGS_WINDOW.load(Ordering::Relaxed), "test"), R_TRUE); }
+            unsafe { Rwidget_set_enabled(widget_find(settings_window(), "test"), R_TRUE); }
             *receiver = None;
         }
     }
@@ -1089,19 +1176,96 @@ fn poll_settings_test() {
 
 fn fill_settings(form: &settings::Form) {
     *FILLED.lock().unwrap() = (form.url.clone(), form.dashboard.clone());
-    let window = SETTINGS_WINDOW.load(Ordering::Relaxed);
+    let window = settings_window();
+    FILLING.store(true, Ordering::Relaxed);
     ui::show_setup(window, !form.enabled);
+    fill_immediate(form);
+    FILLING.store(true, Ordering::Relaxed);
     unsafe {
         Rcheckbox_set_checked(widget_find(window, "enabled"), form.enabled as i32);
+        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc), ("hotkey", &form.hotkey)] {
+            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
+        }
+    }
+    FILLING.store(false, Ordering::Relaxed);
+    set_baseline();
+}
+
+/// The switches and lists that apply as soon as they change.
+fn fill_immediate(form: &settings::Form) {
+    let window = settings_window();
+    FILLING.store(true, Ordering::Relaxed);
+    unsafe {
         Rcheckbox_set_checked(widget_find(window, "updates"), form.updates as i32);
         Rcheckbox_set_checked(widget_find(window, "overlay"), form.overlay as i32);
         Rcheckbox_set_checked(widget_find(window, "auto_play"), form.auto_play as i32);
         Rcombo_box_set_selected(widget_find(window, "theme"), Theme::ALL.iter().position(|t| *t == form.theme).unwrap_or(0) as i32);
         Rcombo_box_set_selected(widget_find(window, "accent"), Accent::ALL.iter().position(|a| *a == form.accent).unwrap_or(0) as i32);
-        for (name, value) in [("url", &form.url), ("org", &form.org), ("bucket", &form.bucket), ("token", &form.token), ("pc", &form.pc), ("hotkey", &form.hotkey)] {
-            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
-        }
     }
+    FILLING.store(false, Ordering::Relaxed);
+}
+
+/// Fills the settings page from the saved file, replacing anything typed and not saved.
+fn load_settings_page() {
+    let form = match std::fs::read_to_string(data_dir().join("push.ini")) {
+        Ok(text) => settings::Form::parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
+        Err(error) => {
+            settings_message(&format!("Could not read settings: {error}. Existing values have not been replaced."));
+            return;
+        }
+    };
+    fill_settings(&form);
+    fill_play(&form.play);
+    FILLING.store(true, Ordering::Relaxed);
+    ui::show_autostart(settings_window(), autostart_state());
+    FILLING.store(false, Ordering::Relaxed);
+}
+
+/// The page asked for, by the sidebar, a shortcut, the tray or a notice. Shown by the main loop. 0: none.
+static PAGE_WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The page shown, as an index of ui::Page::ALL.
+static PAGE_SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn open_page(page: ui::Page) {
+    PAGE_WANTED.store(ui::Page::ALL.iter().position(|p| *p == page).unwrap_or(0) + 1, Ordering::Relaxed);
+}
+fn page_shown() -> ui::Page { ui::Page::ALL[PAGE_SHOWN.load(Ordering::Relaxed).min(2)] }
+
+/// From the tray, or a link from the dashboard: Settings as saved, in front.
+fn show_settings() {
+    if !SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_some() { settings_message("") }
+    load_settings_page();
+    open_page(ui::Page::Settings);
+    unsafe { Rwindow_focus(settings_window()) }
+}
+
+// ---------- where the window was ----------
+
+fn geometry_path() -> std::path::PathBuf { data_dir().join("window.ini") }
+
+/// x, y, width, height, as saved when the window was last closed.
+fn saved_geometry() -> Option<(i32, i32, i32, i32)> {
+    let text = std::fs::read_to_string(geometry_path()).ok()?;
+    let n: Vec<i32> = text.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (n.len() == 4).then(|| (n[0], n[1], n[2], n[3]))
+}
+
+fn save_geometry(window: Rid) {
+    let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+    unsafe {
+        if !is_shown(window) { return }
+        Rwindow_get_position(window, &mut x, &mut y);
+        Rwindow_get_size(window, &mut w, &mut h);
+    }
+    if w > 0 && h > 0 { let _ = std::fs::write(geometry_path(), format!("{x} {y} {w} {h}\n")); }
+}
+
+/// On a screen that is still there: a monitor may have been taken away or moved since. The title bar must show.
+fn on_screen(x: i32, y: i32) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+    use windows_sys::Win32::Foundation::POINT;
+    [(x + 60, y + 12), (x + 200, y + 12)].iter().all(|&(x, y)| !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_null())
 }
 
 // ---------- one copy at a time ----------
@@ -1133,46 +1297,14 @@ fn poll_request() {
     match saved_settings().with_link(&link) {
         Some(form) => {
             fill_settings(&form);
+            // Filled in, not saved: it waits for Save like anything typed.
+            *BASELINE.lock().unwrap() = Some(saved_settings());
             settings_message(&format!("Filled in from your dashboard. If {} is your server, check the name of this PC and choose Save.", form.url.trim()));
         }
         None => settings_message("That link was incomplete, so nothing was filled in. Open the dashboard and choose Connect this PC again."),
     }
 }
 
-fn show_settings() {
-    unsafe {
-        let mut window = SETTINGS_WINDOW.load(Ordering::Relaxed);
-        if window == R_INVALID_ID {
-            window = ui::create_settings(env!("CARGO_PKG_VERSION"));
-            SETTINGS_WINDOW.store(window, Ordering::Relaxed);
-            // The ZIP download has nothing to update itself with.
-            if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
-            let icon = icon_rgba();
-            Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
-            Rwindow_set_close_callback(window, Some(on_close), std::ptr::null_mut());
-        }
-        let form = match std::fs::read_to_string(data_dir().join("push.ini")) {
-            Ok(text) => settings::Form::parse(&text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
-            Err(error) => {
-                settings_message(&format!("Could not read settings: {error}. Existing values have not been replaced."));
-                Rwindow_focus(window);
-                return;
-            }
-        };
-        fill_settings(&form);
-        fill_play(&form.play);
-        ui::show_autostart(window, autostart_state());
-        if SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_none() {
-            // Why uploads aren't working, if they aren't.
-            settings_message(&STATUS.get().map(|s| s.lock().unwrap().push.error.clone()).unwrap_or_default());
-        }
-        Rwindow_focus(window);
-    }
-}
-
-/// The recent matches are open instead of the Ready screen or the match being played.
-static HISTORY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WINDOW: AtomicU32 = AtomicU32::new(R_INVALID_ID);
 static STATUS: OnceLock<Arc<Mutex<Status>>> = OnceLock::new();
 
@@ -1216,10 +1348,12 @@ static CHECK_FOR_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 static UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 unsafe extern "C" fn on_check_updates(_: Rid, _: *mut c_void) { CHECK_FOR_UPDATES.store(true, Ordering::Relaxed) }
 unsafe extern "C" fn on_quit(_: Rid, _: *mut c_void) {
+    save_geometry(WINDOW.load(Ordering::Relaxed));
     Rquit(0)
 }
-// The X button hides to tray instead of quitting.
+// The X button hides to tray instead of quitting. Recording goes on.
 unsafe extern "C" fn on_close(window: Rid, _: *mut c_void) -> i32 {
+    save_geometry(window);
     Rwindow_hide(window);
     R_FALSE
 }
@@ -1275,8 +1409,11 @@ fn update_overlay(overlay: &mut overlay::Overlay, status: &Mutex<Status>) {
     if overlay::PRESSED.swap(false, Ordering::Relaxed) && on && game.is_some() { OVERLAY_HIDDEN.fetch_xor(true, Ordering::Relaxed); }
     if on && game.is_some() && OVERLAY_HIDDEN.load(Ordering::Relaxed) { overlay.hide(); return }
     if on && game.is_some_and(|(pid, readings)| overlay.show_over_game(pid, readings)) { return }
-    let settings = SETTINGS_WINDOW.load(Ordering::Relaxed);
-    if unsafe { is_shown(settings) && Rcheckbox_is_checked(widget_find(settings, "overlay")) != 0 } { overlay.show_example() } else { overlay.hide() }
+    if settings_open() && unsafe { Rcheckbox_is_checked(widget_find(settings_window(), "overlay")) != 0 } { overlay.show_example() } else { overlay.hide() }
+}
+
+/// The window is open on Settings.
+fn settings_open() -> bool { page_shown() == ui::Page::Settings && unsafe { is_shown(settings_window()) }
 }
 unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
@@ -1297,9 +1434,13 @@ fn main() {
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver
-        let mut main_window = ui::Main::create(look(&saved_settings()));
+        // As big as it was last time, where it was if a screen still shows that place.
+        let geometry = saved_geometry();
+        let size = geometry.map_or(ui::SIZE, |(.., w, h)| (w, h));
+        let mut main_window = ui::Main::create(look(&saved_settings()), env!("CARGO_PKG_VERSION"), size);
         let window = main_window.window;
         WINDOW.store(window, Ordering::Relaxed);
+        if let Some((x, y, ..)) = geometry.filter(|g| on_screen(g.0, g.1)) { Rwindow_set_position(window, x, y) }
         let icon = icon_rgba();
         Rwindow_set_icon(window, icon.as_ptr(), 32, 32);
         Rwindow_set_close_callback(window, Some(on_close), std::ptr::null_mut());
@@ -1329,14 +1470,20 @@ fn main() {
         Rtray_set_clicked_callback(tray, Some(on_tray), std::ptr::null_mut());
 
         let _ = ui::OVERLAY_SWITCHED.set(switch_overlay);
-        action_bind("settings.open", |_, _| show_settings());
+        for page in ui::Page::ALL { action_bind(&page.action(), move |_, _| open_page(page)) }
         action_bind("dashboard.open", |_, _| open_dashboard());
         action_bind("dashboard.settings", |_, _| open_dashboard_settings());
-        action_bind("history.open", |_, _| HISTORY.store(true, Ordering::Relaxed));
-        action_bind("history.close", |_, _| HISTORY.store(false, Ordering::Relaxed));
         action_bind("settings.save", |_, _| save_settings());
         action_bind("settings.test", |_, _| test_settings(false));
-        action_bind("settings.close", |_, _| { Rwindow_hide(SETTINGS_WINDOW.load(Ordering::Relaxed)); });
+        // Switches and lists that apply at once.
+        action_bind("settings.theme", |_, _| { let theme = chosen("theme", &Theme::ALL); apply_setting(|f| f.theme = theme) });
+        action_bind("settings.accent", |_, _| { let accent = chosen("accent", &Accent::ALL); apply_setting(|f| f.accent = accent) });
+        action_bind("settings.auto_play", |_, _| { let on = checked("auto_play"); apply_setting(|f| f.auto_play = on) });
+        action_bind("settings.updates", |_, _| { let on = checked("updates"); apply_setting(|f| f.updates = on) });
+        action_bind("settings.hotkey", |_, _| apply_hotkey());
+        action_bind("settings.autostart", |_, _| if !FILLING.load(Ordering::Relaxed) {
+            match save_autostart() { Ok(()) => settings_message(""), Err(error) => { log_line(&error); settings_message(&error) } }
+        });
         action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
         action_bind("setup.skip", |_, _| skip_setup());
         action_bind("fps.fix", |_, _| fix_fps());
@@ -1346,20 +1493,31 @@ fn main() {
         if !exe_dir().join("PresentMon.exe").exists() {
             FPS_NOTICE.lock().unwrap().text = format!("FPS isn't being recorded. {}", perf::FpsProblem::Missing);
         }
+        // The ZIP download has nothing to update itself with.
+        if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
+        load_settings_page();
         if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<(Status, bool, bool, FpsNotice, Option<String>)> = None;
-        let mut dashboard = saved_settings().dashboard_url().is_some();
+        let mut shown: Option<(Status, bool, FpsNotice, Option<String>, settings::Form)> = None;
         let mut overlay = overlay::Overlay::new();
         let mut overlay_read: Option<Instant> = None;
         let mut saved = saved_settings();
         let mut hotkey_refused = String::new();
         let mut was_running = (false, false);
-        let mut history = None;
+        let mut history: Option<(Vec<week::Recent>, History)> = None;
+        let mut art: Option<(String, Option<std::path::PathBuf>)> = None; // of the game being played
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
-            if overlay_read.map_or(true, |t| t.elapsed() > Duration::from_secs(1)) {
+            main_window.adapt();
+            let wanted = PAGE_WANTED.swap(0, Ordering::Relaxed);
+            if wanted > 0 {
+                // Settings as saved, unless something typed there still waits for Save.
+                if ui::Page::ALL[wanted - 1] == ui::Page::Settings && main_window.page() != ui::Page::Settings && !settings_draft() { load_settings_page() }
+                main_window.go(ui::Page::ALL[wanted - 1]);
+                PAGE_SHOWN.store(wanted - 1, Ordering::Relaxed);
+            }
+            if REREAD.swap(false, Ordering::Relaxed) || overlay_read.map_or(true, |t| t.elapsed() > Duration::from_secs(1)) {
                 overlay_read = Some(Instant::now());
                 // Missing or unreadable for a moment, as while an editor replaces it, mustn't change anything.
                 if let Some(form) = read_settings() { saved = form }
@@ -1385,23 +1543,24 @@ fn main() {
                     if saved_settings().updates { updates::look_for_update() }
                 }
                 // Not while someone is filling in the settings, which would be lost.
-                if !playing && !updater.manual_active() && !is_shown(SETTINGS_WINDOW.load(Ordering::Relaxed)) && updates::FOUND.swap(false, Ordering::Relaxed) {
+                if !playing && !updater.manual_active() && !settings_open() && !settings_draft() && updates::FOUND.swap(false, Ordering::Relaxed) {
                     log_line("Installing an update");
                     updater.install()
                 }
             }
-            // A game or match that starts is shown once. After that the recent matches can be opened while it runs.
+            // A game or match that starts is shown once, unless Settings is being filled in. After that Activity can be opened while it runs.
             let running = { let s = status.lock().unwrap(); (s.game.is_some(), s.live.is_some()) };
-            if (running.0 && !was_running.0) || (running.1 && !was_running.1) { HISTORY.store(false, Ordering::Relaxed) }
+            if ((running.0 && !was_running.0) || (running.1 && !was_running.1)) && main_window.page() == ui::Page::Activity { open_page(ui::Page::Overview) }
             was_running = running;
-            let now = (status.lock().unwrap().clone(), needs_setup(), HISTORY.load(Ordering::Relaxed), FPS_NOTICE.lock().unwrap().clone(), dashboard_update());
+            let now = (status.lock().unwrap().clone(), needs_setup(), FPS_NOTICE.lock().unwrap().clone(), dashboard_update(), saved.clone());
             if shown.as_ref() == Some(&now) { continue }
-            // Reading the file is only worth it when uploads were turned on or off.
-            if shown.as_ref().map_or(true, |old| old.0.push.enabled != now.0.push.enabled) { dashboard = saved_settings().dashboard_url().is_some() }
             // Reads Steam's files, so not again each second of a match.
-            if !now.2 { history = None }
-            else if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
-            main_window.update(view(&now.0, dashboard, now.1, history.as_ref().map(|h| h.1.clone()), &now.3, &now.4));
+            if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
+            if art.as_ref().map(|a| &a.0) != now.0.game.as_ref() {
+                art = now.0.game.clone().map(|game| { let mut steam = steam::Catalog::default(); steam.refresh(); let path = steam.artwork(&game); (game, path) });
+            }
+            let history_now = history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
+            main_window.update(view(&now.0, &now.4, now.1, &history_now, &now.2, &now.3, art.as_ref().and_then(|a| a.1.clone())));
             shown = Some(now);
         }
         STOP_SAMPLER.store(true, Ordering::Relaxed);

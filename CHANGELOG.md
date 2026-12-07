@@ -6,6 +6,16 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🪟 Windows app window
+
+- The Windows app is now one window with a sidebar: **Overview**, **Activity** and **Settings**. Settings and the recent matches no longer open in a window of their own, and **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between them.
+- **Overview** shows **Ready to record** with your last session (average FPS, lag spikes, matches) and your recent games. During a recording it shows the game and its picture, elapsed time, FPS, 1% low, ping, packet loss, the frame rate of the last two minutes, GPU and CPU temperature and lag spikes. Single-player sessions leave out the network figures.
+- **Activity** replaces **Recent matches**: totals for the last seven days, each game, and up to 40 matches grouped by day.
+- **Settings** is grouped into Dashboard, Game detection, Appearance, In-game overlay, and Starting and updating. The theme, accent, games and switches apply as soon as they change; the dashboard connection and the overlay shortcut still wait for **Save** or **Apply**.
+- A bar along the bottom says whether the dashboard is connected, connecting, unreachable or not set up, with **Open dashboard** beside it. The sidebar shows the PC's name and the app's version.
+- The window can be resized, remembers its size and place, and shows only icons in the sidebar when it is narrow. Closing it still leaves PlayScope recording in the tray.
+- New dark and light colours, with the same four accents.
+
 ### 📶 Ping
 
 - When a game server doesn't answer ping, the Windows app now times the last network router on the way to it instead, so most servers get a ping figure. The app's window shows it with a ~, for example ~156 ms.
