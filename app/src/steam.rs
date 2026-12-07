@@ -103,7 +103,7 @@ fn libraries(root: &Path, contents: &str) -> Vec<PathBuf> {
 }
 
 #[derive(Debug)]
-struct Game { directory: String, name: String, app: String }
+struct Game { directory: String, name: String, app: String, build: Option<u64> }
 
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase()
@@ -121,7 +121,9 @@ fn manifest(library: &Path, contents: &str) -> Option<Game> {
     let name = name.replace([',', '"', '\r', '\n'], " ").trim().to_string();
     if name.is_empty() { return None }
     let app = text(state, "appid").unwrap_or_default();
-    Some(Game { app, directory: normalized(&library.join("steamapps").join("common").join(install)), name })
+    // Steam's number for the build installed; it changes with every update.
+    let build = text(state, "buildid").and_then(|b| b.parse::<u64>().ok()).filter(|b| *b > 0);
+    Some(Game { app, build, directory: normalized(&library.join("steamapps").join("common").join(install)), name })
 }
 
 /// What Steam's store categories say a game is played as.
@@ -213,6 +215,9 @@ impl Catalog {
             _ => app_number(&self.games.iter().find(|g| g.name == game)?.app),
         }
     }
+
+    /// The Steam build of the game installed in the folder the program runs from, as Steam last wrote it.
+    pub fn build_for_path(&self, exe: &Path) -> Option<u64> { self.install_for_path(exe)?.build }
 
     /// Every installed game with an app id, by name, to choose from.
     pub fn installed(&self) -> Vec<(u32, String)> {
@@ -431,6 +436,55 @@ fn steam_roots() -> Vec<PathBuf> {
 #[cfg(not(windows))]
 fn steam_roots() -> Vec<PathBuf> { Vec::new() }
 
+/// A version as a program's file states it, tidied: "1, 2, 0, 5" becomes "1.2.0.5". None if it is empty or all zeros.
+pub fn clean_version(text: &str) -> Option<String> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let text = if text.contains(',') { text.split(',').map(str::trim).collect::<Vec<_>>().join(".") } else { text.to_string() };
+    let text: String = text.chars().filter(|c| !c.is_control() && *c != '"').take(40).collect();
+    let text = text.trim().to_string();
+    (!text.is_empty() && text.chars().any(|c| c.is_ascii_alphanumeric() && c != '0')).then_some(text)
+}
+
+/// The version written into a program's file: its product version, else its file version. Read from the file, never the running game.
+#[cfg(windows)]
+pub fn exe_version(exe: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
+        if size == 0 { return None }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 { return None }
+        let query = |name: &str| -> Option<(*const u8, u32)> {
+            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            (VerQueryValueW(data.as_ptr().cast(), name.as_ptr(), &mut ptr, &mut len) != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const u8, len))
+        };
+        // The text versions, in each language the file lists, then English (US) in Unicode.
+        let mut languages: Vec<String> = query(r"\VarFileInfo\Translation").map(|(ptr, len)| {
+            std::slice::from_raw_parts(ptr.cast::<u16>(), (len / 2) as usize).chunks(2).filter(|p| p.len() == 2).map(|p| format!("{:04x}{:04x}", p[0], p[1])).collect()
+        }).unwrap_or_default();
+        languages.push("040904b0".into());
+        for key in ["ProductVersion", "FileVersion"] {
+            for language in &languages {
+                if let Some((ptr, len)) = query(&format!(r"\StringFileInfo\{language}\{key}")) {
+                    let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr.cast::<u16>(), len as usize));
+                    if let Some(version) = clean_version(&text) { return Some(version) }
+                }
+            }
+        }
+        let (ptr, len) = query(r"\")?;
+        if (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() { return None }
+        let fixed = &*(ptr as *const VS_FIXEDFILEINFO);
+        let (ms, ls) = (fixed.dwProductVersionMS, fixed.dwProductVersionLS);
+        clean_version(&format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn exe_version(_exe: &Path) -> Option<String> { None }
+
 /// Limited-information query only; never requests VM_READ or reads game memory.
 #[cfg(windows)]
 pub fn process_path(pid: u32) -> Option<PathBuf> {
@@ -535,7 +589,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("playscope-shards-{}", std::process::id()));
         let folder = root.join("appcache/appinfo");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut catalog = Catalog { roots: vec![root.clone()], games: vec![Game { directory: String::new(), name: "Solo".into(), app: "10".into() }], ..Default::default() };
+        let mut catalog = Catalog { roots: vec![root.clone()], games: vec![Game { directory: String::new(), name: "Solo".into(), app: "10".into(), build: None }], ..Default::default() };
         assert_eq!(catalog.kind(10), Some(Kind::Mixed));
         catalog.read_kinds();
         assert_eq!(catalog.kind(10), Some(Kind::Mixed)); // read, but no shard for it yet
@@ -568,6 +622,26 @@ mod tests {
         assert_eq!(paths.len(), 3);
         assert!(paths.contains(&PathBuf::from(r"D:\SteamLibrary")));
         assert!(paths.contains(&PathBuf::from("E:/OldLibrary")));
+    }
+
+    #[test]
+    fn reads_the_installed_steam_build() {
+        let game = manifest(Path::new("D:/SteamLibrary"),
+            r#""AppState" { "appid" "1091500" "name" "Cyberpunk 2077" "installdir" "Cyberpunk 2077" "buildid" "16438211" }"#).unwrap();
+        let catalog = Catalog { games: vec![game], ..Default::default() };
+        assert_eq!(catalog.build_for_path(Path::new(r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe")), Some(16438211));
+        let old = manifest(Path::new("C:/Steam"), r#""AppState" { "appid" "1" "name" "Old" "installdir" "Old" "buildid" "0" }"#).unwrap();
+        assert_eq!(old.build, None);
+    }
+
+    #[test]
+    fn tidies_versions_from_program_files() {
+        assert_eq!(clean_version("2.21").as_deref(), Some("2.21"));
+        assert_eq!(clean_version(" 1, 2, 0, 5 \0").as_deref(), Some("1.2.0.5"));
+        assert_eq!(clean_version("3.0.79.30591").as_deref(), Some("3.0.79.30591"));
+        assert_eq!(clean_version("0.0.0.0"), None);
+        assert_eq!(clean_version(""), None);
+        assert_eq!(clean_version("++UE5+Release-5.4-CL-33043543").as_deref(), Some("++UE5+Release-5.4-CL-33043543"));
     }
 
     #[test]
@@ -608,7 +682,7 @@ mod tests {
         let cache = root.join("appcache/librarycache");
         std::fs::create_dir_all(cache.join("2073850/bde08")).unwrap();
         std::fs::create_dir_all(cache.join("730")).unwrap();
-        let game = |name: &str, app: &str| Game { directory: String::new(), name: name.into(), app: app.into() };
+        let game = |name: &str, app: &str| Game { directory: String::new(), name: name.into(), app: app.into(), build: None };
         let catalog = Catalog { games: vec![game("Counter-Strike 2", "730"), game("Old", "10"), game("Bad", "../730")], roots: vec![root.clone()], ..Default::default() };
         assert_eq!(catalog.artwork("The Finals"), None);
         for (name, file) in [("The Finals", "2073850/bde08/library_capsule.jpg"), ("Counter-Strike 2", "730/library_600x900.jpg"), ("Old", "10_library_600x900.jpg")] {
@@ -643,7 +717,7 @@ mod tests {
 
     #[test]
     fn app_ids_choices_and_tools() {
-        let game = |name: &str, app: &str, dir: &str| Game { directory: dir.into(), name: name.into(), app: app.into() };
+        let game = |name: &str, app: &str, dir: &str| Game { directory: dir.into(), name: name.into(), app: app.into(), build: None };
         let catalog = Catalog { games: vec![game("Zeta", "20", r"c:\s\common\zeta"), game("alpha", "10", r"c:\s\common\alpha"),
             game("Broken", "x1", r"c:\s\common\broken"), game("Zero", "0", r"c:\s\common\zero")], ..Default::default() };
         assert_eq!(catalog.installed(), [(10, "alpha".to_string()), (20, "Zeta".to_string())]);

@@ -160,6 +160,7 @@ These fields and frame time inside the monitor-advertised FreeSync range are upl
 
 When a match starts, PlayScope records:
 
+- The game's version, read from its program file on disk, and Steam's build number for Steam games.
 - CPU model and cores, usable memory, Windows version and power plan.
 - Which known tuning tools are installed or running: MSI Afterburner, Fan Control, AMD Software, Ryzen Master, Intel XTU, HWiNFO, GPU Tweak, EVGA Precision, RTSS and LibreHardwareMonitor. Portable tools are only noticed while running.
 - Up to eight fans, along with GPU fan, memory, clock, voltage, power and temperature readings where the hardware reports them.

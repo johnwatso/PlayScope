@@ -354,3 +354,8 @@ test('graph points can show the game’s icon where the game changes, sized to f
   assert.equal(run('markerSize(45, 900)'), 20);
   assert.equal(run('markerSize(400, 900)'), 14);
 });
+
+test('game charts mark the first recording of each new game version', () => {
+  const rows = '[[1,0,0,2,"Not recorded"],[3,0,0,4,"2.21"],[5,0,0,6,"2.21"],[7,0,0,8,"Not recorded"],[9,0,0,10,"2.3"],[11,0,0,12,"2.21"]]';
+  assert.deepEqual(json(`versionChanges(${rows})`), [{ index: 1, start: 3, version: '2.21' }, { index: 4, start: 9, version: '2.3' }, { index: 5, start: 11, version: '2.21' }]);
+});

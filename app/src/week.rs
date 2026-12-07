@@ -28,6 +28,9 @@ pub struct Match {
     pub play: bool,
     /// The game's Steam app id, when the Steam catalog knows it.
     pub steam_app: Option<u32>,
+    /// The version in the game's program file, and Steam's build number for it.
+    pub game_version: Option<String>,
+    pub steam_build: Option<u64>,
     probe_rx: u64,
     probe_lost: u64,
     hist: Vec<u32>,           // per-second rx counts seen, the most common = the server's tick rate
@@ -39,7 +42,7 @@ impl Match {
     pub fn new(start: String, game: &str, server: String) -> Self {
         Match { start, game: game.to_owned(), server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
                 rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0,
-                health_samples: 0, healthy_samples: 0, play: false, steam_app: None, probe_rx: 0, probe_lost: 0,
+                health_samples: 0, healthy_samples: 0, play: false, steam_app: None, game_version: None, steam_build: None, probe_rx: 0, probe_lost: 0,
                 hist: vec![0; 256], prev: [None; 3], skip: false }
     }
     /// A play session: the server is the "offline" sentinel and there is no network to judge.

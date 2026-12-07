@@ -60,7 +60,21 @@ class ComparisonTests(unittest.TestCase):
 
     def test_trend_includes_end_times_to_distinguish_long_matches_from_breaks(self):
         trend = server.grouped(self.matches, "game")[0]["trend"]
-        self.assertEqual(trend[0], [1000, 200, None, 1600])
+        self.assertEqual(trend[0], [1000, 200, None, 1600, "Not recorded"])
+
+    def test_versions_show_the_program_files_version_and_the_steam_build_only_when_needed(self):
+        ms = [{**match(1000)}, {**match(2000), "steam_build": 10}, {**match(3000), "game_version": "2.21", "steam_build": 11},
+              {**match(4000), "game_version": "2.21", "steam_build": 11}, {**match(5000), "game_version": "2.3", "steam_build": 12},
+              {**match(6000), "game_version": "2.3", "steam_build": 13}, {**match(7000), "game": "Other", "game_version": "2.3", "steam_build": 14}]
+        server.label_versions(ms)
+        self.assertEqual([m["version"] for m in ms], ["Not recorded", "Build 10", "2.21", "2.21", "2.3 (build 12)", "2.3 (build 13)", "2.3"])
+        rows = server.comparison_data(ms, "version", {})["rows"]
+        self.assertEqual({r["name"]: r["count"] for r in rows if r["game"] == "The Finals"}["2.21"], 2)
+        self.assertEqual({g["game"]: g["versions"] for g in server.grouped(ms, "game")}, {"The Finals": 4, "Other": 1})
+
+    def test_versions_that_look_like_numbers_stay_as_written(self):
+        self.assertEqual(server.num("2.20"), 2.2)
+        self.assertIn("game_version", server.TEXT)
 
 class StrangerTests(unittest.TestCase):
     def test_only_private_addresses_are_let_in_unless_allowed(self):

@@ -44,6 +44,12 @@ Open a recording for **Display and sync**: output resolution and refresh, Window
 
 **Compare → Captured output settings** filters recordings before their averages are calculated. Labels use each recording’s most frequently sampled output configuration, with changes flagged. Older recordings are **Not recorded**. The page warns about changed, mixed or missing settings; this does not account for the game’s internal resolution, graphics quality or frame cap. [Measurement details](measurements.md#display-and-sync).
 
+## Game versions
+
+Each recording shows the version of the game it was played on, from Windows app versions after 0.11.0. It is the version written in the game's program file. If a game keeps the same version there across Steam updates, Steam's build number is added, as in `2.21 (build 16438211)`; a game with no version in its file is shown by its Steam build alone. Older recordings show **Not recorded**.
+
+On **Games**, a dashed line on each game's FPS chart marks where a new version was first played. **Compare → Game version** shows one row per version, oldest first, with changes against the baseline version. Hold the driver, tuning and output settings constant there to see what the game update itself changed.
+
 ## Appearance
 
 At the bottom of any dashboard page, choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose **Accent**. Follow device is the default and changes when your device switches theme. Choices are saved in this browser, separately on each device. Chart colours stay consistent across accents.

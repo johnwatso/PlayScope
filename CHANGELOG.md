@@ -11,6 +11,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The Windows app records Steam games by what Steam lists them as, read from Steam's files on the PC. Single-player games are recorded as play sessions without being chosen first, and online-only games as matches. Games with both are recorded as online matches, and as play sessions after 3 minutes in the game without a match. Turn this off under **Single-player games** in the app's settings.
 - The dashboard's **Recordings** page is now two pages: **Matches** for online matches, and **Play sessions** for everything played without one. Play sessions leave out the connection columns.
 
+### 🏷️ Game versions
+
+- The Windows app records which version of the game each recording is from: the version written in the game's program file, and Steam's build number for Steam games. The program file is read on disk; the running game is not touched.
+- The dashboard shows the game version on each recording. On **Games**, a dashed line marks where each new version was first played, and games with more than one version have a **Compare versions** link. **Compare → Game version** puts each version's FPS, 1% low, stutters, temperatures and power side by side.
+- When a game's program file keeps the same version across Steam updates, the dashboard adds the Steam build to tell them apart. Games whose file has no version are shown by Steam build. Recordings made before this update show **Not recorded**.
+
 ### 📊 GPU and CPU
 
 - The dashboard's **GPU** and **CPU** pages open with eight cards in the same style as the Overview, each with its recent history. Choosing a card or metric changes the graph straight away, without loading the page again. Other measurements are grouped under the graph, such as temperatures, clocks, memory and fans.

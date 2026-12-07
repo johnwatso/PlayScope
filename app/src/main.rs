@@ -285,6 +285,13 @@ fn display_field<'a>((k, v): &'a (&'static str, perf::display::V)) -> (&'a str, 
     (*k, Some(match v { V::I(n) => push::F::I(*n), V::N(n) => push::F::N(*n), V::S(s) => push::F::S(s) }))
 }
 
+/// Which version of the game is being played: the one its program file states, and Steam's build of it.
+fn note_version(m: &mut week::Match, pid: u32, steam: &steam::Catalog) {
+    let Some(exe) = steam::process_path(pid) else { return };
+    m.game_version = steam::exe_version(&exe);
+    m.steam_build = steam.build_for_path(&exe);
+}
+
 fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
     finish_recording(m, p, start_unix, false)
 }
@@ -333,6 +340,7 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
     pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region)], &[
         ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))),
         ("session_kind", m.play.then_some(S("play"))), ("steam_appid", m.steam_app.map(|a| I(a as i64))),
+        ("game_version", m.game_version.as_deref().map(S)), ("steam_build", m.steam_build.map(|b| I(b as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
         ("cpu_temp_max", peak("cpu_temp").map(N)), ("gpu_temp_max", peak("gpu_temp").map(N)), ("gpu_hotspot_max", peak("gpu_hotspot").map(N)),
         ("gpu_power_avg", gpu_power.map(N)), ("gpu_driver", (!driver.is_empty()).then_some(S(&driver))), ("gpu", (!gpu.is_empty()).then_some(S(&gpu))),
@@ -602,6 +610,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix) }
                     let mut m = week::Match::play(now_str(), &p.game);
                     m.steam_app = p.steam_app;
+                    note_version(&mut m, p.pid, &steam);
                     perf_s = Some(start_recording(&m, p.pid, &mut fps_reported, &mut screen));
                     start_unix = chrono::Utc::now().timestamp();
                     current = Some(m);
@@ -660,6 +669,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         if let Some(m) = current.take() { finish_match(m, perf_s.take(), start_unix); s.recent = recent_matches(); }
                         let mut m = week::Match::new(now_str(), &g, ip.clone());
                         m.steam_app = steam.app_id(&g);
+                        note_version(&mut m, k.pid, &steam);
                         probe.start(k.ip);
                         perf_s = Some(start_recording(&m, k.pid, &mut fps_reported, &mut screen));
                         current = Some(m);

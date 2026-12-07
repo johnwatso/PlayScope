@@ -58,6 +58,7 @@ function regionLabel(value) {
   return `<span class="region-label">${url ? `<img class="region-flag" src="${url}" width="18" height="14" alt="${esc(countryNames?.of(code) || code)}" decoding="async">` : ""}${esc(label)}</span>`;
 }
 const isPlay = (r) => r.session_kind === "play";
+const NO_VERSION = "Not recorded"; // what the server calls a recording without a game version
 const gameIconUrl = (r) => typeof r.icon_url === "string" && /^\/artwork\/steam-icons\/[1-9][0-9]{0,9}\.jpg$/.test(r.icon_url) ? r.icon_url : "";
 const gameArtwork = (r, large = false) => {
   const initials = String(r.game || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((s) => [...s][0]).join("").toUpperCase();
@@ -782,7 +783,7 @@ async function viewMatch([id]) {
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: recordingsPage(m),
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
@@ -895,7 +896,7 @@ async function viewGames() {
   return {
     title: "Games",
     html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Recording by recording"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
-      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${gameLabel(g, true)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · <a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
+      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${gameLabel(g, true)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · ${g.versions > 1 ? `<a href="${href("compare", "version", g.game)}">Compare versions</a> · ` : ""}<a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
         ${summaryStats(g)}<div class="panel" style="margin-top:12px"><h3>FPS by recording</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
@@ -904,11 +905,28 @@ async function viewGames() {
     },
   };
 }
+/** Where a game's version changed, oldest first: the first recording of each new version. Unrecorded versions are skipped. */
+function versionChanges(rows) {
+  const out = [];
+  let last;
+  rows.forEach((r, i) => {
+    const v = r[4];
+    if (!v || v === NO_VERSION) return;
+    if (v !== last) out.push({ index: i, start: r[0], version: v });
+    last = v;
+  });
+  return out;
+}
 function gameTrend(g, gapMinutes, mode = state.gameAxis) {
   const rows = [...g.trend].sort((a, b) => a[0] - b[0]), byDate = mode === "time";
   const dots = { showSymbol: true, symbolSize: 6, sampling: undefined };
   const data = (i) => (byDate ? trendPoints(rows, i, gapMinutes * 60) : rows.map((r) => r[i]));
-  return { series: [line("Average", data(1), 0, dots), line("1% low", data(2), 1, dots)], x: byDate ? {} : categories(rows.map((r) => when(r[0]))) };
+  // A dashed line where each version was first played, so a change in FPS after an update is easy to see.
+  const marks = versionChanges(rows).map((c) => ({ xAxis: byDate ? c.start * 1000 : c.index, label: { formatter: c.version } }));
+  const markLine = marks.length ? { silent: true, symbol: "none", lineStyle: { color: INK.muted, type: "dashed", width: 1, opacity: .6 },
+    label: { position: "end", distance: 4, color: INK.muted, fontSize: 11 }, data: marks } : undefined;
+  return { series: [line("Average", data(1), 0, { ...dots, markLine }), line("1% low", data(2), 1, dots)], x: byDate ? {} : categories(rows.map((r) => when(r[0]))),
+    ...(marks.length ? { grid: { left: 4, right: 12, top: 50, bottom: 4, containLabel: true } } : {}) };
 }
 /** Breaks the line wherever there was a longer pause than a session gap. */
 function trendPoints(rows, index, gap) {
@@ -982,10 +1000,10 @@ async function viewServer([game, ip]) {
   };
 }
 
-const BY = { driver: ["Driver", "driver"], profile: ["Tuning profile", "tuning profile"], pc: ["PC", "PC"] };
+const BY = { driver: ["Driver", "driver"], profile: ["Tuning profile", "tuning profile"], pc: ["PC", "PC"], version: ["Game version", "game version"] };
 /** Keeps the chosen baseline while it is available, otherwise stock, then anything labelled, then the oldest. */
 function pickBaseline(by, rows) {
-  if (!rows.some((r) => r.name === state.baseline[by])) state.baseline[by] = (rows.find((r) => /^stock$/i.test(r.name)) || rows.find((r) => r.name !== "unlabelled") || rows[0])?.name || "";
+  if (!rows.some((r) => r.name === state.baseline[by])) state.baseline[by] = (rows.find((r) => /^stock$/i.test(r.name)) || rows.find((r) => r.name !== "unlabelled" && r.name !== NO_VERSION) || rows[0])?.name || "";
   return rows.find((r) => r.name === state.baseline[by]);
 }
 /** Open on the game with the most to compare, then the most matches. */
@@ -1014,7 +1032,8 @@ async function viewCompare([by = "driver", game]) {
         ${rows.length > 1 ? `<label>Baseline<select id="c-base">${options(rows.map((r) => [r.name, r.name]), base.name)}</select></label>` : ""}</div>
       ${mixed ? `<div class="note"><p>These rows mix matches from more than one PC. Choose a PC at the top of the page for a fair comparison.</p></div>` : ""}
       ${rows.length && mixedDisplay ? `<div class="note"><p>Output settings differ, changed during play or weren’t fully recorded. Use the output settings filter to compare recordings with the same captured settings. Each recording is labelled by its most frequently sampled configuration; FreeSync settings were read at recording start.</p></div>` : ""}
-      ${rows.length === 1 ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
+      ${by === "version" && !rows.some((r) => r.name !== NO_VERSION) ? `<div class="note"><p>No game versions recorded for ${esc(state.compare.game)} yet. The Windows app records them from the next update on; earlier recordings show as ${NO_VERSION}.</p></div>` : ""}
+      ${rows.length === 1 && !(by === "version" && rows[0].name === NO_VERSION) ? `<div class="note"><p>Only one ${noun} recorded for ${esc(state.compare.game)}${by === "pc" ? ". Matches from a second PC will show up beside it. " : `, so there’s nothing to compare yet.`}${by === "pc" ? `<a href="#/pcs">Add a PC</a>` : ""}</p></div>` : ""}
       ${rows.length > 1 ? `<section class="panel" style="margin-bottom:16px"><h3>FPS by ${noun}</h3><div class="chart tall" id="c-compare"></div></section>` : ""}
       ${rows.length ? `<div id="rows"></div><p class="muted small" style="margin-top:10px">${rows.length > 1 ? `Percentages are against ${esc(base.name)}. ` : ""}Output settings are separate from the game’s render resolution, graphics quality, map, mode and in-game frame cap. Play similar matches on each. Stutter rates use only checked time; slow-second estimates are shown separately.</p>` : `<p class="empty">No matches with these filters.</p>`}` : nothing("No recordings in this range.")}`,
     mount() {

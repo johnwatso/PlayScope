@@ -100,7 +100,7 @@ def flux(query: str) -> list[dict]:
 
 
 # Names that can look like numbers: a PC called 007, or NVIDIA driver 566.30.
-TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version",
+TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version", "game_version",
         "display_key", "display_name", "display_source", "display_capture_status", "freesync_status",
         "freesync_source", "vrr_range_source", "vrr_active_status"}
 
@@ -241,10 +241,29 @@ def recorded(days: float | None = None) -> list[dict]:
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
     ms = [normalise(m) for m in rows]
+    label_versions(ms)
     learn_apps(ms)
     for m in ms:
         borrow_artwork(m)
     return ms
+
+
+NO_VERSION = "Not recorded"
+
+
+def label_versions(ms: list[dict]) -> None:
+    """Each recording's game version as shown: the one in the game's program file. Steam's build number is added when
+    that version stayed the same across Steam updates, and stands in for it when the file has none."""
+    builds: dict[tuple, set] = {}
+    for m in ms:
+        if m.get("game_version") and m.get("steam_build"):
+            builds.setdefault((m.get("game"), str(m["game_version"])), set()).add(m["steam_build"])
+    for m in ms:
+        version, build = str(m.get("game_version") or "").strip(), m.get("steam_build")
+        if version:
+            m["version"] = f"{version} (build {build})" if build and len(builds.get((m.get("game"), version), ())) > 1 else version
+        else:
+            m["version"] = f"Build {build}" if build else NO_VERSION
 
 
 def matches(days: float | None = None) -> list[dict]:
@@ -458,12 +477,13 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
         row["icon_url"] = next((m["icon_url"] for m in sorted(g, key=lambda m: -m["start"]) if m.get("icon_url")), None)
         row["first"] = min(m["start"] for m in g)
         row["last"] = max(m["start"] for m in g)
-        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"]] for m in g]
+        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"], m.get("version") or NO_VERSION] for m in g]
+        row["versions"] = len({m.get("version") for m in g if m.get("version") not in (None, NO_VERSION)})
         out.append(row)
     return sorted(out, key=lambda r: -r["last"])
 
 
-COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc"}
+COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc", "version": "version"}
 
 
 def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
@@ -499,6 +519,7 @@ def match_detail(mid: str) -> dict | None:
     if not ms:
         return None
     m = normalise(ms[0])
+    label_versions([m])
     borrow_artwork(m)
     secs = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {m["start"] - 5}, stop: {m["end"] + 5})
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and r.game == {q(m["game"])} and {pc_filter(tag)})
@@ -1025,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/compare":
                 by = p.get("by", ["driver"])[0]
                 if by not in COMPARE:
-                    return self.json({"error": "Compare by driver, profile or pc"}, 400)
+                    return self.json({"error": "Compare by driver, profile, pc or version"}, 400)
                 ms, _ = selection({**p, "pc": [""]} if by == "pc" else p)
                 self.json(comparison_data(ms, by, p))
             elif u.path == "/api/live":
