@@ -50,7 +50,7 @@ pub fn lookup(ip: IpAddr) -> Option<String> {
     networks().read().unwrap().iter().find(|n| n.bits == bits && ip & n.mask == n.address).map(|n| n.location.clone())
 }
 
-/// Cache and refresh bulk feeds on a separate, low-priority helper, never on a capture/sampler thread.
+/// Cache and refresh bulk feeds on their own thread, never on a capture/sampler thread.
 pub fn start_refresh(data: &Path) {
     let cache = data.join("regions.tsv");
     let cached = std::fs::read_to_string(&cache).ok().and_then(|s| load(&s));
@@ -60,27 +60,18 @@ pub fn start_refresh(data: &Path) {
     }
     #[cfg(windows)]
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
         use std::time::Duration;
         let mut valid_cache = valid_cache;
         loop {
             let fresh = cache.metadata().and_then(|m| m.modified()).ok()
                 .and_then(|m| m.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
             if !fresh || !valid_cache {
-                let script = include_str!("region-refresh.ps1");
-                if let Ok(output) = Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                    .creation_flags(0x08004000).stdin(Stdio::null()).stderr(Stdio::null()).output() {
-                    if output.status.success() {
-                        if let Ok(text) = String::from_utf8(output.stdout) {
-                            if let Some(rows) = load(&text) {
-                                let tmp = cache.with_extension("tmp");
-                                if std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &cache)).is_ok() {
-                                    *networks().write().unwrap() = rows;
-                                    valid_cache = true;
-                                }
-                            }
+                if let Some(text) = download() {
+                    if let Some(rows) = load(&text) {
+                        let tmp = cache.with_extension("tmp");
+                        if std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &cache)).is_ok() {
+                            *networks().write().unwrap() = rows;
+                            valid_cache = true;
                         }
                     }
                 }
@@ -90,9 +81,51 @@ pub fn start_refresh(data: &Path) {
     });
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Rows of regions.tsv from Google Cloud's (prefix, scope) pairs and Vultr's geofeed (prefix,country,subdivision,city,postal).
+fn feed_rows(google: &[(String, String)], geofeed: &str) -> String {
+    let mut out = String::new();
+    for (prefix, scope) in google {
+        if !scope.is_empty() && scope != "global" { out += &format!("{prefix}\t{scope}\tGoogle Cloud\t{scope}\n") }
+    }
+    for line in geofeed.lines() {
+        if line.trim().is_empty() || line.starts_with('#') { continue }
+        let fields: Vec<&str> = line.split(',').map(|f| f.trim().trim_matches('"').trim()).collect();
+        let field = |i: usize| fields.get(i).copied().unwrap_or("");
+        if !field(3).is_empty() { out += &format!("{}\t{}, {}\tVultr\t{}\n", field(0), field(3), field(1), field(2)) }
+    }
+    out
+}
+
+/// Bulk provider feeds only. No game-server address, telemetry or credentials are sent.
+#[cfg(windows)]
+fn download() -> Option<String> {
+    use crate::agent::Json;
+    let how = crate::winhttp::Get { user_agent: "PlayScope-region-data/1.0 (+https://github.com/johnwatso/PlayScope)", accept: "*/*",
+        timeout: std::time::Duration::from_secs(30), max: 64 << 20, redirects: true };
+    let fetch = |url: &str| crate::winhttp::get(url, &how).filter(|r| r.status == 200).map(|r| String::from_utf8_lossy(&r.body).into_owned());
+    let cloud = Json::parse(&fetch("https://www.gstatic.com/ipranges/cloud.json")?)?;
+    let geofeed = fetch("https://geofeed.constant.com/")?;
+    let Some(Json::Arr(ranges)) = cloud.get("prefixes") else { return None };
+    let text = |v: Option<&Json>| match v { Some(Json::Str(s)) => s.clone(), _ => String::new() };
+    let google: Vec<(String, String)> = ranges.iter().map(|r| {
+        let prefix = text(r.get("ipv4Prefix"));
+        (if prefix.is_empty() { text(r.get("ipv6Prefix")) } else { prefix }, text(r.get("scope")))
+    }).collect();
+    Some(feed_rows(&google, &geofeed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_feeds_become_rows() {
+        let google = [("34.1.0.0/20".to_string(), "asia-southeast1".to_string()), ("8.8.0.0/16".to_string(), "global".to_string()),
+            ("2600:1900::/35".to_string(), "us-east4".to_string()), ("1.2.3.0/24".to_string(), String::new())];
+        let geofeed = "# comment\n\n45.32.0.0/20,AU,AU-NSW,Sydney,\n\"45.33.0.0/20\",\"US\",\"US-NJ\",\"Piscataway\",\"08854\"\n45.34.0.0/20,US,,,\n";
+        assert_eq!(feed_rows(&google, geofeed), "34.1.0.0/20\tasia-southeast1\tGoogle Cloud\tasia-southeast1\n\
+2600:1900::/35\tus-east4\tGoogle Cloud\tus-east4\n45.32.0.0/20\tSydney, AU\tVultr\tAU-NSW\n45.33.0.0/20\tPiscataway, US\tVultr\tUS-NJ\n");
+    }
     #[test]
     fn captures_missing_from_the_old_prefix_list() {
         for ip in ["34.126.176.219", "34.124.131.205", "34.142.198.52", "34.21.233.214"] {

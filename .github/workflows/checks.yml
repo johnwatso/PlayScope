@@ -30,7 +30,7 @@ jobs:
         run: python3 scripts/changelog.py check "$BASE"
       - name: Test collector logic
         run: |
-          for module in appearance week overlay autostart display perf push regions ping steam version agent; do
+          for module in appearance week overlay autostart display perf push regions ping steam version agent winhttp; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -41,7 +41,7 @@ jobs:
         run: |
           ./scripts/test-sensors.ps1
           $tokens=$null; $errors=$null
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'app/src/region-refresh.ps1'),[ref]$tokens,[ref]$errors)
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'installer/setup.ps1'),[ref]$tokens,[ref]$errors)
           if ($errors.Count) { throw ($errors | Out-String) }
       - name: Test web UI
         run: |

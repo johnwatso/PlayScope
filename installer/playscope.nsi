@@ -64,6 +64,9 @@ Section "PlayScope" SecMain
   ClearErrors
   File "${PAYLOAD}/playscope.exe"
   File "${PAYLOAD}/WinSparkle.dll"
+  ; The app runs these as files: hardware and PC details during a match, and the sign-in task and PresentMon repair.
+  File "../app/src/sensors.ps1"
+  File "setup.ps1"
   SetOutPath "$INSTDIR\licenses"
   File /r "${PAYLOAD}/licenses/*"
   SetOutPath "$INSTDIR"
@@ -214,6 +217,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\PlayScope.lnk"
   Delete "$INSTDIR\playscope.exe"
   Delete "$INSTDIR\WinSparkle.dll"
+  Delete "$INSTDIR\sensors.ps1"
+  Delete "$INSTDIR\setup.ps1"
   Delete "$INSTDIR\PresentMon.exe"
   Delete "$INSTDIR\playscope-amd.exe"
   RMDir /r "$INSTDIR\lhm"

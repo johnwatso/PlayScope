@@ -5,8 +5,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const TASK: &str = "PlayScope";
-/// The installer's own script, so there is one description of the task.
-const SETUP: &str = include_str!("../../installer/setup.ps1");
+/// The installer's own script, installed beside playscope.exe, so there is one description of the task.
+/// Run as a file: antivirus software treats PowerShell run from text as malware.
+const SETUP: &str = "setup.ps1";
 
 fn run(cmd: &mut Command) -> Option<std::process::Output> {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
@@ -29,15 +30,15 @@ pub fn is_on() -> bool {
 
 /// Does one of the installer's steps.
 fn setup(action: &str, dir: &Path) -> Option<std::process::Output> {
-    let script = format!("& {{\n{SETUP}\n}} -Action {action} -Dir '{}'", dir.to_string_lossy().replace('\'', "''"));
-    // Passed in the environment, because it is long and full of quotes.
-    run(Command::new("powershell.exe").env("PLAYSCOPE_SETUP", script)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Invoke-Expression $env:PLAYSCOPE_SETUP"]))
+    let script = dir.join(SETUP);
+    if !script.is_file() { return None }
+    run(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script).arg("-Action").arg(action).arg("-Dir").arg(dir))
 }
 
 /// What went wrong, from what the script printed.
 fn failure(output: &str) -> String {
-    output.lines().rev().find_map(|l| l.trim().strip_prefix("failed: ")).unwrap_or("Windows didn't run the repair.").chars().take(200).collect()
+    output.lines().rev().find_map(|l| l.trim().strip_prefix("failed: ")).unwrap_or("Windows didn't run the repair. If it keeps failing, install PlayScope again.").chars().take(200).collect()
 }
 
 /// Puts PresentMon back if it is missing or damaged.
@@ -73,7 +74,7 @@ mod tests {
     #[test]
     fn passes_on_why_a_repair_failed() {
         assert_eq!(failure("starting\r\nfailed: No internet.\r\n"), "No internet.");
-        assert_eq!(failure(""), "Windows didn't run the repair.");
+        assert_eq!(failure(""), "Windows didn't run the repair. If it keeps failing, install PlayScope again.");
     }
     #[test]
     fn only_from_program_files() {

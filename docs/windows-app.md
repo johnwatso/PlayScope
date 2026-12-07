@@ -173,18 +173,19 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
 - **No FPS:** open the PlayScope window, which says why, and choose **Fix**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
-- **No sensors:** check that their part is installed, look in `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
+- **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`, look in `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows port 8086.
+- **Antivirus warning:** PlayScope isn't code-signed yet, so Windows Defender and other antivirus software may warn about a new version. PlayScope makes its web requests itself and runs its PowerShell scripts as files in its install folder, to look less like malware. If a warning still appears, [report it to Microsoft as a false positive](https://www.microsoft.com/wdsi/filesubmission) and allow PlayScope's folder.
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
 
 ## Without the installer
 
-Extract `playscope-windows-x64.zip` to a permanent folder and run `playscope.exe` as administrator.
+Extract `playscope-windows-x64.zip` to a permanent folder and run `playscope.exe` as administrator. Keep `sensors.ps1` and `setup.ps1` beside it: `sensors.ps1` reads the PC's hardware details and sensors.
 
 - For FPS, put the [PresentMon 2.6.0 x64 console build](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) beside it, named `PresentMon.exe`.
 - For sensors, put the DLLs from [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) (`LibreHardwareMonitor.zip`) in a folder named `lhm` beside it.
 
-This copy doesn't update itself. To update it, exit PlayScope, replace `playscope.exe` and start it again.
+This copy doesn't update itself. To update it, exit PlayScope, replace `playscope.exe`, `sensors.ps1` and `setup.ps1`, and start it again.
 
 ## Upgrading from Hopwatch
 

@@ -29,7 +29,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week overlay autostart perf push regions ping steam version agent; do
+          for module in week overlay autostart perf push regions ping steam version agent winhttp; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -50,7 +50,7 @@ jobs:
           if grep -Ei 'libgcc|libstdc\+\+|libwinpthread|raven\.dll' dist/windows-dependencies.txt; then
             echo 'Unexpected non-system DLL dependency'; exit 1
           fi
-          cp dist/playscope.exe dist/windows/
+          cp dist/playscope.exe app/src/sensors.ps1 installer/setup.ps1 dist/windows/
           cp LICENSE dist/windows/licenses/PlayScope-LICENSE.txt
           cp README.md dist/windows/
           cp raven-src/LICENSE dist/windows/licenses/Raven-LICENSE

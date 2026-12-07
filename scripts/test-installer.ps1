@@ -22,7 +22,7 @@ Install '/S /AMD'
 Check 'AMD helper runs, and says so when there is no AMD driver' ((& "$dir\playscope-amd.exe") -match "^info`ttuning_status=")
 Check 'AMD terms installed with it' (Test-Path "$dir\licenses\AMD-helper-EULA.txt")
 Check 'old Hopwatch task turned off' ((Get-ScheduledTask -TaskName Hopwatch).State -eq 'Disabled')
-foreach ($f in 'playscope.exe', 'PresentMon.exe', 'WinSparkle.dll', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
+foreach ($f in 'playscope.exe', 'PresentMon.exe', 'WinSparkle.dll', 'sensors.ps1', 'setup.ps1', 'uninstall.exe', 'lhm\LibreHardwareMonitorLib.dll', 'licenses\THIRD-PARTY.txt', 'licenses\LibreHardwareMonitor-LICENSE.txt', 'licenses\PresentMon-LICENSE.txt') {
   Check "$f installed" (Test-Path (Join-Path $dir $f))
 }
 Check 'listed in Installed apps' ((Get-ItemProperty $key).DisplayVersion -eq $Version)
@@ -47,10 +47,8 @@ Write-Output 'ok: PawnIO driver installed'
 Check 'PresentMon runs' ($LASTEXITCODE -in 0, 1)
 $data = Join-Path $env:TEMP 'playscope-sensors'
 $null = New-Item -ItemType Directory -Force $data
-$script = (Get-Content -Raw (Join-Path $PSScriptRoot '../app/src/sensors.ps1')).Replace('__DIR__', "$dir\lhm").Replace('__DATA__', $data).Replace('__PARENT__', '999999')
-$file = Join-Path $data 'sensors.ps1'
-Set-Content $file $script -Encoding utf8
-$out = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $file
+# As the app runs it. -Parent names no process, so it stops once it has found the sensors.
+$out = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$dir\sensors.ps1" -Dir "$dir\lhm" -Data $data -Parent 999999
 Check 'sensor library loads in Windows PowerShell' (($out -join "`n") -match 'sensors_status=available')
 
 # Updating replaces the sensor library instead of mixing versions.
@@ -71,7 +69,8 @@ $bundled = (Get-FileHash "$dir\PresentMon.exe").Hash
 Remove-Item "$dir\PresentMon.exe"
 Install '/S'
 Check 'a part that was left out stays out' (-not (Test-Path "$dir\PresentMon.exe"))
-$repair = { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '../installer/setup.ps1') presentmon $dir | Out-Host; $LASTEXITCODE }
+# As the app's Fix button runs it.
+$repair = { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$dir\setup.ps1" -Action presentmon -Dir $dir | Out-Host; $LASTEXITCODE }
 Check 'the Fix button puts a missing PresentMon back' ((& $repair) -eq 0 -and (Get-FileHash "$dir\PresentMon.exe").Hash -eq $bundled)
 Set-Content "$dir\PresentMon.exe" 'damaged'
 Check 'and replaces a damaged one' ((& $repair) -eq 0 -and (Get-FileHash "$dir\PresentMon.exe").Hash -eq $bundled)
@@ -83,7 +82,7 @@ Set-Content "$history\matches.csv" 'kept'
 # _?= makes the uninstaller run in place, so it can be waited for. It can't delete itself that way.
 $p = Start-Process "$dir\uninstall.exe" -ArgumentList "/S _?=$dir" -Wait -PassThru
 Check 'uninstaller finished' ($p.ExitCode -eq 0)
-Check 'program removed' (-not (Test-Path "$dir\playscope.exe") -and -not (Test-Path "$dir\playscope-amd.exe") -and -not (Test-Path "$dir\lhm"))
+Check 'program removed' (-not (Test-Path "$dir\playscope.exe") -and -not (Test-Path "$dir\sensors.ps1") -and -not (Test-Path "$dir\setup.ps1") -and -not (Test-Path "$dir\playscope-amd.exe") -and -not (Test-Path "$dir\lhm"))
 Check 'sign-in task removed' ($null -eq (Get-ScheduledTask -TaskName PlayScope -ErrorAction SilentlyContinue))
 Check 'registry entries removed' (-not (Test-Path $key) -and -not (Test-Path 'HKLM:\SOFTWARE\Classes\playscope'))
 Check 'match history kept' (Test-Path "$history\matches.csv")

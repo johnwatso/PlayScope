@@ -41,6 +41,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The dashboard tells browsers to run only its own scripts and not to show it inside other sites, so another page on your network can't trick someone into changing its settings.
 - A link to a recording that doesn't exist says **Match not found**. Server errors no longer show Python details in the dashboard; they are in its log.
 
+### 🛡️ Antivirus
+
+- The Windows app makes its own web requests for updates, server locations and the dashboard connection instead of starting hidden PowerShell windows, and runs its sensor and setup scripts as files in its install folder. Windows Defender should be less likely to flag PlayScope as a trojan.
+- The Windows app's ZIP download now includes `sensors.ps1` and `setup.ps1`. Keep them beside `playscope.exe`.
+
 ### 🐛 Bug fixes
 
 - The dashboard shows icons for games whose Steam community page has no icon, such as Cyberpunk 2077 and Baldur's Gate 3, and tries again after 15 minutes instead of a day when Steam is busy.

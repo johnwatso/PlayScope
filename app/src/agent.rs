@@ -2,7 +2,7 @@
 // so uploads go out every 2 s then and every 15 s otherwise, and whether the dashboard has an update waiting.
 // Only the PC name is sent, never the InfluxDB token. An old, unreachable or confused dashboard means uploads every
 // 2 s, as before this existed, and no update notice.
-// http:// is asked directly. https:// goes through one long-running PowerShell, so Windows checks the certificate.
+// http:// is asked directly. https:// goes through WinHTTP, so Windows checks the certificate.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/agent.rs -o /tmp/agent && /tmp/agent
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -50,13 +50,6 @@ pub fn https_url(origin: &str, pc: &str) -> Option<String> {
     let (host, port) = rest.rsplit_once(':').map_or((rest, None), |(h, p)| (h, Some(p)));
     let ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) && port.map_or(true, |p| p.parse::<u16>().is_ok_and(|p| p > 0));
     ok.then(|| format!("https://{rest}/api/agent?pc={}", percent(pc)))
-}
-
-/// One answer from the PowerShell client: the status code, a space and the body, on one line.
-pub fn parse_line(line: &str) -> Option<Reply> {
-    let (code, body) = line.trim_end().split_once(' ')?;
-    if code != "200" { return None }
-    parse_reply(body)
 }
 
 /// HTTP/1.0, so the answer is never chunked and ends when the dashboard closes the connection.
@@ -114,55 +107,22 @@ pub fn fetch(host: &str, port: u16, pc: &str) -> Option<Reply> {
 pub fn ask(dashboard: Option<(String, String)>) -> State {
     State::from_reply(dashboard.and_then(|(origin, pc)| match target(&origin) {
         Some((host, port)) => fetch(&host, port, &pc),
-        None => parse_line(&https::get(&https_url(&origin, &pc)?)?),
+        None => fetch_https(&https_url(&origin, &pc)?),
     }))
 }
 
+/// Redirects aren't followed, and the body is cut at 64 KB.
 #[cfg(windows)]
-mod https {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::mpsc::{channel, Receiver};
-    use std::sync::Mutex;
-    use std::time::Duration;
-
-    // Reads an address per line and answers "<status> <body>" on one line, "0 " when there is no answer.
-    // Redirects aren't followed, and the body is cut at 64 KB.
-    const SCRIPT: &str = "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-        while ($null -ne ($u=[Console]::In.ReadLine())) { $code=0; $body=''; \
-        try { $q=[Net.WebRequest]::Create($u); $q.Timeout=4000; $q.ReadWriteTimeout=4000; $q.Accept='application/json'; $q.AllowAutoRedirect=$false; \
-        try { $r=$q.GetResponse() } catch [Net.WebException] { $r=$_.Exception.Response; if ($null -eq $r) { throw } }; \
-        $code=[int]$r.StatusCode; $s=New-Object IO.StreamReader($r.GetResponseStream(),[Text.Encoding]::UTF8); \
-        $b=New-Object char[] 65536; $n=$s.ReadBlock($b,0,65536); $r.Close(); $body=[string]::new($b,0,$n) -replace '[\r\n]',' ' } \
-        catch { $code=0; $body='' }; [Console]::Out.WriteLine([string]$code+' '+$body); [Console]::Out.Flush() }";
-
-    struct Client { child: Child, stdin: ChildStdin, lines: Receiver<String> }
-    static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
-
-    fn spawn() -> Option<Client> {
-        let mut child = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-            .creation_flags(0x08004000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-        let (stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
-        let (tx, lines) = channel();
-        std::thread::spawn(move || for line in BufReader::new(stdout).lines().map_while(Result::ok) { if tx.send(line).is_err() { break } });
-        Some(Client { child, stdin, lines })
-    }
-
-    /// Started on first use and kept, so the heartbeat doesn't start PowerShell every 5 s. Restarted if it stops answering.
-    pub fn get(url: &str) -> Option<String> {
-        if url.chars().any(char::is_control) { return None }
-        let mut slot = CLIENT.lock().unwrap();
-        if slot.is_none() { *slot = spawn() }
-        let c = slot.as_mut()?;
-        let answer = writeln!(c.stdin, "{url}").and_then(|_| c.stdin.flush()).ok().and_then(|_| c.lines.recv_timeout(Duration::from_secs(12)).ok());
-        if answer.is_none() { let _ = c.child.kill(); let _ = c.child.wait(); *slot = None }
-        answer
-    }
+pub fn fetch_https(url: &str) -> Option<Reply> {
+    let how = crate::winhttp::Get { user_agent: "PlayScope", accept: "application/json",
+        timeout: Duration::from_secs(4), max: 64 << 10, redirects: false };
+    let r = crate::winhttp::get(url, &how)?;
+    if r.status != 200 { return None }
+    parse_reply(&String::from_utf8_lossy(&r.body))
 }
 
 #[cfg(not(windows))]
-mod https { pub fn get(_: &str) -> Option<String> { None } }
+pub fn fetch_https(_: &str) -> Option<Reply> { None }
 
 /// Asks every 5 s in the background. `apply` hears every answer, also a fallback, so nothing stays stale.
 pub fn start(dashboard: impl Fn() -> Option<(String, String)> + Send + 'static, apply: impl Fn(&State) + Send + 'static) -> Arc<Mutex<State>> {
@@ -326,8 +286,6 @@ mod tests {
         for bad in ["http://x", "https://", "https://user@host", "https://host/path", "https://host:0", "https://host\r\nx"] {
             assert_eq!(https_url(bad, "PC"), None, "{bad}");
         }
-        assert_eq!(parse_line(&format!("200 {WATCHING}\r\n")).unwrap().upload_secs, FAST);
-        for bad in ["0 ", "", "404 {}", &format!("301 {WATCHING}"), "200 <html>"] { assert_eq!(parse_line(bad), None, "{bad}") }
     }
 
     #[test]

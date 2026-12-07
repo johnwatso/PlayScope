@@ -1,3 +1,6 @@
+# Run by playscope.exe from the folder it is installed in: -Dir is the lhm folder, -Data where the diagnostics go,
+# -Parent the app's process id. It stops when the app does.
+param([string]$Dir, [string]$Data, [int]$Parent)
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
 try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
@@ -43,7 +46,7 @@ try {
   $info.tools_installed = if ($installedTools.Count) { $installedTools -join '; ' } else { 'None detected in uninstall registry' }
   $info.tools_running = if ($runningTools.Count) { $runningTools -join '; ' } else { 'None detected at match start' }
 } catch { $info.tools_installed = 'Detection unavailable'; $info.tools_running = 'Detection unavailable' }
-$info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+$info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
 Say ("info`t" + (($info.Keys | Sort-Object | ForEach-Object { $_ + '=' + (InfoValue $info[$_]) }) -join "`t"))
 # Prefer the graphics card over the CPU's built-in graphics ("AMD Radeon(TM) Graphics").
 $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Radeon|GeForce|Arc' })
@@ -55,9 +58,9 @@ try {
     Where-Object { $_.DriverDesc -eq $gpu.Name } | Select-Object -First 1).RadeonSoftwareVersion
 } catch {}
 Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr)
-if (-not (Test-Path '__DIR__\LibreHardwareMonitorLib.dll')) {
+if (-not (Test-Path -LiteralPath (Join-Path $Dir 'LibreHardwareMonitorLib.dll'))) {
   $info.sensors_status = 'LibreHardwareMonitor library not installed'
-  $info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+  $info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
   Say "info`tsensors_status=LibreHardwareMonitor library not installed"
   exit 0
 }
@@ -65,7 +68,7 @@ if (-not (Test-Path '__DIR__\LibreHardwareMonitorLib.dll')) {
 # lookups (including other versions of the same library) from those.
 try {
 $loaded = @{}
-foreach ($f in Get-ChildItem '__DIR__' -Filter *.dll) {
+foreach ($f in Get-ChildItem -LiteralPath $Dir -Filter *.dll) {
   try { $a = [Reflection.Assembly]::LoadFrom($f.FullName); $loaded[$a.GetName().Name] = $a } catch {}
 }
 [AppDomain]::CurrentDomain.add_AssemblyResolve({ param($s, $e) $loaded[(New-Object Reflection.AssemblyName $e.Name).Name] })
@@ -83,7 +86,7 @@ foreach ($h in $hardware) { $h.Update() }
 Say "info`tsensors_status=available"
 # Every sensor name, so the mapping below can be checked against this PC.
 $hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name } } |
-  Set-Content -Path '__DATA__\sensors-found.txt' -ErrorAction SilentlyContinue
+  Set-Content -Path (Join-Path $Data 'sensors-found.txt') -ErrorAction SilentlyContinue
 $map = @(
   @('cpu_temp',    'Cpu',  'Temperature', @('Core (Tctl/Tdie)', 'Core (Tctl)', 'CPU Package', 'Package')),
   @('cpu_power',   'Cpu',  'Power',       @('Package', 'CPU Package')),
@@ -128,9 +131,9 @@ foreach ($h in $hardware) {
   }
 }
 $info.sensors_status = 'available'
-$info | ConvertTo-Json | Set-Content -Path '__DATA__\diagnostics-latest.json' -ErrorAction SilentlyContinue
+$info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
 $boardTick = 0
-while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) {
+while (Get-Process -Id $Parent -ErrorAction SilentlyContinue) {
   $timer = [Diagnostics.Stopwatch]::StartNew()
   foreach ($h in $hardware) {
     if ("$($h.HardwareType)" -in @('Motherboard', 'SuperIO', 'EmbeddedController') -and ($boardTick % 5) -ne 0) { continue }

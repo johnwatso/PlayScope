@@ -78,13 +78,10 @@ impl Updater {
 /// Reads the feed in the background and sets FOUND if it offers a later version. Nothing is sent but the request.
 pub fn look_for_update() {
     std::thread::spawn(|| {
-        use std::os::windows::process::CommandExt;
-        let script = format!("$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-            $c=New-Object Net.WebClient; $c.Encoding=[Text.Encoding]::UTF8; [Console]::Out.Write($c.DownloadString('{FEED}'))");
-        let output = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(0x08004000).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
-        if let Ok(output) = output {
-            let newer = output.status.success() && crate::version::feed_is_newer(&String::from_utf8_lossy(&output.stdout), env!("CARGO_PKG_VERSION"));
+        let how = crate::winhttp::Get { user_agent: concat!("PlayScope/", env!("CARGO_PKG_VERSION")), accept: "application/xml",
+            timeout: std::time::Duration::from_secs(30), max: 1 << 20, redirects: true };
+        if let Some(r) = crate::winhttp::get(FEED, &how) {
+            let newer = r.status == 200 && crate::version::feed_is_newer(&String::from_utf8_lossy(&r.body), env!("CARGO_PKG_VERSION"));
             FOUND.store(newer, Ordering::Relaxed);
         }
     });

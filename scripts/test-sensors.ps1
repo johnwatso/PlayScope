@@ -21,8 +21,8 @@ function Get-Process($ErrorAction) {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('playscope-diagnostics-test-' + [guid]::NewGuid())
 $null = New-Item -ItemType Directory $temp
 try {
-  $inventory = $source.Substring(0, $source.IndexOf('# Prefer the graphics card')).Replace('__DATA__', $temp.Replace("'", "''"))
-  & ([scriptblock]::Create($inventory))
+  $inventory = $source.Substring(0, $source.IndexOf('# Prefer the graphics card'))
+  & ([scriptblock]::Create($inventory)) -Data $temp
   $data = Get-Content -Raw (Join-Path $temp 'diagnostics-latest.json') | ConvertFrom-Json
   if ($data.cpu -ne 'Test CPU' -or $data.ram_gb -ne 32) { throw 'CPU/memory inventory failed' }
   if ($data.tools_installed -notmatch 'Fan Control 1.0' -or $data.tools_installed -notmatch 'MSI Afterburner 4.6') { throw 'Installed tool detection failed' }

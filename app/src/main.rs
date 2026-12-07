@@ -29,6 +29,7 @@ mod ping;
 mod steam;
 mod updates;
 mod version;
+mod winhttp;
 const KERNEL_NETWORK: &str = "7DD42A49-5329-4832-8DFD-43D979153A88";
 const SESSION: &str = "Hopwatch";
 

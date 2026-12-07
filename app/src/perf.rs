@@ -277,16 +277,6 @@ pub fn kv(line: &str) -> HashMap<String, String> {
     line.split('\t').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect()
 }
 
-fn b64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::new();
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 { s.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }) }
-    }
-    s
-}
-
 // ---------- child processes ----------
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -311,8 +301,9 @@ fn read_lines(out: std::process::ChildStdout, mut f: impl FnMut(&str) + Send + '
 }
 
 // LibreHardwareMonitor via Windows PowerShell 5.1 (.NET Framework, so the net472 build of the library).
+// sensors.ps1, installed beside playscope.exe and run as a file: antivirus software treats encoded PowerShell as malware.
 // Prints "info\t..." once, then "s\tkey=value..." every 2 s. Exits by itself if PlayScope goes away.
-const SENSOR_SCRIPT: &str = include_str!("sensors.ps1");
+const SENSOR_SCRIPT: &str = "sensors.ps1";
 
 #[derive(Default)]
 struct Shared {
@@ -504,18 +495,22 @@ impl Session {
         let pm = restart(0);
         let lhm_dir = dir.join("lhm");
         let lhm = {
-            let script = SENSOR_SCRIPT.replace("__DIR__", &lhm_dir.to_string_lossy().replace('\'', "''"))
-                .replace("__DATA__", &data.to_string_lossy().replace('\'', "''")).replace("__PARENT__", &std::process::id().to_string());
-            let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let script = dir.join(SENSOR_SCRIPT);
             let sh = shared.clone();
-            spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-EncodedCommand", &b64(&utf16)]), move |line| {
-                let mut s = sh.lock().unwrap();
-                if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
-                else if let Some(rest) = line.strip_prefix("s\t") {
-                    s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
-                }
-            })
+            if !script.is_file() {
+                shared.lock().unwrap().info.insert("sensors_status".into(), "sensor script not installed".into());
+                None
+            } else {
+                spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                    .arg(&script).arg("-Dir").arg(&lhm_dir).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
+                    move |line| {
+                    let mut s = sh.lock().unwrap();
+                    if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
+                    else if let Some(rest) = line.strip_prefix("s\t") {
+                        s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
+                    }
+                })
+            }
         };
         let sh = shared.clone();
         let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
@@ -971,7 +966,5 @@ mod tests {
         let m = kv("gpu=AMD Radeon RX 9070 XT\tdriver=32.0.21030.2001\tadrenalin=25.11.1");
         assert_eq!(m["gpu"], "AMD Radeon RX 9070 XT");
         assert_eq!(m["adrenalin"], "25.11.1");
-        assert_eq!(b64(b"hi!"), "aGkh");
-        assert_eq!(b64(b"hi"), "aGk=");
     }
 }

@@ -1,4 +1,7 @@
-// Include the transport so its Windows-only PowerShell implementation can be exercised directly.
+// Include the transport so its Windows-only WinHTTP implementation can be exercised directly.
+#[cfg(windows)]
+#[path = "../src/winhttp.rs"]
+mod winhttp;
 include!("../src/agent.rs");
 
 #[cfg(windows)]
@@ -24,19 +27,23 @@ mod windows_transport {
     }
 
     #[test]
-    fn powershell_sends_requests_reads_replies_and_reuses_its_process() {
-        // Loopback exercises the actual Windows helper without depending on an external service.
-        // HTTPS uses the same HttpWebRequest path, with TLS and certificate validation supplied by Windows.
+    fn winhttp_sends_requests_and_reads_replies() {
+        // Loopback exercises WinHTTP without depending on an external service. HTTPS is the same call, with TLS and
+        // certificate checks done by Windows.
         let body = r#"{"protocol":1,"watching":true,"upload_interval_s":2,"version":"0.10.0","update":null}"#;
         let (port, request) = dashboard(format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}"));
-        let answer = https::get(&format!("http://127.0.0.1:{port}/api/agent?pc=Living%20room")).expect("PowerShell did not answer");
-        assert_eq!(parse_line(&answer), parse_reply(body), "{answer}");
+        let answer = fetch_https(&format!("http://127.0.0.1:{port}/api/agent?pc=Living%20room"));
+        assert_eq!(answer, parse_reply(body));
+        assert!(answer.is_some());
         assert!(request.join().unwrap().starts_with("GET /api/agent?pc=Living%20room "));
 
         let (port, request) = dashboard("HTTP/1.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n{}".into());
-        let answer = https::get(&format!("http://127.0.0.1:{port}/api/agent?pc=PC")).expect("PowerShell stopped answering");
-        assert!(answer.starts_with("404 "), "{answer}");
-        assert_eq!(parse_line(&answer), None);
+        assert_eq!(fetch_https(&format!("http://127.0.0.1:{port}/api/agent?pc=PC")), None);
+        request.join().unwrap();
+
+        // A redirect is not followed.
+        let (port, request) = dashboard("HTTP/1.0 302 Found\r\nLocation: http://127.0.0.1:1/\r\n\r\n".into());
+        assert_eq!(fetch_https(&format!("http://127.0.0.1:{port}/api/agent?pc=PC")), None);
         request.join().unwrap();
     }
 }
