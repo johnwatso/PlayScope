@@ -1,11 +1,12 @@
 // Heartbeat to the dashboard. Every 5 s, GET /api/agent?pc=<name> asks whether someone has this PC's Live page open,
 // so uploads go out every 2 s then and every 15 s otherwise, and whether the dashboard has an update waiting.
-// Only the PC name is sent, never the InfluxDB token. An old, unreachable or confused dashboard means uploads every
+// Only the PC name is sent, never the InfluxDB token, and the game server's address while this PC can't place it,
+// so the dashboard can answer with where it is. An old, unreachable or confused dashboard means uploads every
 // 2 s, as before this existed, and no update notice.
 // http:// is asked directly. https:// goes through WinHTTP, so Windows checks the certificate.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/agent.rs -o /tmp/agent && /tmp/agent
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,21 +17,31 @@ pub const SLOW: u64 = 15;
 
 /// What the dashboard answered.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Reply { pub watching: bool, pub upload_secs: u64, pub version: String, pub update: Option<String> }
+pub struct Reply { pub watching: bool, pub upload_secs: u64, pub version: String, pub update: Option<String>, pub location: Option<String> }
 
 /// What the rest of the app goes by: how often to upload, and the version the dashboard could update to.
 #[derive(Clone, Debug, PartialEq)]
-pub struct State { pub upload_secs: u64, pub dashboard_update: Option<String> }
+/// `location` is where the dashboard says the server asked about is.
+pub struct State { pub upload_secs: u64, pub dashboard_update: Option<String>, pub location: Option<(IpAddr, String)> }
 
 impl Default for State {
-    fn default() -> Self { State { upload_secs: FAST, dashboard_update: None } }
+    fn default() -> Self { State { upload_secs: FAST, dashboard_update: None, location: None } }
 }
 
 impl State {
     /// No answer, or none that makes sense, is the same as no dashboard.
-    pub fn from_reply(reply: Option<Reply>) -> State {
-        reply.map_or_else(State::default, |r| State { upload_secs: r.upload_secs, dashboard_update: r.update })
+    pub fn from_reply(reply: Option<Reply>, server: Option<IpAddr>) -> State {
+        reply.map_or_else(State::default, |r| State { upload_secs: r.upload_secs, dashboard_update: r.update, location: server.zip(r.location) })
     }
+}
+
+/// What to ask with: the dashboard's address, this PC's name, and the server to place, if any.
+pub type Ask = (String, String, Option<IpAddr>);
+
+fn query(pc: &str, server: Option<IpAddr>) -> String {
+    let mut q = format!("pc={}", percent(pc));
+    if let Some(ip) = server { q += &format!("&server={}", percent(&ip.to_string())) }
+    q
 }
 
 /// Host and port of an http:// dashboard address, which settings has already checked is only an origin.
@@ -45,16 +56,16 @@ fn percent(v: &str) -> String {
 }
 
 /// The address an https:// dashboard is asked at. None for anything that isn't a plain origin.
-pub fn https_url(origin: &str, pc: &str) -> Option<String> {
+pub fn https_url(origin: &str, pc: &str, server: Option<IpAddr>) -> Option<String> {
     let rest = origin.strip_prefix("https://")?.trim_end_matches('/');
     let (host, port) = rest.rsplit_once(':').map_or((rest, None), |(h, p)| (h, Some(p)));
     let ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) && port.map_or(true, |p| p.parse::<u16>().is_ok_and(|p| p > 0));
-    ok.then(|| format!("https://{rest}/api/agent?pc={}", percent(pc)))
+    ok.then(|| format!("https://{rest}/api/agent?{}", query(pc, server)))
 }
 
 /// HTTP/1.0, so the answer is never chunked and ends when the dashboard closes the connection.
-pub fn request(host: &str, port: u16, pc: &str) -> String {
-    format!("GET /api/agent?pc={} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n", percent(pc))
+pub fn request(host: &str, port: u16, pc: &str, server: Option<IpAddr>) -> String {
+    format!("GET /api/agent?{} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n", query(pc, server))
 }
 
 /// A whole HTTP response. None unless it is a 200 with the protocol this app speaks.
@@ -76,8 +87,9 @@ fn version_text(v: &Json) -> Option<String> {
     ok.then(|| s.clone())
 }
 
-/// {protocol:1, watching:bool, upload_interval_s:2|15, version:string, update:{version,url}|null}
+/// {protocol:1, watching:bool, upload_interval_s:2|15, version:string, update:{version,url}|null, location?:string|null}
 /// The update's url is never used: the notice opens the dashboard this PC already knows.
+/// Older dashboards send no location; an odd one is ignored without losing the rest.
 pub fn parse_reply(body: &str) -> Option<Reply> {
     let json = Json::parse(body)?;
     if json.get("protocol")? != &Json::Num(1.0) { return None }
@@ -89,26 +101,31 @@ pub fn parse_reply(body: &str) -> Option<Reply> {
         u @ Json::Obj(_) => Some(version_text(u.get("version")?)?),
         _ => return None,
     };
-    Some(Reply { watching, upload_secs, version, update })
+    let location = match json.get("location") {
+        Some(Json::Str(s)) if !s.trim().is_empty() && s.chars().count() <= 80 && !s.chars().any(char::is_control) => Some(s.trim().to_string()),
+        _ => None,
+    };
+    Some(Reply { watching, upload_secs, version, update, location })
 }
 
-pub fn fetch(host: &str, port: u16, pc: &str) -> Option<Reply> {
+pub fn fetch(host: &str, port: u16, pc: &str, server: Option<IpAddr>) -> Option<Reply> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-    s.write_all(request(host, port, pc).as_bytes()).ok()?;
+    s.write_all(request(host, port, pc, server).as_bytes()).ok()?;
     let mut raw = Vec::new();
     s.take(64 << 10).read_to_end(&mut raw).ok()?;
     parse_response(&String::from_utf8_lossy(&raw))
 }
 
-/// Asks once: `dashboard` is the saved or guessed dashboard address and this PC's name, or None without one.
-pub fn ask(dashboard: Option<(String, String)>) -> State {
-    State::from_reply(dashboard.and_then(|(origin, pc)| match target(&origin) {
-        Some((host, port)) => fetch(&host, port, &pc),
-        None => fetch_https(&https_url(&origin, &pc)?),
-    }))
+/// Asks once: `dashboard` is the saved or guessed dashboard address, this PC's name and a server to place, or None without one.
+pub fn ask(dashboard: Option<Ask>) -> State {
+    let server = dashboard.as_ref().and_then(|d| d.2);
+    State::from_reply(dashboard.and_then(|(origin, pc, server)| match target(&origin) {
+        Some((host, port)) => fetch(&host, port, &pc, server),
+        None => fetch_https(&https_url(&origin, &pc, server)?),
+    }), server)
 }
 
 /// Redirects aren't followed, and the body is cut at 64 KB.
@@ -125,7 +142,7 @@ pub fn fetch_https(url: &str) -> Option<Reply> {
 pub fn fetch_https(_: &str) -> Option<Reply> { None }
 
 /// Asks every 5 s in the background. `apply` hears every answer, also a fallback, so nothing stays stale.
-pub fn start(dashboard: impl Fn() -> Option<(String, String)> + Send + 'static, apply: impl Fn(&State) + Send + 'static) -> Arc<Mutex<State>> {
+pub fn start(dashboard: impl Fn() -> Option<Ask> + Send + 'static, apply: impl Fn(&State) + Send + 'static) -> Arc<Mutex<State>> {
     let state: Arc<Mutex<State>> = Default::default();
     let shared = state.clone();
     std::thread::spawn(move || loop {
@@ -273,25 +290,42 @@ mod tests {
 
     #[test]
     fn asks_with_the_pc_name_and_nothing_else() {
-        let r = request("nas", 3060, "Living room/PC&x=1");
+        let r = request("nas", 3060, "Living room/PC&x=1", None);
         assert_eq!(r, "GET /api/agent?pc=Living%20room%2FPC%26x%3D1 HTTP/1.0\r\nHost: nas:3060\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
         assert!(!r.to_lowercase().contains("token") && !r.contains("Authorization"));
-        assert_eq!(request("h", 1, "Zoë").split(' ').nth(1).unwrap(), "/api/agent?pc=Zo%C3%AB");
+        assert_eq!(request("h", 1, "Zoë", None).split(' ').nth(1).unwrap(), "/api/agent?pc=Zo%C3%AB");
+    }
+
+    #[test]
+    fn names_a_server_only_when_there_is_one_to_place() {
+        let ip: IpAddr = "95.175.141.147".parse().unwrap();
+        assert_eq!(request("h", 1, "PC", Some(ip)).split(' ').nth(1).unwrap(), "/api/agent?pc=PC&server=95.175.141.147");
+        assert_eq!(https_url("https://g.example", "PC", Some("2001:db8::1".parse().unwrap())).unwrap(), "https://g.example/api/agent?pc=PC&server=2001%3Adb8%3A%3A1");
+        let reply = parse_reply(&WATCHING.replace("null}", r#"null, "location": "Los Angeles, US"}"#)).unwrap();
+        assert_eq!(reply.location.as_deref(), Some("Los Angeles, US"));
+        assert_eq!(State::from_reply(Some(reply.clone()), Some(ip)).location, Some((ip, "Los Angeles, US".into())));
+        assert_eq!(State::from_reply(Some(reply), None).location, None); // nothing was asked about
+        // An old dashboard, or an odd answer, keeps the rest of the reply and places nothing.
+        for odd in [r#""location": null"#, r#""location": 5"#, r#""location": "  ""#, r#""location": "a\nb""#, &format!(r#""location": "{}""#, "x".repeat(81))] {
+            let r = parse_reply(&WATCHING.replace("null}", &format!("null, {odd}}}"))).unwrap();
+            assert_eq!((r.location, r.upload_secs), (None, FAST), "{odd}");
+        }
+        assert_eq!(parse_reply(WATCHING).unwrap().location, None);
     }
 
     #[test]
     fn an_https_dashboard_is_asked_at_its_own_address_only() {
-        assert_eq!(https_url("https://games.example.com", "Living room").unwrap(), "https://games.example.com/api/agent?pc=Living%20room");
-        assert_eq!(https_url("https://games.example.com:8443/", "a\nb").unwrap(), "https://games.example.com:8443/api/agent?pc=a%0Ab");
+        assert_eq!(https_url("https://games.example.com", "Living room", None).unwrap(), "https://games.example.com/api/agent?pc=Living%20room");
+        assert_eq!(https_url("https://games.example.com:8443/", "a\nb", None).unwrap(), "https://games.example.com:8443/api/agent?pc=a%0Ab");
         for bad in ["http://x", "https://", "https://user@host", "https://host/path", "https://host:0", "https://host\r\nx"] {
-            assert_eq!(https_url(bad, "PC"), None, "{bad}");
+            assert_eq!(https_url(bad, "PC", None), None, "{bad}");
         }
     }
 
     #[test]
     fn a_dashboard_built_from_source_still_sets_the_interval_but_never_shows_an_odd_version() {
         let dev = r#"{"protocol":1,"watching":false,"upload_interval_s":15,"version":"","update":null}"#;
-        assert_eq!(parse_reply(dev).unwrap(), Reply { watching: false, upload_secs: SLOW, version: String::new(), update: None });
+        assert_eq!(parse_reply(dev).unwrap(), Reply { watching: false, upload_secs: SLOW, version: String::new(), update: None, location: None });
         assert_eq!(parse_reply(&dev.replace(r#""version":"""#, r#""version":"dev""#)).unwrap().upload_secs, SLOW);
         assert_eq!(parse_reply(&dev.replace("null", r#"{"version":"","url":""}"#)), None);
     }
@@ -307,10 +341,10 @@ mod tests {
 
     #[test]
     fn reads_the_reply() {
-        assert_eq!(parse_reply(WATCHING), Some(Reply { watching: true, upload_secs: 2, version: "0.9.3".into(), update: None }));
+        assert_eq!(parse_reply(WATCHING), Some(Reply { watching: true, upload_secs: 2, version: "0.9.3".into(), update: None, location: None }));
         let idle = r#"{"protocol":1,"watching":false,"upload_interval_s":15,"version":"0.9.3",
             "update":{"version":"0.10.0","url":"http://evil.example/x.exe","notes":"A \"quoted\" line\nand \u00e9 \ud83d\ude00"},"extra":[1,{"a":null}]}"#;
-        assert_eq!(parse_reply(idle), Some(Reply { watching: false, upload_secs: 15, version: "0.9.3".into(), update: Some("0.10.0".into()) }));
+        assert_eq!(parse_reply(idle), Some(Reply { watching: false, upload_secs: 15, version: "0.9.3".into(), update: Some("0.10.0".into()), location: None }));
     }
 
     #[test]
@@ -345,28 +379,28 @@ mod tests {
 
     #[test]
     fn falls_back_to_every_two_seconds_and_clears_the_notice() {
-        let stale = State { upload_secs: SLOW, dashboard_update: Some("0.10.0".into()) };
-        assert_eq!(State::from_reply(None), State::default());
-        assert_eq!(State::default(), State { upload_secs: FAST, dashboard_update: None });
-        assert_ne!(State::from_reply(None), stale);
+        let stale = State { upload_secs: SLOW, dashboard_update: Some("0.10.0".into()), location: None };
+        assert_eq!(State::from_reply(None, None), State::default());
+        assert_eq!(State::default(), State { upload_secs: FAST, dashboard_update: None, location: None });
+        assert_ne!(State::from_reply(None, None), stale);
         assert_eq!(ask(None), State::default()); // no dashboard
-        assert_eq!(ask(Some(("https://playscope.invalid".into(), "PC".into()))), State::default()); // never resolves
+        assert_eq!(ask(Some(("https://playscope.invalid".into(), "PC".into(), None))), State::default()); // never resolves
         // Nothing listening.
         let port = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
-        assert_eq!(ask(Some((format!("http://127.0.0.1:{port}"), "PC".into()))), State::default());
+        assert_eq!(ask(Some((format!("http://127.0.0.1:{port}"), "PC".into(), None))), State::default());
     }
 
     #[test]
     fn asks_a_real_dashboard() {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"protocol\": 1, \"watching\": false, \"upload_interval_s\": 15, \"version\": \"0.9.3\", \"update\": {\"version\": \"0.9.4\", \"url\": \"https://github.com/x\"}}");
-        let state = ask(Some((format!("http://127.0.0.1:{port}"), "Living room".into())));
-        assert_eq!(state, State { upload_secs: SLOW, dashboard_update: Some("0.9.4".into()) });
+        let state = ask(Some((format!("http://127.0.0.1:{port}"), "Living room".into(), None)));
+        assert_eq!(state, State { upload_secs: SLOW, dashboard_update: Some("0.9.4".into()), location: None });
         let got = got.join().unwrap();
         assert!(got.starts_with("GET /api/agent?pc=Living%20room HTTP/1.0\r\n"), "{got}");
 
         // A dashboard from before this existed.
         let (port, got) = dashboard("HTTP/1.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n{\"error\": \"Not found\"}");
-        assert_eq!(ask(Some((format!("http://127.0.0.1:{port}"), "PC".into()))), State::default());
+        assert_eq!(ask(Some((format!("http://127.0.0.1:{port}"), "PC".into(), None))), State::default());
         got.join().unwrap();
     }
 
@@ -374,8 +408,8 @@ mod tests {
     fn keeps_asking_and_hands_on_every_answer() {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\n\r\n{\"protocol\":1,\"watching\":true,\"upload_interval_s\":2,\"version\":\"0.9.3\",\"update\":null}");
         let (tx, rx) = std::sync::mpsc::channel();
-        let state = start(move || Some((format!("http://127.0.0.1:{port}"), "PC".into())), move |s| { let _ = tx.send(s.clone()); });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), State { upload_secs: FAST, dashboard_update: None });
+        let state = start(move || Some((format!("http://127.0.0.1:{port}"), "PC".into(), None)), move |s| { let _ = tx.send(s.clone()); });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), State { upload_secs: FAST, dashboard_update: None, location: None });
         got.join().unwrap();
         // The listener is gone, so the next answer, 5 s later, is the fallback.
         let started = Instant::now();

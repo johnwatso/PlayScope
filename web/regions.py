@@ -7,6 +7,7 @@ from pathlib import Path
 import threading
 import time
 from region_data import fetch, generate, GCP, VULTR
+import geoip
 
 BUNDLED = Path(__file__).with_name('regions.tsv')
 CACHE = Path(os.environ.get('PLAYSCOPE_DATA_DIR', '/data'))/'regions.tsv'
@@ -73,6 +74,17 @@ def lookup(server):
     return _lookup(ip, _revision) if ip and ip.is_global else None
 
 
+def estimate(server):
+    """DB-IP's city for a server no provider list covers, or None."""
+    return geoip.lookup(server_ip(server))
+
+
+def locate(server):
+    """The best location label for a server: its provider's, else DB-IP's estimate."""
+    found = lookup(server)
+    return found[0] if found else estimate(server)
+
+
 def enrich(match):
     found = lookup(match.get('server'))
     match['recorded_region'] = match.get('region') or ''
@@ -80,6 +92,9 @@ def enrich(match):
     if found:
         match['region'], match['region_provider'], match['region_code'] = found
         match['region_source'] = 'provider'
+    elif not match['recorded_region'] and (guess := estimate(match.get('server'))):
+        match['region'], match['region_provider'], match['region_code'] = guess, 'Estimated by DB-IP', ''
+        match['region_source'] = 'estimate'
     return match
 
 
@@ -87,7 +102,7 @@ def status():
     _load()
     with _lock:
         return {'networks':len(_networks), 'updated':int(_updated), 'refreshing':_refreshing,
-                'refresh_error':_error, 'refresh_interval_hours':24}
+                'refresh_error':_error, 'refresh_interval_hours':24, 'estimates':geoip.status()}
 
 
 def refresh():
@@ -125,3 +140,4 @@ def start_updates():
                 valid_cache = refresh() or valid_cache
             time.sleep(3600)
     threading.Thread(target=run, name='provider-region-refresh', daemon=True).start()
+    geoip.start_updates()

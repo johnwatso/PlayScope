@@ -1,6 +1,6 @@
 //! Offline provider-declared hosting locations. Both collector and dashboard use the same snapshot.
 use std::net::IpAddr;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::path::Path;
 use std::collections::HashMap;
 
@@ -45,9 +45,26 @@ fn load(text: &str) -> Option<Vec<Network>> {
     Some(rows)
 }
 
-pub fn lookup(ip: IpAddr) -> Option<String> {
+pub fn lookup(ip: IpAddr) -> Option<String> { provider(ip).or_else(|| learned().lock().unwrap().get(&canonical(ip)).cloned()) }
+
+/// Only the provider lists: a server they don't cover is the one to ask the dashboard about.
+pub fn provider(ip: IpAddr) -> Option<String> {
     let (ip, bits) = address(ip);
     networks().read().unwrap().iter().find(|n| n.bits == bits && ip & n.mask == n.address).map(|n| n.location.clone())
+}
+
+/// Where the dashboard placed servers the provider lists don't cover, for as long as PlayScope runs.
+fn learned() -> &'static Mutex<HashMap<IpAddr, String>> {
+    static LEARNED: OnceLock<Mutex<HashMap<IpAddr, String>>> = OnceLock::new();
+    LEARNED.get_or_init(Default::default)
+}
+fn canonical(ip: IpAddr) -> IpAddr { match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4), v4 => v4 } }
+
+/// Remembers the dashboard's answer for a server. Kept small: a few hundred servers is weeks of play.
+pub fn learn(ip: IpAddr, location: &str) {
+    let mut map = learned().lock().unwrap();
+    if map.len() >= 512 { map.clear() }
+    map.insert(canonical(ip), location.to_string());
 }
 
 /// Cache and refresh bulk feeds on their own thread, never on a capture/sampler thread.
@@ -144,6 +161,18 @@ mod tests {
         let line = DATA.lines().find(|l| !l.starts_with('#') && l.split('\t').next().unwrap().contains(':')).unwrap();
         let network = parse(line).unwrap();
         assert_eq!(lookup(IpAddr::V6((network.address as u128).into())), Some(network.location.clone()));
+    }
+    #[test]
+    fn remembers_where_the_dashboard_placed_a_server_the_lists_miss() {
+        let ip: IpAddr = "95.175.141.147".parse().unwrap();
+        assert_eq!((provider(ip), lookup(ip)), (None, None));
+        learn(ip, "Los Angeles, US");
+        assert_eq!(lookup(ip).as_deref(), Some("Los Angeles, US"));
+        assert_eq!(lookup("::ffff:95.175.141.147".parse().unwrap()).as_deref(), Some("Los Angeles, US"));
+        assert_eq!(provider(ip), None);
+        // The provider lists still come first.
+        learn("34.126.176.219".parse().unwrap(), "Somewhere else");
+        assert_eq!(lookup("34.126.176.219".parse().unwrap()).as_deref(), Some("Singapore"));
     }
     #[test]
     fn snapshot_is_valid_and_specific_cidrs_win() {

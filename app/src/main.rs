@@ -1243,8 +1243,13 @@ fn dashboard_update() -> Option<String> { AGENT.get().and_then(|a| a.lock().unwr
 fn start_heartbeat() {
     let _ = AGENT.set(agent::start(|| {
         let form = read_settings()?;
-        Some((form.dashboard_url()?, form.config().ok()?.pc))
-    }, |state| push::set_upload_every(state.upload_secs)));
+        // The server being played on, only while neither the provider lists nor an earlier answer place it.
+        let server = STATUS.get().and_then(|s| s.lock().unwrap().server.map(|(ip, ..)| ip)).filter(|ip| regions::lookup(*ip).is_none());
+        Some((form.dashboard_url()?, form.config().ok()?.pc, server))
+    }, |state| {
+        push::set_upload_every(state.upload_secs);
+        if let Some((ip, location)) = &state.location { regions::learn(*ip, location) }
+    }));
 }
 
 /// Nobody has saved any settings: not connected, and not chosen to do without.

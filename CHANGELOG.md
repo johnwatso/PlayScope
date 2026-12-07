@@ -36,6 +36,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - After opening a page in the dashboard, screen readers start at its heading, and changing a filter reads out what is now shown.
 - The dashboard can be added to a phone's home screen with PlayScope's icon, and the phone's browser bar matches the dashboard's theme.
 
+### 🌍 Server locations
+
+- Servers that aren't on Google Cloud or Vultr now have a location, such as The Finals' North American servers that Embark runs itself, which show as Los Angeles. The dashboard estimates them from DB-IP's free city database, which it downloads once a month, and marks them **Estimated by DB-IP**. Matches already recorded on those servers get a location too.
+- The Windows app asks the dashboard where a server is when it can't place it itself, so it shows "Playing in Los Angeles, US" instead of "Playing". This needs a dashboard with this update.
+
 ### 🔒 Dashboard security
 
 - The dashboard tells browsers to run only its own scripts and not to show it inside other sites, so another page on your network can't trick someone into changing its settings.

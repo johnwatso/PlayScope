@@ -107,7 +107,11 @@ Matches without these settings have no profile. Versions up to 0.6.0 sent a labe
 
 ## Server regions
 
-Locations come from the address lists published by [Google Cloud](https://www.gstatic.com/ipranges/cloud.json) and [Vultr](https://docs.vultr.com/vultr-ip-space), refreshed daily and kept for offline use. Lookups happen on your own machines, so server addresses aren't sent anywhere. A location is where the server is hosted, which may not match the game's name for the region. Other hosts show as unknown.
+Locations come from the address lists published by [Google Cloud](https://www.gstatic.com/ipranges/cloud.json) and [Vultr](https://docs.vultr.com/vultr-ip-space), refreshed daily and kept for offline use. A location is where the server is hosted, which may not match the game's name for the region.
+
+Servers on other networks, such as The Finals' servers that Embark runs itself, are placed by the dashboard using [DB-IP](https://db-ip.com)'s free city database (CC BY 4.0). The dashboard downloads the whole database once a month, about 85 MB, and keeps a 100 MB copy in its data folder. These are estimates, shown as **Estimated by DB-IP** on a match. They also apply to matches recorded before the dashboard had them. When the Windows app can't place a server, it sends the server's address to your dashboard in its regular check-in and shows the answer as "Playing in …". Without a dashboard, those servers show as unknown.
+
+Lookups happen on your own machines, so server addresses aren't sent to anyone else.
 
 **Network** starts with regions, because many games give you a new server almost every match. A region is called out only if it meets all of these:
 

@@ -887,9 +887,11 @@ def live_interest(pc: str, renew: bool = False) -> bool:
         return "" in watchers or pc in watchers
 
 
-def agent_info(pc: str) -> dict:
+def agent_info(pc: str, server: str = "") -> dict:
+    """The Windows app also names the server it is playing on when it can't place it, and gets its location back."""
     watching = live_interest(pc)
-    return {"protocol": 1, "watching": watching, "upload_interval_s": 2 if watching else 15, **version_info()}
+    location = regions.locate(server) if server and len(server) <= 64 else None
+    return {"protocol": 1, "watching": watching, "upload_interval_s": 2 if watching else 15, **version_info(), "location": location}
 
 
 def updater_info() -> dict:
@@ -1092,7 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
                 pc = p.get("pc", [""])[0]
                 if not pc or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
                     return self.json({"error": "Not a valid PC name"}, 400)
-                self.json(agent_info(pc))
+                self.json(agent_info(pc, p.get("server", [""])[0]))
             elif u.path == "/api/updates":
                 self.json({**version_info(), **updater_info()})
             elif u.path == "/api/artwork":
