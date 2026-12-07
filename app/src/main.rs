@@ -223,7 +223,7 @@ const PM_LATENCY: &[&str] = &["pm_display_latency", "pm_display_latency_ms", "pm
 fn fps_from_ms(ms: Option<f64>) -> Option<f64> { ms.filter(|m| *m > 0.0).map(|m| 1000.0 / m) }
 /// A second of network numbers. Play sessions have none.
 #[derive(Clone, Copy)]
-struct Net { rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, ping: Option<Option<u32>> }
+struct Net { rx: u64, tx: u64, gap: u64, tx_gap: u64, stall: bool, lost: u64, ping: Option<ping::Reply> }
 
 fn pps_row(ip: &str, net: Option<Net>, kind: &str, p: &perf::Second) {
     let network = net.map_or(",,,".into(), |n| format!("{},{},{},{}", n.rx, n.tx, n.gap, n.tx_gap));
@@ -250,9 +250,10 @@ fn push_second(g: &str, ip: &str, net: Option<Net>, steam_app: Option<u32>, sess
     if let Some(n) = net {
         f.extend([("rx_pps", Some(I(n.rx as i64))), ("tx_pps", Some(I(n.tx as i64))), ("max_rx_gap_ms", Some(I(n.gap as i64))),
             ("max_tx_gap_ms", Some(I(n.tx_gap as i64))), ("stall", Some(I(n.stall as i64))), ("lost_packets", Some(I(n.lost as i64)))]);
-        if let Some(result) = n.ping {
+        if let Some(reply) = n.ping {
             f.push(("ping_attempt", Some(I(1))));
-            f.push(("ping_ms", result.map(|ms| N(ms as f64))));
+            f.push(("ping_ms", reply.ms.map(|ms| N(ms as f64))));
+            if reply.estimated { f.push(("ping_estimated", Some(I(1)))) }
         }
     }
     for k in perf::all_sensors() { f.push((k, p.sensors.get(k).map(|v| N(*v)))) }
@@ -277,7 +278,7 @@ fn push_second(g: &str, ip: &str, net: Option<Net>, steam_app: Option<u32>, sess
 // Matches under a minute are lobbies / matchmaking, not games.
 const PERF_HEADER: &str = ",fps_avg,fps_1pct_low,fps_01pct_low,cpu_temp_max,gpu_temp_max,gpu_hotspot_max,gpu_power_avg,gpu_driver,\
     fps_displayed_avg,dropped_pct,gpu_busy_avg_ms,display_latency_avg_ms,present_mode,gpu_settings"; // gpu_settings held a label in versions up to 0.6.0
-const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version";
+const NETWORK_HEADER: &str = "start,game,server,rx_packets,estimated_lost_packets,ping_attempts,ping_samples,ping_sum_ms,network_health_samples,network_healthy_samples,network_health_version,ping_estimated";
 fn matches_header() -> String { format!("{}{PERF_HEADER},{},session_kind", week::Match::HEADER, perf::STUTTER_COLUMNS) }
 
 /// A display field (see display.rs) as an InfluxDB field.
@@ -318,8 +319,8 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
     append("matches.csv", &matches_header(), &format!("{},{},{},{},{},{},{},{},{driver},{},{},{},{},{mode},{gpu_settings},{},{}", m.row(), perf::fmt1(fps), perf::fmt1(low1),
         perf::fmt1(low01), perf::fmt1(peak("cpu_temp")), perf::fmt1(peak("gpu_temp")), perf::fmt1(peak("gpu_hotspot")), perf::fmt1(gpu_power),
         perf::fmt1(fps_shown), perf::fmt1(dropped_pct), perf::fmt1(avg(&["pm_gpu_busy_ms"])), perf::fmt1(avg(PM_LATENCY)), stutters.csv(), m.kind()));
-    if !m.play { append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1", m.start, m.game, m.server,
-        m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples)); }
+    if !m.play { append("network-health.csv", NETWORK_HEADER, &format!("{},{},{},{},{},{},{},{},{},{},1,{}", m.start, m.game, m.server,
+        m.rx_packets, m.lost, m.ping_attempts, m.ping_samples, m.ping_sum_ms, m.health_samples, m.healthy_samples, m.ping_estimated as u8)); }
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
@@ -334,6 +335,7 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
         ("lost_packets", Some(I(m.lost as i64))), ("rx_packets", Some(I(m.rx_packets as i64))),
         ("ping_attempts", Some(I(m.ping_attempts as i64))), ("ping_samples", Some(I(m.ping_samples as i64))),
         ("ping_sum_ms", Some(I(m.ping_sum_ms as i64))),
+        ("ping_estimated", m.ping_estimated.then_some(I(1))),
         ("network_health_samples", Some(I(m.health_samples as i64))),
         ("network_healthy_samples", Some(I(m.healthy_samples as i64))),
         ("network_health_version", Some(I(1))),
@@ -684,7 +686,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let (stalls, lost) = (m.stalls, m.lost);
                     m.add(rx, gap);
                     let probe_results = probe.poll();
-                    for result in &probe_results { m.add_probe(*result); }
+                    for r in &probe_results { m.add_probe(r.ms, r.estimated); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
                     let net = Net { rx, tx, gap, tx_gap, stall: week::is_stall(rx, gap), lost: m.lost - lost, ping: probe_results.last().copied() };
                     pps_row(&ip, Some(net), m.kind(), &ps);
@@ -698,6 +700,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     live.gpu_temp = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")).copied();
                     live.cpu_temp = ps.sensors.get("cpu_temp").copied();
                     live.ping = (m.ping_samples > 0).then(|| m.ping_sum_ms as f64 / m.ping_samples as f64);
+                    live.ping_estimated = m.ping_estimated;
                     live.spikes = m.stalls;
                     live.loss_pct = if m.lost > 0 { m.lost as f64 * 100.0 / (m.rx_packets + m.lost) as f64 } else { 0.0 };
                     if m.lost > lost { live.event = format!("Last: {} packets lost at {t}", m.lost - lost) }

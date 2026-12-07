@@ -689,17 +689,23 @@ def region_finding(region: dict, others: list[dict]) -> dict | None:
 
 
 def network_metrics(rows: list[dict]) -> dict:
-    """Measured components; missing ping never becomes a penalty."""
+    """Measured components; missing ping never becomes a penalty.
+
+    Matches where the server never answered ping carry pings to the last router before it (ping_estimated).
+    Those are used only when no match has a real ping, and are never averaged with real ones."""
     rows = [m for m in rows if not recordings.is_play(m)]
     loss_rows = [m for m in rows if loss_measurement(m) is not None]
     ping_rows = [m for m in rows if measured(m, ("ping_samples", "ping_sum_ms")) and m["ping_samples"] > 0]
+    estimated = bool(ping_rows) and all(m.get("ping_estimated") for m in ping_rows)
+    ping_rows = [m for m in ping_rows if bool(m.get("ping_estimated")) == estimated]
     loss = (100 * sum(m["lost_packets"] for m in loss_rows) /
             sum(m["rx_packets"] + m["lost_packets"] for m in loss_rows)) if loss_rows else None
     samples = sum(m["ping_samples"] for m in ping_rows)
-    attempts = sum(m["ping_attempts"] for m in rows if measured(m, ("ping_attempts",)))
+    attempts = sum(m["ping_attempts"] for m in rows if measured(m, ("ping_attempts",)) and bool(m.get("ping_estimated")) == estimated)
     return {"loss_pct": round(loss, 3) if loss is not None else None,
             "ping_ms": round(sum(m["ping_sum_ms"] for m in ping_rows) / samples, 1) if samples else None,
-            "ping_coverage_pct": round(min(100, 100 * samples / attempts), 1) if attempts else None}
+            "ping_coverage_pct": round(min(100, 100 * samples / attempts), 1) if attempts else None,
+            "ping_estimated": estimated}
 
 
 def measured(m: dict, keys) -> bool:

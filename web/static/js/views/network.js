@@ -52,7 +52,7 @@ async function viewServer([game, ip]) {
     html: `${pageHead(esc(ip), [esc(game), regionLabel(s.region || "Unknown region"), esc(s.region_provider)].filter(Boolean).join(" · "), filters(null, true), back)}
       <div class="note"><p><b>${verdict(a)}</b></p>${a.reasons.map((r) => `<p>${esc(r)}</p>`).join("")}${s.flag_reasons.map((r) => `<p>${esc(r)}</p>`).join("")}</div>
       ${stats([["Matches", f0(s.count), "", `${plural(s.sessions, "session")}, ${dur(s.minutes)}`], ["Lag spikes", every(s.spikes_per_hour), "", s.worst_gap_ms ? `Longest ${f0(s.worst_gap_ms)} ms` : ""], ["Lost packets", f0(s.lost_per_hour), "per hour"],
-        ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", f0(s.network_metrics.ping_ms), "ms", s.network_metrics.ping_ms == null ? "Not recorded" : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
+        ["Packet loss", f2(s.network_metrics.loss_pct), "%", s.network_metrics.loss_pct == null ? "Not recorded" : "Estimated"], ["Ping", `${s.network_metrics.ping_estimated && isNum(s.network_metrics.ping_ms) ? "~" : ""}${f0(s.network_metrics.ping_ms)}`, "ms", s.network_metrics.ping_ms == null ? "Not recorded" : s.network_metrics.ping_estimated ? why(ESTIMATED_PING, "Why is ping estimated?", "Estimated") : `${f0(s.network_metrics.ping_coverage_pct)}% of pings answered`]])}
       <section class="section"><div class="section-head"><h2>${s.count > 10 ? "Latest 10 matches" : "Matches"}</h2></div><div id="matches"></div></section>
       ${a.peer_matches.length ? `<section class="section"><div class="section-head"><h2>Compared with other servers</h2></div><div id="peers"></div></section>` : ""}`,
     mount() {

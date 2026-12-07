@@ -617,7 +617,16 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(server.network_metrics([match(1000)])['loss_pct'],None)
         m={**match(1000),'rx_packets':9990,'lost_packets':10,'ping_attempts':10,'ping_samples':5,'ping_sum_ms':0}
         metrics=server.network_metrics([m])
-        self.assertEqual(metrics,{'loss_pct':0.1,'ping_ms':0,'ping_coverage_pct':50})
+        self.assertEqual(metrics,{'loss_pct':0.1,'ping_ms':0,'ping_coverage_pct':50,'ping_estimated':False})
+
+    def test_estimated_ping_is_used_only_when_no_match_has_a_real_one(self):
+        silent={**match(1000),'ping_attempts':20,'ping_samples':0,'ping_sum_ms':0}
+        near={**match(1001),'ping_attempts':10,'ping_samples':8,'ping_sum_ms':1240,'ping_estimated':1}
+        real={**match(1002),'ping_attempts':10,'ping_samples':10,'ping_sum_ms':300}
+        metrics=server.network_metrics([silent,near])
+        self.assertEqual((metrics['ping_ms'],metrics['ping_coverage_pct'],metrics['ping_estimated']),(155,80,True))
+        metrics=server.network_metrics([silent,near,real])
+        self.assertEqual((metrics['ping_ms'],metrics['ping_coverage_pct'],metrics['ping_estimated']),(30,33.3,False))
 
 
 class PcTests(unittest.TestCase):

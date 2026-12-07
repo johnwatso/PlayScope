@@ -126,7 +126,8 @@ function matchFacts(m) {
     ["GPU fan, average / max", pair(m.gpu_fan_rpm_avg, m.gpu_fan_rpm_max, f0, " rpm")],
     ["Server", isPlay(m) ? null : m.server], ["Hosting", [m.region_provider, m.region_code].filter(Boolean).join(", ")], ["Times packets were lost", f0(m.loss_events)],
     ["Packet loss", unit(f2(m.loss_pct), "%")], ["Times this PC froze", isNum(m.pc_freezes) ? f0(m.pc_freezes) : null],
-    ["Ping, average", m.ping_samples > 0 ? `${f0(m.ping_sum_ms / m.ping_samples)} ms` : null],
+    m.ping_samples > 0 ? (m.ping_estimated ? ["Ping, average (estimated)", pingText(m.ping_sum_ms / m.ping_samples, true), why(ESTIMATED_PING, "Why is ping estimated?")]
+      : ["Ping, average", pingText(m.ping_sum_ms / m.ping_samples, false)]) : ["Ping, average", null],
   ]);
 }
 const knownFlag = (v, yes = "On", no = "Off") => v === true ? yes : v === false ? no : "Not recorded";

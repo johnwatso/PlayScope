@@ -153,7 +153,11 @@ const stats = (rows, recordings = [], links = {}) => `<dl class="stats of${rows.
   const label = links[k] ? `<a class="metric-link" href="${href(...links[k])}" aria-label="${esc(k)}: open metric graph">${esc(k)}</a>` : esc(k);
   return `<div class="metric-${METRIC_TONES[k] || "default"}${links[k] ? " linked" : ""}"><dt>${label}${icon(STAT_ICONS[k])}</dt><dd class="metric-value">${v}${u && v !== "–" ? `<small>${esc(u)}</small>` : ""}</dd>${sub ? `<dd class="sub">${sub}</dd>` : ""}${spark ? `<dd class="metric-history">${spark}</dd>` : ""}</div>`;
 }).join("")}</dl>`;
-const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
+const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v != null && v !== "" && !String(v).startsWith("–")).map(([k, v, more = ""]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}${more}</dd></div>`).join("")}</dl>`;
+/** `lead` with a small ? after it, which opens a short explanation underneath. `text` is trusted markup written here, never data. */
+const why = (text, label = "What does this mean?", lead = "") => `<details class="why"><summary title="${esc(label)}">${lead}<span class="why-mark" aria-hidden="true">?</span><span class="why-label">${esc(label)}</span></summary><p>${text}</p></details>`;
+const ESTIMATED_PING = "This server doesn’t answer ping, so PlayScope timed the last network router on the way to it instead. The real ping is usually a few milliseconds higher.";
+const pingText = (ms, estimated) => (isNum(ms) ? `${estimated ? "~" : ""}${f0(ms)} ms` : "–");
 const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
 const pageHead = (title, sub, controls = "", back = "") =>
   `${back}<div class="head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div>${controls}</div>`;
@@ -235,7 +239,8 @@ const COL = {
   lost: { k: "lost_per_hour", label: "Lost packets / h", opt: true, html: (r) => f0(r.lost_per_hour) },
   worst: { k: "worst_gap_ms", label: "Longest spike", html: (r) => (r.worst_gap_ms ? `${f0(r.worst_gap_ms)} ms` : "–"), sm: false },
   loss: { k: "loss", label: "Packet loss", opt: true, v: (r) => r.network_metrics.loss_pct, html: (r) => unit(f2(r.network_metrics.loss_pct), "%") },
-  ping: { k: "ping", label: "Ping", opt: true, v: (r) => r.network_metrics.ping_ms, html: (r) => unit(f0(r.network_metrics.ping_ms), " ms") },
+  ping: { k: "ping", label: "Ping", opt: true, v: (r) => r.network_metrics.ping_ms,
+    html: (r) => r.network_metrics.ping_estimated && isNum(r.network_metrics.ping_ms) ? `<span title="Estimated: the server doesn’t answer ping">${pingText(r.network_metrics.ping_ms, true)}</span>` : unit(f0(r.network_metrics.ping_ms), " ms") },
   last: { k: "last", label: "Last played", html: (r) => day(r.last) },
 };
 /** `kind`: "match" or "play" leaves out what the other kind has; anything else shows both. */

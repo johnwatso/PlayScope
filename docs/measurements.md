@@ -79,7 +79,9 @@ These limits are judgements, not rules from the hardware makers.
 
 Packet loss is worked out from gaps in the traffic: `estimated missing ÷ (received + estimated missing) × 100`. The game doesn't confirm it, and a gap alone doesn't prove what caused it.
 
-Ping is one small ICMP request about every five seconds during a match, sent by the Windows app. It isn't the game's own ping, and some servers don't answer.
+Ping is one small ICMP request about every five seconds during a match, sent by the Windows app. It isn't the game's own ping.
+
+Many game servers don't answer ping. When the first three of a match go unanswered, the app traces the route to the server once (as `tracert` does, IPv4 only) and pings the last public router before it for the rest of the match. That router is usually in the same data centre, so its ping is usually a few milliseconds below the server's. The dashboard marks these as estimated (~), uses them for a server only when none of its matches has a real ping, and leaves them out of the connection rating. If no router on the way answers either, ping stays **Not recorded**.
 
 ## Latency
 

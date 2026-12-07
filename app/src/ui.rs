@@ -44,6 +44,8 @@ pub struct Live {
     pub gpu_temp: Option<f64>,
     pub cpu_temp: Option<f64>,
     pub ping: Option<f64>,
+    /// The ping is from the last router before the server, which never answered.
+    pub ping_estimated: bool,
     pub spikes: u64,
     pub loss_pct: f64,
     pub event: String,
@@ -472,7 +474,7 @@ impl Main {
                 number("low", l.low, "");
                 number("gpu", l.gpu_temp, "°");
                 number("cpu", l.cpu_temp, "°");
-                number("ping", l.ping, " ms");
+                set_label(find("ping"), &l.ping.map_or("–".into(), |v| format!("{}{v:.0} ms", if l.ping_estimated { "~" } else { "" })));
                 set_label(find("spikes"), &l.spikes.to_string());
                 color("spikes", if l.spikes > 0 { Tone::Warn } else { Tone::Text });
                 set_label(find("loss"), &if l.loss_pct > 0.0 && l.loss_pct < 0.1 { "<0.1%".into() } else { format!("{:.1}%", l.loss_pct) });

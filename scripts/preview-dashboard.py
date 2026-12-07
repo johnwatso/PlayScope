@@ -66,6 +66,10 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool =
                         gpu_hotspot_max=max(s["gpu_hotspot"] for s in secs), cpu_temp_max=max(s["cpu_temp"] for s in secs),
                         gpu_power_avg=mean("gpu_power"), gpu_clock_avg=3050 + rnd.gauss(0, 25), gpu_voltage_avg=1.12 if old else 1.06,
                         cpu_power_avg=mean("cpu_power")))
+    # Sydney servers answer ping; Singapore ones don't, so their ping is from the last router before them.
+    tries = length // 5
+    MATCHES[-1].update(ping_attempts=tries, ping_samples=tries - 2, ping_sum_ms=(tries - 2) * (rnd.randint(94, 99) if rough else rnd.randint(14, 19)),
+                       **({"ping_estimated": 1} if rough else {}))
     if not old:
         MATCHES[-1].update(stutter_version=1, **{k: sum(s[k] for s in secs) for k in
             ("stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")})

@@ -22,6 +22,8 @@ pub struct Match {
     pub ping_attempts: u64,
     pub ping_samples: u64,
     pub ping_sum_ms: u64,
+    /// The server never answered, so the ping numbers are from the last router before it.
+    pub ping_estimated: bool,
     pub health_samples: u64,
     pub healthy_samples: u64,
     /// A play session of a chosen game, which has no network numbers.
@@ -41,7 +43,7 @@ pub struct Match {
 impl Match {
     pub fn new(start: String, game: &str, server: String) -> Self {
         Match { start, game: game.to_owned(), server, secs: 0, stalls: 0, worst_ms: 0, loss_events: 0, lost: 0,
-                rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0,
+                rx_packets: 0, ping_attempts: 0, ping_samples: 0, ping_sum_ms: 0, ping_estimated: false,
                 health_samples: 0, healthy_samples: 0, play: false, steam_app: None, game_version: None, steam_build: None, probe_rx: 0, probe_lost: 0,
                 hist: vec![0; 256], prev: [None; 3], skip: false }
     }
@@ -83,7 +85,12 @@ impl Match {
     }
     /// Health policy v1: <=100 ms ICMP RTT and <=1% estimated game-packet loss.
     /// ICMP failures are missing measurements, never inferred game-packet loss.
-    pub fn add_probe(&mut self, ping: Option<u32>) {
+    /// Estimated pings (a router near the server) replace the unanswered ones before them and never count for health.
+    pub fn add_probe(&mut self, ping: Option<u32>, estimated: bool) {
+        if estimated && !self.ping_estimated {
+            self.ping_estimated = true;
+            (self.ping_attempts, self.ping_samples, self.ping_sum_ms) = (0, 0, 0);
+        }
         self.ping_attempts += 1;
         let rx = self.rx_packets - self.probe_rx;
         let lost = self.lost - self.probe_lost;
@@ -92,7 +99,7 @@ impl Match {
         if let Some(ms) = ping {
             self.ping_samples += 1;
             self.ping_sum_ms += ms as u64;
-            if rx > 0 {
+            if rx > 0 && !estimated {
                 self.health_samples += 1;
                 if ms <= 100 && lost as f64 * 100.0 <= (rx + lost) as f64 {
                     self.healthy_samples += 1;
@@ -207,23 +214,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn estimated_pings_replace_unanswered_ones_and_never_count_for_health() {
+        let mut m = Match::new("now".into(), "Test", "1.1.1.1:1".into());
+        m.rx_packets = 1000;
+        m.add_probe(None, false);
+        m.add_probe(None, false);
+        m.rx_packets += 1000;
+        m.add_probe(Some(150), true);
+        m.rx_packets += 1000;
+        m.add_probe(None, true);
+        m.rx_packets += 1000;
+        m.add_probe(Some(160), true);
+        assert!(m.ping_estimated);
+        assert_eq!((m.ping_attempts, m.ping_samples, m.ping_sum_ms), (3, 2, 310));
+        assert_eq!(m.health_samples, 0);
+    }
+
+    #[test]
     fn health_uses_both_limits_and_excludes_blocked_ping() {
         let mut m = Match::new("now".into(), "Test", "1.1.1.1:1".into());
         m.rx_packets = 990;
         m.lost = 10; // exactly 1% is healthy
-        m.add_probe(Some(100));
+        m.add_probe(Some(100), false);
         assert_eq!((m.health_samples, m.healthy_samples), (1, 1));
         m.rx_packets += 990;
         m.lost += 11;
-        m.add_probe(Some(20)); // loss alone fails
+        m.add_probe(Some(20), false); // loss alone fails
         m.rx_packets += 1000;
-        m.add_probe(Some(101)); // ping alone fails
+        m.add_probe(Some(101), false); // ping alone fails
         m.rx_packets += 1000;
-        m.add_probe(None); // ICMP failure contributes no unhealthy interval
+        m.add_probe(None, false); // ICMP failure contributes no unhealthy interval
         assert_eq!((m.health_samples, m.healthy_samples), (3, 1));
         assert_eq!((m.ping_attempts, m.ping_samples, m.ping_sum_ms), (4, 3, 221));
         m.rx_packets += 1000;
-        m.add_probe(Some(0)); // a measured zero is valid
+        m.add_probe(Some(0), false); // a measured zero is valid
         assert_eq!((m.health_samples, m.healthy_samples), (4, 2));
     }
 
@@ -232,11 +256,11 @@ mod tests {
         let mut m = Match::new("now".into(), "Test", "1.1.1.1:1".into());
         m.rx_packets = 100;
         m.lost = 50;
-        m.add_probe(None);
+        m.add_probe(None, false);
         m.rx_packets += 1000;
-        m.add_probe(Some(30));
+        m.add_probe(Some(30), false);
         assert_eq!((m.health_samples, m.healthy_samples), (1, 1));
-        m.add_probe(Some(30)); // no new game packets: cannot evaluate loss
+        m.add_probe(Some(30), false); // no new game packets: cannot evaluate loss
         assert_eq!(m.health_samples, 1);
     }
 
