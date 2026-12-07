@@ -7,7 +7,7 @@
 const stored = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const state = {
-  kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), liveSpan: stored("liveSpan", "10"),
+  kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), gameMarks: stored("gameMarks", "icons"), liveSpan: stored("liveSpan", "10"),
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
   compare: { game: "", region: "", profile: "", gpu_driver: "", display_config: "" }, baseline: {},
   pcs: [], live: [], connect: {},
@@ -65,6 +65,12 @@ const gameArtwork = (r, large = false) => {
   return `<span class="game-art${large ? " large" : ""}" aria-hidden="true">${esc(initials)}${url ? `<img src="${esc(url)}" data-art-src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
 };
 const gameLabel = (r, large = false) => `<span class="game-label" title="${esc(r.game)}">${gameArtwork(r, large)}<span>${esc(r.game)}</span></span>`;
+/** A recording's point on a graph drawn as its game's icon, sized to fit how many recordings share the width. */
+const markerSize = (count, width) => Math.round(Math.max(14, Math.min(24, (width || 600) / Math.max(1, count))));
+const gameMarker = (r, size) => {
+  const url = gameIconUrl(r);
+  return url ? { symbol: `image://${url}`, symbolSize: size } : { symbol: "circle", symbolSize: Math.max(6, Math.round(size / 2)) };
+};
 const sessionArtwork = (s, game) => s.matches.find((m) => m.game === game && gameIconUrl(m)) || s.matches.find((m) => m.game === game) || {game};
 const sessionGames = (s) => s.games.map((game) => gameLabel(sessionArtwork(s, game))).join(" ");
 const recordingCount = (s) => s.play_count ? (s.match_count ? `${plural(s.match_count, "match", "matches")} + ${plural(s.play_count, "play session")}` : plural(s.play_count, "play session")) : plural(s.count, "match", "matches");
@@ -1291,7 +1297,12 @@ async function viewHardware(group, [wanted, source = ""] = []) {
       label: { position: "insideEndTop", color: INK.muted, fontSize: 11, formatter: `${metric.key.endsWith("_max") ? "Peak" : metric.key.endsWith("_min") ? "Lowest" : "Average"} ${format(shown)}` },
       data: [{ yAxis: shown }] } : undefined;
     const days = ordered.map((r) => day(r.start));
-    plot = chart("hardware-chart", [{ name: metric.label, type: "line", data: values, smooth: 0.25, smoothMonotone: "x", connectNulls: false, showSymbol: false, symbol: "circle", symbolSize: 7,
+    // Each recording can show its game's icon, so it is clear which game each point came from.
+    const icons = !series && state.gameMarks === "icons", size = icons ? markerSize(ordered.length, el.clientWidth) : 0;
+    const data = icons ? values.map((v, i) => isNum(v) ? { value: v, ...gameMarker(ordered[i], size) } : v) : values;
+    const toggle = document.getElementById("hardware-marks");
+    if (toggle) toggle.hidden = !!series;
+    plot = chart("hardware-chart", [{ name: metric.label, type: "line", data, showAllSymbol: icons ? true : "auto", smooth: 0.25, smoothMonotone: "x", connectNulls: false, showSymbol: icons, symbol: "circle", symbolSize: 7,
       sampling: series ? "lttb" : undefined, lineStyle: { width: 2.2, color }, itemStyle: { color, borderColor: INK.raised, borderWidth: 2 },
       areaStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: fade(color, .28) }, { offset: 1, color: fade(color, 0) }] } },
       markLine: mark }], {
@@ -1331,7 +1342,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
   return { title, page: group === "network" ? "network" : group,
     html: `${pageHead(`${group === "network" ? "" : `<span class="page-icon">${icon(group)}</span>`}${title}`, devices.map(esc).join(" · ") || "All recorded metrics for the selected PC and games", source ? "" : filters(d.games))}
       ${headlines.length ? `<dl class="stats of${headlines.length} hardware-headlines" id="hardware-headlines">${headlineCards()}</dl>` : ""}
-      <section class="panel hardware-panel"><div class="section-head"><h2 id="hardware-title">${esc(metric?.label || "Metrics")}${metric?.unit ? ` (${esc(metric.unit)})` : ""}</h2><button type="button" class="btn" id="hardware-reset" hidden>Reset zoom</button></div>
+      <section class="panel hardware-panel"><div class="section-head"><h2 id="hardware-title">${esc(metric?.label || "Metrics")}${metric?.unit ? ` (${esc(metric.unit)})` : ""}</h2><div class="controls"><div class="seg" id="hardware-marks" role="group" aria-label="Points on the graph"${series ? " hidden" : ""}>${[["icons", "Game icons"], ["line", "Line only"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameMarks === v}">${l}</button>`).join("")}</div><button type="button" class="btn" id="hardware-reset" hidden>Reset zoom</button></div></div>
       <div class="hardware-controls"><label>Readings<select id="hardware-source">${options(choices, source)}</select></label>${metric ? `<label>Metric<select id="hardware-metric">${options(metrics.map((m) => [m.key, `${m.label}${m.unit ? ` (${m.unit})` : ""}`]), metric.key)}</select></label>` : ""}${livePc !== null ? `<label>Time shown<select id="hardware-span">${options(LIVE_SPANS, state.liveSpan)}</select></label>` : ""}</div>
       <p class="muted small" id="hardware-status">${livePc !== null ? (liveData ? `Live from ${esc(livePc)} · ` : `${esc(livePc)} isn’t recording. Waiting for data. `) : ""}${note}</p>
       <div class="chart" id="hardware-chart" role="img" aria-label="${esc(metric?.label || title)} over time"></div><p class="empty" id="hardware-empty" hidden></p></section>
@@ -1345,6 +1356,11 @@ async function viewHardware(group, [wanted, source = ""] = []) {
         e.preventDefault();
         choose(link.dataset.metric);
       };
+      document.querySelectorAll("#hardware-marks button").forEach((b) => b.onclick = () => {
+        state.gameMarks = b.dataset.v; store("gameMarks", state.gameMarks);
+        document.querySelectorAll("#hardware-marks button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+        draw();
+      });
       document.getElementById("hardware-source").onchange = (e) => { location.hash = hardwareHref(group, metric?.key || wantedKey, e.target.value); };
       const span = document.getElementById("hardware-span");
       if (span) span.onchange = (e) => { state.liveSpan = e.target.value; store("liveSpan", state.liveSpan); refresh(); };
