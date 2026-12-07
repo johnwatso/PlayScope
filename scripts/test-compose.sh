@@ -26,7 +26,7 @@ ready() {
 }
 compose up -d
 ready
-curl -fsS http://127.0.0.1:3060/ | grep -q PlayScope
+grep -q PlayScope <<<"$(curl -fsS http://127.0.0.1:3060/)"
 before=$(curl -fsS http://127.0.0.1:3060/api/connect)
 
 # The token the dashboard hands out must be able to add data and nothing else.
@@ -134,7 +134,7 @@ compose down -v
 printf 'AUTO_UPDATE=0\nINFLUX_ADMIN_PASSWORD=my-own-password\nINFLUX_ADMIN_TOKEN=my-own-token\n' > "$work/.env"
 compose up -d
 ready
-curl -fsS -H 'Authorization: Token my-own-token' http://127.0.0.1:8086/api/v2/buckets | grep -q hopwatch
+grep -q hopwatch <<<"$(curl -fsS -H 'Authorization: Token my-own-token' http://127.0.0.1:8086/api/v2/buckets)"
 compose down -v
 
 # The README's install command, piped into sh as people will run it. Its project is called playscope.
@@ -146,7 +146,7 @@ folder="$HOME/playscope"
 sh < install.sh | tee "$work/output"
 address=$(sed -n 's/^PlayScope is ready. Open //p' "$work/output")
 case $address in *localhost*|*127.0.0.1*) echo "It printed no network address: $address" >&2; exit 1;; esac
-curl -fsS "$address" | grep -q PlayScope
+grep -q PlayScope <<<"$(curl -fsS "$address")"
 before=$(curl -fsS "$address/api/connect")
 
 # Running it again, from anywhere, updates the same one.
@@ -194,7 +194,7 @@ ready
 test "$(docker inspect -f '{{.Config.Image}}' "$(installed ps -q web)")" = "$image"
 cmp "$folder/compose.yaml" "$work/compose.yaml"
 test "$before" = "$(curl -fsS http://127.0.0.1:3060/api/connect)"
-curl -fsS http://127.0.0.1:3060/api/matches | grep -q '"Old"'
+grep -q '"Old"' <<<"$(curl -fsS http://127.0.0.1:3060/api/matches)"
 test -z "$(installed ps -q updater)"
 test "$(installed exec -T influxdb cat /secrets/password)" = old-password
 ls "$folder"/backups/update-*/influx/*.manifest
