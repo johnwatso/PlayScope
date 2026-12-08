@@ -3,6 +3,8 @@
 
 // ---------- charts ----------
 let charts = [];
+/** Phones and tablets: a finger scrolling past a chart must not open its tooltip or select a range to zoom. */
+const TOUCH = typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches;
 let INK = { series: ["#338ced", "#e76624", "#00a888", "#d28e05"], muted: "#a0a7b4", inactive: "#87909f", line: "#2a2f39", text: "#e8eaee", raised: "#20242c" };
 function readInk() {
   const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -47,7 +49,7 @@ function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, toolt
     animation: false, textStyle: { fontFamily: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', color: INK.muted },
     grid: { left: 4, right: 12, top: legend ? 34 : 10, bottom: 4, containLabel: true },
     legend: { show: legend, inactiveColor: INK.inactive, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
-    tooltip: { trigger: "axis", confine: true, padding: [10, 12], extraCssText: "border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-width:100%;", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12, lineHeight: 20 }, axisPointer: { type: "line", lineStyle: { color: INK.muted, type: "dashed", opacity: .5 } },
+    tooltip: { trigger: "axis", triggerOn: TOUCH ? "click" : "mousemove|click", confine: true, padding: [10, 12], extraCssText: "border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-width:100%;", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12, lineHeight: 20 }, axisPointer: { type: "line", lineStyle: { color: INK.muted, type: "dashed", opacity: .5 } },
       valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–"), ...tooltipOverrides },
     xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true, margin: 10 }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
     yAxis: { type: "value", scale: !fromZero, splitNumber: ticks, axisLabel: { color: INK.muted, fontSize: 12, margin: 10 }, axisLine: {show: false}, axisTick: {show: false}, splitLine: { lineStyle: { color: INK.line, type: "dashed", opacity: .65 } } },
@@ -63,6 +65,9 @@ function chart(id, series, opts) {
   sizes?.observe(el);
   return c;
 }
+/** Closes the tooltips of every chart except the one tapped. */
+function hideTips(except) { charts.forEach((c) => { if (c !== except) c.dispatchAction({ type: "hideTip" }); }); }
+if (TOUCH) document.addEventListener("pointerdown", (e) => { const hit = charts.find((c) => c.getDom().contains(e.target)); hideTips(hit); }, { passive: true });
 /** Removes a chart from the page's list and stops watching its size. */
 function dropChart(c) {
   const i = charts.indexOf(c);
@@ -71,8 +76,10 @@ function dropChart(c) {
   c.dispose();
 }
 const categories = (data) => ({ type: "category", data });
-/** Drag selects a time range on every chart of the match; double-click or the button goes back. */
+/** Drag selects a time range on every chart of the match; double-click or the button goes back.
+ * Not on touch screens, where the same drag is a scroll and a zoomed chart was hard to get out of. */
 function linkZoom(list, button) {
+  if (TOUCH) { button.hidden = true; return; }
   const reset = () => list[0]?.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
   list.forEach((c) => {
     c.group = "match";

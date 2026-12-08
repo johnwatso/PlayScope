@@ -226,7 +226,7 @@ async function viewMatch([id]) {
       ${insightsPanel(m)}
       ${displayPanel(m)}
       ${stutterPanel(m)}
-      ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
+      ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small zoom-hint">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
       <section class="panel section"><h3 style="margin-bottom:8px">${isPlay(m) ? "Play session" : "Match"} details</h3>${matchFacts(m)}</section>
       <section class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">PC at recording start</h3>${pcFacts(m)}</section>

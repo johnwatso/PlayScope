@@ -25,6 +25,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📊 Dashboard
 
 - The dashboard's **Latest session** card shows average FPS as a plain number with a small label above it, instead of in a box of its own, with a thin line between it and **View session**.
+- On phones and tablets, the dashboard's charts no longer zoom in when you drag across them, and their tooltips no longer flash while you scroll past. Tap a chart to see its readings; tap anywhere else to close them.
 
 ## 0.12.0 - 2026-12-08
 

@@ -298,7 +298,8 @@ tr[data-href]:hover td { background: var(--raised); }
 /* charts and detail lists */
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
 .charts .wide { grid-column: 1 / -1; }
-.chart { height: 220px; margin-top: 8px; min-width: 0; }
+.chart { height: 220px; margin-top: 8px; min-width: 0; touch-action: manipulation; }
+@media (hover: none) and (pointer: coarse) { .zoom-hint { display: none; } }
 .chart.tall { height: 280px; }
 .facts { columns: 3 280px; column-gap: 40px; }
 .facts div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--line); break-inside: avoid; font-size: var(--sm); }

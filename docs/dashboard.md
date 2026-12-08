@@ -96,7 +96,7 @@ Choose **GPU** or **CPU** in the navigation to explore that component’s record
 
 **Across recordings** shows one point per recording, with the game's icon wherever the game changes; pointing at a point names its game and PC. Choose **Line only** above the graph to hide the icons, or **Game icons** to show them again. The date, game, recording-type and PC filters apply. Averages use recorded play time; peaks show the highest recorded reading, and stutter counts are totals. Select a point or choose a recording to inspect second-by-second readings. Percentiles such as 1% low are recording summaries, so their points open the recording’s detail page instead of inventing per-second values.
 
-While a PC is playing, choose **Live** in **Readings** for a rolling chart. **Time shown** chooses the window; it starts at ten minutes. It refreshes every two seconds while the tab is visible and requests faster uploads, just like the Live page. Missing or unsupported sensor readings remain gaps. Drag across a chart to zoom and use **Reset zoom** to return.
+While a PC is playing, choose **Live** in **Readings** for a rolling chart. **Time shown** chooses the window; it starts at ten minutes. It refreshes every two seconds while the tab is visible and requests faster uploads, just like the Live page. Missing or unsupported sensor readings remain gaps. Drag across a chart to zoom and use **Reset zoom** to return. On a phone or tablet, dragging scrolls the page instead, and tapping a chart shows its readings.
 
 On smaller screens, the hamburger button at the left opens the navigation.
 
