@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📊 Dashboard
+
+- The dashboard's **Latest session** card shows average FPS as a plain number with a small label above it, instead of in a box of its own, with a thin line between it and **View session**.
+
 ## 0.12.0 - 2026-12-08
 
 PlayScope 0.12.0 redesigns the Windows app as one window, records Steam and single-player games without adding them, records game versions and NVIDIA cards' driver, fans and power limit, estimates ping for servers that ignore it, adds GPU and CPU cards and graphs, places servers outside Google Cloud and Vultr, and stops the Windows app looking like malware to antivirus software.

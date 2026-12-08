@@ -66,7 +66,7 @@ async function viewOverview() {
 const latestSession = (s) => `<section class="panel latest"><div class="latest-head"><div class="latest-summary">
   <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> ${esc(s.games.join(", "))}</h2></div>
   <p class="muted small">${day(s.start)}, ${clock(s.start)}–${clock(s.end)} · ${recordingCount(s)} · ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p></div>
-  <div class="latest-score"><strong>${f0(s.fps_avg)}</strong><span>average FPS</span></div>
+  <div class="latest-score"><span>Average FPS</span><strong>${f0(s.fps_avg)}</strong></div>
   <a class="btn primary" href="${href("session", s.id)}">View session →</a></div>
   <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div>
   <div class="sr">${s.matches.map((m) => `<a href="${matchLink(m)}">${esc(m.game)}, ${when(m.start)}: ${f0(m.fps_avg)} FPS, 1% low ${f0(m.fps_1pct_low)}</a>`).join(" ")}</div></section>`;
