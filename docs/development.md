@@ -50,7 +50,7 @@ node --test web/tests/*.test.cjs
 
 ## Releases
 
-Pushing a `v*` tag builds and tests everything, publishes the dashboard image for AMD64 and ARM64, and creates a release with the installer, checksums and the signed update feed (`appcast.xml`) that installed copies read. Changes to the app, dashboard or Docker files must add to the [changelog](../CHANGELOG.md).
+Pushing a `v*` tag builds and tests everything, publishes the dashboard image for AMD64 and ARM64, and creates a release with the installer, the Windows zip, the dashboard's `compose.yaml`, `install.sh`, `env.example` and offline image, checksums, and the signed update feed (`appcast.xml`) that installed copies read. The published image's digest is in the run's summary. Changes to the app, dashboard or Docker files must add to the [changelog](../CHANGELOG.md).
 
 ## Old names
 

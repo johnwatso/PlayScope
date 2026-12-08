@@ -45,12 +45,12 @@ jobs:
       - name: Check Windows dependencies and package
         run: |
           mkdir -p dist/windows/licenses
-          cp app/target/x86_64-pc-windows-gnu/release/playscope.exe dist/playscope.exe
-          x86_64-w64-mingw32-objdump -p dist/playscope.exe | grep 'DLL Name:' | tee dist/windows-dependencies.txt
-          if grep -Ei 'libgcc|libstdc\+\+|libwinpthread|raven\.dll' dist/windows-dependencies.txt; then
+          exe=app/target/x86_64-pc-windows-gnu/release/playscope.exe
+          x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:' | tee "$RUNNER_TEMP/windows-dependencies.txt"
+          if grep -Ei 'libgcc|libstdc\+\+|libwinpthread|raven\.dll' "$RUNNER_TEMP/windows-dependencies.txt"; then
             echo 'Unexpected non-system DLL dependency'; exit 1
           fi
-          cp dist/playscope.exe app/src/sensors.ps1 installer/setup.ps1 dist/windows/
+          cp "$exe" app/src/sensors.ps1 installer/setup.ps1 dist/windows/
           cp LICENSE dist/windows/licenses/PlayScope-LICENSE.txt
           cp README.md dist/windows/
           cp raven-src/LICENSE dist/windows/licenses/Raven-LICENSE
@@ -70,9 +70,7 @@ jobs:
           name: windows
           path: |
             dist/PlayScope-Setup.exe
-            dist/playscope.exe
             dist/playscope-windows-x64.zip
-            dist/windows-dependencies.txt
   docker:
     needs: notes
     runs-on: ubuntu-24.04
@@ -130,7 +128,7 @@ jobs:
           mkdir -p dist
           docker tag playscope:test playscope:${GITHUB_REF_NAME#v}
           docker save playscope:${GITHUB_REF_NAME#v} | gzip > dist/playscope-docker-linux-amd64.tar.gz
-          printf '%s\n' 'ghcr.io/johnwatso/playscope-dashboard@${{ steps.image.outputs.digest }}' > dist/docker-image.txt
+          printf 'Published `ghcr.io/johnwatso/playscope-dashboard@%s`\n' '${{ steps.image.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
           cp compose.yaml install.sh dist/
           cp .env.example dist/env.example
       - uses: actions/upload-artifact@v4
@@ -166,8 +164,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp README.md dist/README.md
-          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope.exe playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example README.md docker-image.txt windows-dependencies.txt > SHA256SUMS)
+          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md --verify-tag
   # The README's own command, on a clean computer, from the public links.

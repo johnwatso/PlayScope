@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📦 Release downloads
+
+- Releases no longer include a separate `playscope.exe`, `README.md`, `docker-image.txt` or `windows-dependencies.txt`. For the Windows app without the installer, use `playscope-windows-x64.zip`, which contains `playscope.exe` and the files it needs.
+
 ### 📊 Dashboard
 
 - The dashboard's **Latest session** card shows average FPS as a plain number with a small label above it, instead of in a box of its own, with a thin line between it and **View session**.
