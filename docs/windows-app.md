@@ -189,7 +189,7 @@ On an NVIDIA card it records the power limit and the card's default limit, from 
 
 The driver version is AMD's Adrenalin version or NVIDIA's version (such as 566.36) where the app can tell, and the Windows driver version otherwise.
 
-The app doesn't judge these. The dashboard works out [the tuning profile](measurements.md#tuning-profiles). They are also in the `gpu_settings` column of `matches.csv`.
+From these the app labels the match **Stock**, **OC**, **UV** or **OC + UV** ([how](measurements.md#tuning-profiles)) and sends the label to the dashboard. The settings themselves are also in the `gpu_settings` column of `matches.csv`.
 
 Change settings before a match. Changes during one aren't noticed.
 

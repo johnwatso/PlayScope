@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎛️ Tuning profiles
+
+- The Windows app now labels each match's graphics card tuning itself, as **Stock**, **OC**, **UV** or **OC + UV**, from the driver settings it reads when the match starts. The dashboard shows that label instead of working one out.
+- The dashboard uses the same short names for older matches, worked out from the settings they recorded: **OC + UV** instead of **overclock + undervolt**, and so on. A raised power limit now counts as **OC**.
+- Labels chosen by hand in old versions are no longer used, so the same setup no longer shows up under two names. Old matches without recorded settings have no profile.
+
 ### 🏁 3DMark benchmarks
 
 - The Windows app now sends each 3DMark result to the dashboard after the test finishes, with the graphics driver and tuning it ran with. Results saved before are sent once too, without the driver and tuning. Stress tests and feature tests are skipped.

@@ -60,7 +60,7 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool =
     MATCHES.append(dict(_time=iso(start), pc=pc, game=game, server=server_ip, region="Singapore" if rough else "Sydney", minutes=length / 60,
                         end_unix=start + length, fps_avg=mean("fps"), fps_1pct_low=base * rnd.uniform(0.68, 0.79), fps_01pct_low=base * 0.58,
                         lost_packets=sum(s["lost_packets"] for s in secs), gpu=spec["gpu"], cpu=spec["cpu"],
-                        gpu_driver="26.10.1" if old else "26.11.1", profile="stock" if old else "undervolt",
+                        gpu_driver="26.10.1" if old else "26.11.1", profile="Stock" if old else "UV", profile_source="app",
                         pm_pc_latency_ms_avg=mean("pm_pc_latency_ms"), pm_until_displayed_ms_avg=mean("pm_until_displayed_ms"),
                         pm_gpu_busy_ms_avg=mean("pm_gpu_busy_ms"), pm_cpu_busy_ms_avg=mean("pm_cpu_busy_ms"),
                         gpu_hotspot_max=max(s["gpu_hotspot"] for s in secs), cpu_temp_max=max(s["cpu_temp"] for s in secs),

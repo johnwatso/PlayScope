@@ -104,49 +104,50 @@ class StrangerTests(unittest.TestCase):
 
 
 class CollectorLabelTests(unittest.TestCase):
-    def test_matches_preserve_collector_profile(self):
+    def test_matches_keep_the_windows_app_profile(self):
         from unittest.mock import patch
-        rows = [dict(_time="2026-12-01T00:00:00Z", game="Test", profile="overclock + undervolt", tuning_source="AMD ADLX")]
+        rows = [dict(_time="2026-12-01T00:00:00Z", game="Test", profile="OC + UV", profile_source="app", tuning_source="AMD ADLX")]
         with patch.object(server, "flux", return_value=rows):
             result = server.recorded()
-        self.assertEqual(result[0]["profile"], "overclock + undervolt")
+        self.assertEqual(result[0]["profile"], "OC + UV")
         self.assertEqual(result[0]["tuning_source"], "AMD ADLX")
 
     def test_match_detail_retains_uploaded_profile_and_tuning_values(self):
         from unittest.mock import patch
-        row = dict(_time="2026-12-01T00:00:00Z", game="Test", profile="stock", tuning_voltage_mv="-80")
+        row = dict(_time="2026-12-01T00:00:00Z", game="Test", profile="Stock", profile_source="app", tuning_voltage_mv="-80")
         with patch.object(server, "flux", side_effect=[[row], []]):
             result = server.match_detail("1000")
-        self.assertEqual(result["match"]["profile"], "stock")
+        self.assertEqual(result["match"]["profile"], "Stock")
         self.assertEqual(result["match"]["tuning_voltage_mv"], "-80")
 
     def test_label_is_worked_out_from_recorded_settings(self):
         label = lambda **f: server.tuning_label({"tuning_status": "available", **f})
         for expected, fields in [
-            ("stock", dict(tuning_factory="true", tuning_voltage_mv=-80, tuning_default_voltage_mv=0)),
-            ("undervolt", dict(tuning_auto_uv="true")),
-            ("undervolt", dict(tuning_voltage_mv=1050, tuning_default_voltage_mv=1150)),
-            ("overclock", dict(tuning_auto_vram_oc="true")),
-            ("overclock + undervolt", dict(tuning_factory="false", tuning_voltage_mv=-70, tuning_default_voltage_mv=0,
+            ("Stock", dict(tuning_factory="true", tuning_voltage_mv=-80, tuning_default_voltage_mv=0)),
+            ("UV", dict(tuning_auto_uv="true")),
+            ("UV", dict(tuning_voltage_mv=1050, tuning_default_voltage_mv=1150)),
+            ("OC", dict(tuning_auto_vram_oc="true")),
+            ("OC + UV", dict(tuning_factory="false", tuning_voltage_mv=-70, tuning_default_voltage_mv=0,
                                            tuning_vram_max_mhz=2714, tuning_default_vram_max_mhz=2518)),
-            ("preset: rage", dict(tuning_factory="false", tuning_preset="rage")),
-            ("higher power limit", dict(tuning_factory="false", tuning_power_limit_pct=10, tuning_default_power_limit_pct=0)),
-            ("custom tuning", dict(tuning_factory="false", tuning_max_frequency_mhz=2500, tuning_default_max_frequency_mhz=2900)),
+            ("Preset: rage", dict(tuning_factory="false", tuning_preset="rage")),
+            ("OC", dict(tuning_factory="false", tuning_power_limit_pct=10, tuning_default_power_limit_pct=0)),
+            ("Custom", dict(tuning_factory="false", tuning_max_frequency_mhz=2500, tuning_default_max_frequency_mhz=2900)),
             (None, dict(tuning_voltage_mv=900)),
             (None, dict(gpu="GeForce", tuning_gpu="Radeon", tuning_auto_oc="true")),
             # NVIDIA: only the power limit is known
-            ("lower power limit", dict(gpu="NVIDIA GeForce RTX 4080", tuning_gpu="NVIDIA GeForce RTX 4080", tuning_power_limit_pct=-20, tuning_default_power_limit_pct=0)),
+            ("Lower power limit", dict(gpu="NVIDIA GeForce RTX 4080", tuning_gpu="NVIDIA GeForce RTX 4080", tuning_power_limit_pct=-20, tuning_default_power_limit_pct=0)),
             (None, dict(gpu="NVIDIA GeForce RTX 4080", tuning_gpu="NVIDIA GeForce RTX 4080", tuning_power_limit_pct=0, tuning_default_power_limit_pct=0)),
         ]:
             self.assertEqual(label(**fields), expected, fields)
         self.assertIsNone(server.tuning_label({"gpu_voltage_avg": 0.7, "tools_running": "MSI Afterburner"}))
 
-    def test_label_chosen_by_hand_in_older_versions_is_kept(self):
+    def test_the_windows_app_label_is_used_and_older_labels_are_not(self):
         settings = dict(tuning_status="available", tuning_auto_oc="true")
         profile = lambda **f: server.normalise(dict(_time="2026-12-01T00:00:00Z", game="Test", **f))["profile"]
-        self.assertEqual(profile(**settings), "overclock")
-        self.assertEqual(profile(**settings, profile="my UV", tuning_source="manual"), "my UV")
-        self.assertEqual(profile(profile="undervolt"), "undervolt")
+        self.assertEqual(profile(**settings), "OC")
+        self.assertEqual(profile(**settings, profile="OC + UV", profile_source="app"), "OC + UV")
+        self.assertEqual(profile(**settings, profile="my UV", tuning_source="manual"), "OC")
+        self.assertEqual(profile(profile="undervolt"), "unlabelled")
         self.assertEqual(profile(), "unlabelled")
 
     def test_label_editing_is_removed(self):
@@ -794,9 +795,9 @@ class BenchmarkTests(unittest.TestCase):
         runs = {r["start"]: r for r in self.runs()["runs"]}
         old, stock, nvidia, undervolt = (runs[server.to_unix(r["_time"])] for r in self.ROWS[:4])
         self.assertEqual((old["gpu_driver"], old["profile"]), ("Not recorded", "Not recorded"))
-        self.assertEqual((stock["gpu_driver"], stock["profile"], stock["end"]), ("26.10.1", "stock", 1795000160))
+        self.assertEqual((stock["gpu_driver"], stock["profile"], stock["end"]), ("26.10.1", "Stock", 1795000160))
         self.assertEqual((nvidia["pc"], nvidia["profile"]), ("Living room", "unlabelled"))
-        self.assertEqual(undervolt["profile"], "undervolt")
+        self.assertEqual(undervolt["profile"], "UV")
         self.assertNotIn("upgrade_key", old)
         self.assertEqual(len(runs), 5)
 

@@ -365,6 +365,7 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
+    let profile = p.and_then(|p| perf::tuning_label(&p.info()));
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
         .filter_map(|(k, v)| Some((k, v?))).collect();
@@ -387,6 +388,7 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
         ("game_version", m.game_version.as_deref().map(S)), ("steam_build", m.steam_build.map(|b| I(b as i64))),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
         ("cpu_temp_max", peak("cpu_temp").map(N)), ("gpu_temp_max", peak("gpu_temp").map(N)), ("gpu_hotspot_max", peak("gpu_hotspot").map(N)),
+        ("profile", profile.as_deref().map(S)), ("profile_source", profile.is_some().then_some(S("app"))),
         ("gpu_power_avg", gpu_power.map(N)), ("gpu_driver", (!driver.is_empty()).then_some(S(&driver))), ("gpu", (!gpu.is_empty()).then_some(S(&gpu))),
         ("fps_displayed_avg", fps_shown.map(N)), ("pm_frames", (frames > 0).then_some(I(frames as i64))),
         ("pm_dropped", (frames > 0).then_some(I(dropped as i64))), ("dropped_pct", dropped_pct.map(N)),
@@ -466,12 +468,14 @@ fn send_benchmark(run: &benchmarks::Run, info: Option<&std::collections::HashMap
     use push::F::*;
     let driver = info.map(perf::driver_version).unwrap_or_default().replace(',', " ");
     let diagnostics = info.map(perf::diagnostic_fields).unwrap_or_default();
+    let profile = info.and_then(perf::tuning_label);
     // The card's name as matches have it, so the dashboard can tell the tuning was read from the same card.
     let gpu = info.and_then(|i| i.get("gpu")).filter(|g| !g.is_empty()).unwrap_or(&run.gpu);
     let fields: Vec<(&str, Option<push::F>)> = [
         ("score", Some(N(run.score))), ("graphics_score", run.graphics_score.map(N)), ("cpu_score", run.cpu_score.map(N)),
         ("gpu", text_field(gpu)), ("benchmark_version", text_field(&run.version)), ("run_id", text_field(&run.run_id)),
-        ("end_unix", run.end_unix.map(I)), ("gpu_driver", text_field(&driver)), ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
+        ("end_unix", run.end_unix.map(I)), ("gpu_driver", text_field(&driver)),
+        ("profile", profile.as_deref().map(S)), ("profile_source", profile.is_some().then_some(S("app"))), ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
     ].into_iter()
         .chain(run.test_fps.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
         .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))

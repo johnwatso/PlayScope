@@ -48,6 +48,32 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
         (!value.is_empty()).then(|| (k.to_string(), value))
     }).collect()
 }
+/// How the graphics card is tuned, from the driver settings read when a match starts: "Stock", "OC", "UV" or
+/// "OC + UV", or for anything else changed "Preset: rage", "Lower power limit" or "Custom". None when the
+/// driver settings weren't read, or were read from another card. On NVIDIA cards only the power limit is known.
+/// Live voltage and installed tuning tools are never used to guess.
+pub fn tuning_label(i: &HashMap<String, String>) -> Option<String> {
+    if i.get("tuning_status").map(String::as_str) != Some("available") { return None }
+    let text = |k: &str| i.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
+    if let (Some(gpu), Some(tuned)) = (text("gpu"), text("tuning_gpu")) { if !gpu.eq_ignore_ascii_case(tuned) { return None } }
+    let flag = |k: &str| text(k).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    // Factory settings win: the driver can still report saved values that aren't in use.
+    if flag("tuning_factory") { return Some("Stock".into()) }
+    let num = |k: String| text(&k).and_then(|v| v.parse::<f64>().ok());
+    let change = |k: &str| match (num(format!("tuning_{k}")), num(format!("tuning_default_{k}"))) { (Some(now), Some(default)) => now - default, _ => 0.0 };
+    let uv = flag("tuning_auto_uv") || change("voltage_mv") < 0.0;
+    let oc = flag("tuning_auto_oc") || flag("tuning_auto_vram_oc") || change("max_frequency_mhz") > 0.0 || change("vram_max_mhz") > 0.0
+        || change("power_limit_pct") > 0.0;
+    Some(match (oc, uv) {
+        (true, true) => "OC + UV".into(),
+        (true, false) => "OC".into(),
+        (false, true) => "UV".into(),
+        _ if text("tuning_preset").is_some() => format!("Preset: {}", text("tuning_preset")?),
+        _ if change("power_limit_pct") < 0.0 => "Lower power limit".into(),
+        _ if text("tuning_factory").is_some_and(|v| v.eq_ignore_ascii_case("false")) => "Custom".into(),
+        _ => return None,
+    })
+}
 /// Adrenalin version on an AMD card, NVIDIA's version (566.36) on an NVIDIA card, else the Windows driver version.
 pub fn driver_version(i: &HashMap<String, String>) -> String {
     ["adrenalin", "nvidia", "driver"].iter().find_map(|k| i.get(*k).filter(|s| !s.is_empty())).cloned().unwrap_or_default()
@@ -683,6 +709,34 @@ pub fn fmt1(v: Option<f64>) -> String { v.map(|v| format!("{v:.1}")).unwrap_or_d
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tuning_labels() {
+        let label = |pairs: &[(&str, &str)]| {
+            let mut i: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            i.entry("tuning_status".into()).or_insert("available".into());
+            tuning_label(&i)
+        };
+        let cases: &[(Option<&str>, &[(&str, &str)])] = &[
+            (Some("Stock"), &[("tuning_factory", "true"), ("tuning_voltage_mv", "-80"), ("tuning_default_voltage_mv", "0")]),
+            (Some("UV"), &[("tuning_auto_uv", "true")]),
+            (Some("UV"), &[("tuning_voltage_mv", "1050"), ("tuning_default_voltage_mv", "1150")]),
+            (Some("OC"), &[("tuning_auto_vram_oc", "true")]),
+            // John's RX 9070 XT: -70 mV and memory raised from 2518 to 2714 MHz
+            (Some("OC + UV"), &[("tuning_factory", "false"), ("tuning_voltage_mv", "-70"), ("tuning_default_voltage_mv", "0"),
+                ("tuning_max_frequency_mhz", "0"), ("tuning_default_max_frequency_mhz", "0"), ("tuning_vram_max_mhz", "2714"), ("tuning_default_vram_max_mhz", "2518")]),
+            (Some("Preset: rage"), &[("tuning_factory", "false"), ("tuning_preset", "rage")]),
+            (Some("Custom"), &[("tuning_factory", "false"), ("tuning_max_frequency_mhz", "2500"), ("tuning_default_max_frequency_mhz", "2900")]),
+            (None, &[("tuning_voltage_mv", "900")]),
+            (None, &[("tuning_status", "AMD query timed out"), ("tuning_auto_oc", "true")]),
+            (None, &[("gpu", "GeForce"), ("tuning_gpu", "Radeon"), ("tuning_auto_oc", "true")]),
+            // NVIDIA: only the power limit is known
+            (Some("OC"), &[("gpu", "NVIDIA GeForce RTX 4080"), ("tuning_gpu", "NVIDIA GeForce RTX 4080"), ("tuning_power_limit_pct", "10"), ("tuning_default_power_limit_pct", "0")]),
+            (Some("Lower power limit"), &[("tuning_power_limit_pct", "-20"), ("tuning_default_power_limit_pct", "0")]),
+            (None, &[("tuning_power_limit_pct", "0"), ("tuning_default_power_limit_pct", "0")]),
+        ];
+        for (want, pairs) in cases { assert_eq!(label(pairs).as_deref(), *want, "{pairs:?}") }
+    }
+
     use super::*;
 
     #[test]

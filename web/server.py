@@ -210,7 +210,8 @@ def pcs() -> list[dict]:
 # ---------- matches, sessions, groups ----------
 
 def tuning_label(m: dict) -> str | None:
-    """Stock, undervolt, overclock or both, from the GPU settings the app recorded. None if it recorded none.
+    """Stock, OC, UV or OC + UV, from the GPU settings the app recorded, for recordings from Windows apps that didn't
+    label them. The same rules as the app's perf::tuning_label. None if it recorded none.
     Only driver settings count: live voltage moves by itself, and an installed tool may be doing nothing."""
     if m.get("tuning_status") != "available":
         return None
@@ -219,21 +220,30 @@ def tuning_label(m: dict) -> str | None:
     flag = lambda k: str(m.get(k)).lower() == "true"
     # Factory settings win: the driver can still report saved values that aren't in use.
     if flag("tuning_factory"):
-        return "stock"
+        return "Stock"
 
     def change(k: str) -> float:
         now, default = m.get(f"tuning_{k}"), m.get(f"tuning_default_{k}")
         return now - default if isinstance(now, (int, float)) and isinstance(default, (int, float)) else 0
 
-    undervolt = flag("tuning_auto_uv") or change("voltage_mv") < 0
-    overclock = flag("tuning_auto_oc") or flag("tuning_auto_vram_oc") or change("max_frequency_mhz") > 0 or change("vram_max_mhz") > 0
-    if overclock or undervolt:
-        return " + ".join(["overclock"] * overclock + ["undervolt"] * undervolt)
+    uv = flag("tuning_auto_uv") or change("voltage_mv") < 0
+    oc = (flag("tuning_auto_oc") or flag("tuning_auto_vram_oc") or change("max_frequency_mhz") > 0 or change("vram_max_mhz") > 0
+          or change("power_limit_pct") > 0)
+    if oc or uv:
+        return " + ".join(["OC"] * oc + ["UV"] * uv)
     if m.get("tuning_preset"):
-        return f"preset: {m['tuning_preset']}"
-    if power := change("power_limit_pct"):
-        return "higher power limit" if power > 0 else "lower power limit"
-    return "custom tuning" if str(m.get("tuning_factory")).lower() == "false" else None
+        return f"Preset: {m['tuning_preset']}"
+    if change("power_limit_pct") < 0:
+        return "Lower power limit"
+    return "Custom" if str(m.get("tuning_factory")).lower() == "false" else None
+
+
+def profile_of(m: dict) -> str:
+    """The label the Windows app chose (0.13.0 on), else one worked out the same way. Labels typed or sent by older
+    versions are not used: they weren't read from the card."""
+    if m.get("profile_source") == "app" and m.get("profile"):
+        return str(m["profile"])
+    return tuning_label(m) or "unlabelled"
 
 
 def normalise(m: dict) -> dict:
@@ -244,9 +254,7 @@ def normalise(m: dict) -> dict:
     m["pc"] = pc_name(tag)
     m.setdefault("region", "")
     m["gpu_driver"] = str(m.get("gpu_driver") or "unknown")
-    # Versions up to 0.6.0 sent a label. One that was chosen by hand is kept.
-    sent = m.get("profile")
-    m["profile"] = str((sent if m.get("tuning_source") == "manual" else None) or tuning_label(m) or sent or "unlabelled")
+    m["profile"] = profile_of(m)
     regions.enrich(m)
     m["steam_appid"] = artwork.app_id(m.get("steam_appid"))
     m["artwork_url"] = ARTWORK.url(m["steam_appid"])
@@ -874,7 +882,7 @@ def benchmark_runs(days: float | None = None) -> list[dict]:
         # Runs saved before the Windows app looked for them have no driver or tuning.
         has_details = bool(r.get("gpu_driver")) or any(k.startswith("tuning_") for k in r)
         r["gpu_driver"] = str(r.get("gpu_driver") or NO_DETAILS)
-        r["profile"] = str(tuning_label(r) or ("unlabelled" if has_details else NO_DETAILS))
+        r["profile"] = profile_of(r) if has_details else NO_DETAILS
         out.append({k: r[k] for k in BENCHMARK_FIELDS if r.get(k) not in (None, "")})
     return out
 

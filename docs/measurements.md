@@ -95,19 +95,19 @@ A gap of 45 minutes starts a new session. Change this with `SESSION_GAP_MIN` on 
 
 ## Tuning profiles
 
-The dashboard works out each match's profile from the graphics card settings the Windows app recorded:
+The Windows app reads the graphics card's driver settings when a match starts and labels the match from them:
 
 | Profile | When |
 | --- | --- |
-| stock | the driver says it is on factory settings |
-| undervolt | the voltage is below the default, or automatic undervolting is on |
-| overclock | the maximum GPU or memory frequency is above the default, or automatic overclocking is on |
-| overclock + undervolt | both |
-| preset, higher or lower power limit, custom tuning | something else was changed |
+| Stock | the driver says it is on factory settings |
+| UV | the voltage is below the default, or automatic undervolting is on |
+| OC | the maximum GPU or memory frequency or the power limit is above the default, or automatic overclocking is on |
+| OC + UV | both |
+| Preset, Lower power limit, Custom | something else was changed |
 
-On NVIDIA cards only the power limit is known, so their matches are **higher power limit**, **lower power limit** or have no profile.
+On NVIDIA cards only the power limit is known, so their matches are **OC** when it was raised, **Lower power limit** when it was lowered, and otherwise have no profile.
 
-Matches without these settings have no profile. Versions up to 0.6.0 sent a label instead, and one chosen by hand is kept. Live voltage and installed tuning tools are never used to guess. The profile covers the graphics card only, and doesn't mean the tuning is stable or faster.
+Matches from Windows apps before 0.13.0 are labelled by the dashboard in the same way, from the settings they recorded. Matches without these settings have no profile: labels chosen by hand or sent by versions up to 0.6.0 aren't used, because they weren't read from the card. Live voltage and installed tuning tools are never used to guess. The profile covers the graphics card only, and doesn't mean the tuning is stable or faster.
 
 ## Server regions
 
