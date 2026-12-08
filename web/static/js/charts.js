@@ -58,9 +58,21 @@ function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, toolt
 }
 /** Redraws a chart whenever its own box changes size: a window resize, a split view on a tablet or the layout switching. */
 const sizes = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => entries.forEach((e) => echarts.getInstanceByDom(e.target)?.resize())) : null;
+/** Bars that mark single seconds on a time axis are 3px wide, thinner when seconds are closer together than that
+ * (a long match on a phone), so frequent bars stay apart instead of merging into blocks. */
+function fitBars(c) {
+  const o = c.getOption();
+  if (o.xAxis?.[0]?.type !== "time" || !o.series.some((s) => s.type === "bar" && typeof s.barWidth === "number")) return;
+  const t = o.xAxis[0].min ?? 0, second = c.convertToPixel({ xAxisIndex: 0 }, t + 1000) - c.convertToPixel({ xAxisIndex: 0 }, t);
+  if (!isFinite(second)) return;
+  const width = second >= 1.5 ? 3 : second >= 0.75 ? 2 : 1;
+  if (o.series.every((s) => s.type !== "bar" || typeof s.barWidth !== "number" || s.barWidth === width)) return;
+  c.setOption({ series: o.series.map((s) => (s.type === "bar" && typeof s.barWidth === "number" ? { barWidth: width } : {})) });
+}
 function chart(id, series, opts) {
   const el = document.getElementById(id), c = echarts.init(el);
   c.setOption(chartOption(series, opts));
+  c.on("finished", () => fitBars(c)); // after every draw: resizes, zooms and live updates
   charts.push(c);
   sizes?.observe(el);
   return c;
