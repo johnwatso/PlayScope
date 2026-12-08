@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🏁 3DMark benchmarks
+
+- The Windows app now sends each 3DMark result to the dashboard after the test finishes, with the graphics driver and tuning it ran with. Results saved before are sent once too, without the driver and tuning. Stress tests and feature tests are skipped.
+- The dashboard has a new **Benchmarks** page: each test's latest and best score, every run's score over time, and runs grouped by driver and tuning.
+- The Windows app no longer records 3DMark as a play session.
+
 ### 📦 Release downloads
 
 - Releases no longer include a separate `playscope.exe`, `README.md`, `docker-image.txt` or `windows-dependencies.txt`. For the Windows app without the installer, use `playscope-windows-x64.zip`, which contains `playscope.exe` and the files it needs.

@@ -110,6 +110,10 @@ The Windows app also shows a notice when the dashboard reports an available upda
 
 **Matches** lists online matches and **Play sessions** lists everything played without one, such as single-player games. Overview, Games, GPU, CPU and Compare include both, and their recording-type filter can narrow them to one. Performance charts and driver, tuning and PC comparisons work for both. Play sessions have no connection rating, ping, packet loss or server advice; their time is excluded from network averages.
 
+## Benchmarks
+
+**Benchmarks** shows the 3DMark results the [Windows app](windows-app.md#3dmark-results) sends. Each test has its latest and best score, the frame rate of each graphics test, the score of every run over time and a table of runs by graphics driver and tuning, so a new driver or an undervolt can be checked against a test that runs the same way every time. With several PCs, each has its own line on the chart, and a change in score is against the same PC's run before. Runs from before the Windows app looked for them say **Not recorded** for driver and tuning.
+
 ## Frame stutters
 
 Open a match to see frame stutter counts, likely causes and the timeline, separately from network lag spikes. **Compare** has separate columns for measured stutters and older slow-second estimates, with the checked time shown beside each rate. See [how they are counted](measurements.md#frame-stutters).

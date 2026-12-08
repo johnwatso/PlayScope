@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 mod agent;
 mod appearance;
+mod benchmarks;
 mod autostart;
 mod overlay;
 mod perf;
@@ -400,6 +401,84 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
      .collect::<Vec<_>>(), start_unix));
 }
 
+// ---------- 3DMark results ----------
+
+/// Where 3DMark saves its results: Documents\3DMark, including when OneDrive keeps Documents.
+fn benchmark_folders() -> Vec<std::path::PathBuf> {
+    let mut folders: Vec<std::path::PathBuf> = ["USERPROFILE", "OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter()
+        .filter_map(|v| std::env::var(v).ok()).filter(|d| !d.is_empty())
+        .map(|d| std::path::PathBuf::from(d).join("Documents").join("3DMark")).collect();
+    folders.dedup();
+    folders
+}
+
+/// One file from inside a zip file, using the tar that comes with Windows.
+fn zip_entry(file: &std::path::Path, entry: &str) -> Option<String> {
+    let tar = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe");
+    let out = perf::hidden(std::process::Command::new(tar).arg("-xOf").arg(file).arg(entry)).output().ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Looks for new 3DMark results every 30 s and sends them to the dashboard. The first look sends the ones saved before.
+fn watch_benchmarks() {
+    std::thread::spawn(|| loop {
+        send_new_benchmarks();
+        std::thread::sleep(Duration::from_secs(30));
+    });
+}
+
+fn send_new_benchmarks() {
+    // Results are only marked as sent once there is somewhere to send them.
+    if std::fs::read_to_string(data_dir().join("push.ini")).ok().and_then(|t| push::parse_config(&t)).is_none() { return }
+    let files: Vec<(std::path::PathBuf, String)> = benchmark_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
+        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "3dmark-result"))
+        .filter_map(|p| { let name = p.file_name()?.to_string_lossy().into_owned(); Some((p, name)) }).collect();
+    if files.is_empty() { return }
+    let list = data_dir().join("benchmarks-sent.txt");
+    let names: Vec<String> = files.iter().map(|f| f.1.clone()).collect();
+    let saved = std::fs::read_to_string(&list).unwrap_or_default();
+    let mut sent = benchmarks::sent_list(&saved, &names);
+    let pruned = sent.len() != saved.lines().filter(|l| !l.trim().is_empty()).count();
+    let mut now_info: Option<std::collections::HashMap<String, String>> = None;
+    let mut added = 0;
+    for (path, name) in &files {
+        if sent.contains(name) { continue }
+        // 3DMark may still be writing it.
+        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_none_or(|a| a < Duration::from_secs(10)) { continue }
+        sent.push(name.clone());
+        added += 1;
+        if benchmarks::test_of(name).is_none() { continue }
+        let (Some(result), Some(arielle)) = (zip_entry(path, "Result.xml"), zip_entry(path, "Arielle.xml")) else { continue };
+        let Some(run) = benchmarks::parse(name, &result, &arielle) else { continue };
+        // A run that just finished gets the driver and tuning it ran with. Older ones are sent without.
+        let fresh = run.end_unix.unwrap_or(run.start_unix) > chrono::Utc::now().timestamp() - 15 * 60;
+        let info = if fresh { Some(now_info.get_or_insert_with(|| perf::inventory(&exe_dir(), &data_dir())).clone()) } else { None };
+        send_benchmark(&run, info.as_ref());
+        log_line(&format!("3DMark {} result sent: {}", run.test, run.score));
+    }
+    if added > 0 || pruned { let _ = std::fs::write(&list, sent.join("\n") + "\n"); }
+}
+
+fn text_field(s: &str) -> Option<push::F<'_>> { (!s.is_empty()).then_some(push::F::S(s)) }
+
+fn send_benchmark(run: &benchmarks::Run, info: Option<&std::collections::HashMap<String, String>>) {
+    use push::F::*;
+    let driver = info.map(perf::driver_version).unwrap_or_default().replace(',', " ");
+    let diagnostics = info.map(perf::diagnostic_fields).unwrap_or_default();
+    // The card's name as matches have it, so the dashboard can tell the tuning was read from the same card.
+    let gpu = info.and_then(|i| i.get("gpu")).filter(|g| !g.is_empty()).unwrap_or(&run.gpu);
+    let fields: Vec<(&str, Option<push::F>)> = [
+        ("score", Some(N(run.score))), ("graphics_score", run.graphics_score.map(N)), ("cpu_score", run.cpu_score.map(N)),
+        ("gpu", text_field(gpu)), ("benchmark_version", text_field(&run.version)), ("run_id", text_field(&run.run_id)),
+        ("end_unix", run.end_unix.map(I)), ("gpu_driver", text_field(&driver)), ("collector_version", Some(S(env!("CARGO_PKG_VERSION")))),
+    ].into_iter()
+        .chain(run.test_fps.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
+        .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
+        .collect();
+    pusher().send(push::line("hopwatch_benchmark", &[("test", run.test.as_str())], &fields, run.start_unix));
+}
+
 // Keeps every file to the last 7 days. Runs on the sampler thread, which is the only writer.
 fn prune_files() {
     for name in ["hopwatch-log.txt", "hopwatch-seconds.csv", "matches.csv", "network-health.csv"] {
@@ -529,6 +608,7 @@ fn auto_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog, 
     let (name, app) = steam_game(pid, processes, steam)?;
     if steam_mode(app, choices).is_some() { return None }
     let app = app?;
+    if app == benchmarks::STEAM_APP { return None } // its runs come in as benchmark results instead
     let kind = steam.kind(app).filter(|k| *k != steam::Kind::Online)?;
     // The name its matches have, so both are the same game on the dashboard.
     let game = game_for(exe).unwrap_or(name).to_string();
@@ -1555,6 +1635,7 @@ fn main() {
     let sampler_status = status.clone();
     let sampler_thread = std::thread::spawn(move || sampler(counts, sampler_status));
     start_heartbeat();
+    watch_benchmarks();
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver

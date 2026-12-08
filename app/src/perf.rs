@@ -49,7 +49,7 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
     }).collect()
 }
 /// Adrenalin version on an AMD card, NVIDIA's version (566.36) on an NVIDIA card, else the Windows driver version.
-fn driver_version(i: &HashMap<String, String>) -> String {
+pub fn driver_version(i: &HashMap<String, String>) -> String {
     ["adrenalin", "nvidia", "driver"].iter().find_map(|k| i.get(*k).filter(|s| !s.is_empty())).cloned().unwrap_or_default()
 }
 pub fn all_sensors() -> impl Iterator<Item = &'static str> { SENSORS.iter().chain(SENSORS_EXTRA.iter()).copied() }
@@ -283,9 +283,42 @@ pub fn kv(line: &str) -> HashMap<String, String> {
 
 // ---------- child processes ----------
 
-fn hidden(cmd: &mut Command) -> &mut Command {
+pub fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
     cmd
+}
+
+/// The hardware details and graphics tuning right now, outside a match: the sensor script's "info" line and,
+/// when installed, the AMD helper's. Blocks for up to 45 s, so call it off the sampler thread.
+pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
+    let shared: Arc<Mutex<(HashMap<String, String>, bool)>> = Default::default();
+    let script = dir.join(SENSOR_SCRIPT);
+    let sensors = script.is_file().then(|| {
+        let sh = shared.clone();
+        spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script).arg("-Dir").arg(dir.join("lhm")).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
+            move |line| {
+                let mut s = sh.lock().unwrap();
+                if let Some(rest) = line.strip_prefix("info\t") { s.0.extend(kv(rest)) } else if line.starts_with("s\t") { s.1 = true }
+            })
+    }).flatten();
+    let amd_exe = dir.join("playscope-amd.exe");
+    let amd_info: Arc<Mutex<Shared>> = Default::default();
+    let amd = amd_exe.exists().then(|| { let sh = amd_info.clone(); spawn_lines(&mut Command::new(&amd_exe), move |line| amd_line(&mut sh.lock().unwrap(), line)) }).flatten();
+    let started = Instant::now();
+    let (mut sensors, mut amd) = (sensors, amd);
+    loop {
+        let sensors_done = sensors.is_none() || shared.lock().unwrap().1 || started.elapsed() > Duration::from_secs(45);
+        if sensors_done { if let Some(mut c) = sensors.take() { let _ = c.kill(); let _ = c.wait(); } }
+        let amd_done = match amd.as_mut() { None => true, Some(c) => !matches!(c.try_wait(), Ok(None)) || started.elapsed() > Duration::from_secs(10) };
+        if amd_done { if let Some(mut c) = amd.take() { let _ = c.kill(); let _ = c.wait(); } }
+        if sensors.is_none() && amd.is_none() { break }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::thread::sleep(Duration::from_millis(250)); // the reader threads hand over their last lines
+    let mut info = shared.lock().unwrap().0.clone();
+    info.extend(amd_info.lock().unwrap().info.clone());
+    info
 }
 
 pub fn stop_pm_session() {

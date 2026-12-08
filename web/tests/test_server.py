@@ -775,5 +775,46 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(server.connect_info(), {"url": "", "org": "home", "bucket": "hopwatch", "token": "write"})
 
 
+class BenchmarkTests(unittest.TestCase):
+    ROWS = [
+        dict(_time="2026-10-29T08:00:00Z", test="Steel Nomad", score=6890.0, gpu="AMD Radeon RX 9070 XT", upgrade_key="secret"),
+        dict(_time="2026-11-18T08:00:00Z", test="Steel Nomad", score=7012.0, gpu_driver="26.10.1", tuning_status="available", tuning_factory="true", end_unix=1795000160),
+        dict(_time="2026-12-02T08:00:00Z", pc="Living room", test="Steel Nomad", score=4630.0, gpu_driver="566.36"),
+        dict(_time="2026-12-05T08:00:00Z", test="Steel Nomad", score=7181.0, gpu_driver="26.11.1", tuning_status="available", tuning_factory="false",
+             tuning_voltage_mv=-60, tuning_default_voltage_mv=0),
+        dict(_time="2026-12-06T08:00:00Z", test="Port Royal", score=15857.0, graphics_test_1_fps=73.41),
+        dict(_time="2026-12-07T08:00:00Z", test="Time Spy"),  # no score: left out
+    ]
+
+    def runs(self, params=None):
+        with mock.patch.object(server, "flux", return_value=[dict(r) for r in self.ROWS]):
+            return server.benchmarks(params or {})
+
+    def test_runs_carry_driver_and_tuning_or_say_they_were_not_recorded(self):
+        runs = {r["start"]: r for r in self.runs()["runs"]}
+        old, stock, nvidia, undervolt = (runs[server.to_unix(r["_time"])] for r in self.ROWS[:4])
+        self.assertEqual((old["gpu_driver"], old["profile"]), ("Not recorded", "Not recorded"))
+        self.assertEqual((stock["gpu_driver"], stock["profile"], stock["end"]), ("26.10.1", "stock", 1795000160))
+        self.assertEqual((nvidia["pc"], nvidia["profile"]), ("Living room", "unlabelled"))
+        self.assertEqual(undervolt["profile"], "undervolt")
+        self.assertNotIn("upgrade_key", old)
+        self.assertEqual(len(runs), 5)
+
+    def test_summary_is_per_test_newest_first_with_setups(self):
+        d = self.runs()
+        self.assertEqual(d["tests"], ["Port Royal", "Steel Nomad"])
+        port, nomad = d["summary"]
+        self.assertEqual((port["test"], nomad["test"]), ("Port Royal", "Steel Nomad"))
+        self.assertEqual((nomad["runs"], nomad["latest"]["score"], nomad["best"]["score"]), (4, 7181.0, 7181.0))
+        self.assertEqual([s["gpu_driver"] for s in nomad["setups"]], ["26.11.1", "566.36", "26.10.1", "Not recorded"])
+
+    def test_filters_by_pc_and_test(self):
+        d = self.runs({"pc": ["Living room"]})
+        self.assertEqual([r["score"] for r in d["runs"]], [4630.0])
+        d = self.runs({"test": ["Port Royal"]})
+        self.assertEqual(d["tests"], ["Port Royal", "Steel Nomad"])
+        self.assertEqual([r["test"] for r in d["runs"]], ["Port Royal"])
+
+
 if __name__ == "__main__":
     unittest.main()

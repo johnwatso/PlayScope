@@ -138,7 +138,7 @@ def flux(query: str) -> list[dict]:
 
 # Names that can look like numbers: a PC called 007, or NVIDIA driver 566.30.
 TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version", "game_version",
-        "display_key", "display_name", "display_source", "display_capture_status", "freesync_status",
+        "display_key", "display_name", "test", "run_id", "benchmark_version", "display_source", "display_capture_status", "freesync_status",
         "freesync_source", "vrr_range_source", "vrr_active_status"}
 
 
@@ -848,6 +848,68 @@ def selection(p) -> tuple[list[dict], dict]:
     return [m for m in ms if not game or m["game"] == game], {"games": games, "session_gap_min": SESSION_GAP // 60}
 
 
+# ---------- 3DMark ----------
+
+NO_DETAILS = "Not recorded"
+BENCHMARK_FIELDS = ("id", "start", "end", "pc", "test", "score", "graphics_score", "cpu_score", "graphics_test_1_fps", "graphics_test_2_fps",
+                    "graphics_test_3_fps", "graphics_test_4_fps", "cpu_test_fps", "gpu", "gpu_driver", "profile", "benchmark_version")
+
+
+def benchmark_runs(days: float | None = None) -> list[dict]:
+    """3DMark results the Windows app found on each PC (hopwatch_benchmark: one row per run), oldest first."""
+    rng = f"-{int(days * 86400)}s" if days else "0"
+    rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
+      |> filter(fn: (r) => r._measurement == "hopwatch_benchmark")
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+      |> group() |> sort(columns: ["_time"])''')
+    out = []
+    for r in rows:
+        if not isinstance(r.get("score"), (int, float)) or not r.get("test"):
+            continue
+        tag = r.get("pc")
+        r["start"] = to_unix(r.pop("_time"))
+        r["end"] = int(r["end_unix"]) if isinstance(r.get("end_unix"), (int, float)) else r["start"]
+        r["id"] = match_id(r["start"], tag)
+        r["pc"] = pc_name(tag)
+        # Runs saved before the Windows app looked for them have no driver or tuning.
+        has_details = bool(r.get("gpu_driver")) or any(k.startswith("tuning_") for k in r)
+        r["gpu_driver"] = str(r.get("gpu_driver") or NO_DETAILS)
+        r["profile"] = str(tuning_label(r) or ("unlabelled" if has_details else NO_DETAILS))
+        out.append({k: r[k] for k in BENCHMARK_FIELDS if r.get(k) not in (None, "")})
+    return out
+
+
+
+def benchmark_summary(runs: list[dict]) -> list[dict]:
+    """Each test's runs, newest result and best result, and its runs grouped by driver and tuning, newest test first."""
+    tests: dict[str, list[dict]] = {}
+    for r in runs:
+        tests.setdefault(r["test"], []).append(r)
+    out = []
+    for name, rs in tests.items():
+        rs = sorted(rs, key=lambda r: r["start"])
+        latest, best = rs[-1], max(rs, key=lambda r: r["score"])
+        groups: dict[tuple, list[dict]] = {}
+        for r in rs:
+            groups.setdefault((r["gpu_driver"], r["profile"]), []).append(r)
+        setups = [{"gpu_driver": d, "profile": p, "runs": len(g), "score_avg": round(sum(r["score"] for r in g) / len(g)),
+                   "score_best": max(r["score"] for r in g), "last": max(r["start"] for r in g)} for (d, p), g in groups.items()]
+        out.append({"test": name, "runs": len(rs), "latest": latest, "best": best,
+                    "setups": sorted(setups, key=lambda s: -s["last"]),
+                    "trend": [[r["start"], r["score"], r.get("graphics_score"), r.get("cpu_score"), r["gpu_driver"], r["profile"], r["pc"]] for r in rs]})
+    return sorted(out, key=lambda t: -t["latest"]["start"])
+
+
+def benchmarks(p) -> dict:
+    runs = benchmark_runs(days_param(p))
+    pc, test = p.get("pc", [""])[0], p.get("test", [""])[0]
+    if pc:
+        runs = [r for r in runs if r["pc"] == pc]
+    tests = sorted({r["test"] for r in runs})
+    runs = [r for r in runs if not test or r["test"] == test]
+    return {"tests": tests, "summary": benchmark_summary(runs), "runs": sorted(runs, key=lambda r: -r["start"])}
+
+
 def influx_error(e: urllib.error.URLError) -> str:
     """What to fix, for someone who has just deployed this."""
     code = getattr(e, "code", None)
@@ -1131,6 +1193,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path.startswith("/api/match/"):
                 d = match_detail(unquote(u.path.rsplit("/", 1)[1]))
                 self.json(d if d else {"error": "Match not found"}, 200 if d else 404)
+            elif u.path == "/api/benchmarks":
+                self.json(benchmarks(p))
             elif u.path == "/api/games":
                 ms, choices = selection(p)
                 self.json({**choices, "games": grouped(ms, "game")})

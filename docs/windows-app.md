@@ -86,6 +86,16 @@ Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping,
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
+## 3DMark results
+
+When 3DMark finishes a test, it saves the result in `Documents\3DMark` (also when OneDrive keeps your Documents folder). PlayScope looks there every 30 seconds and sends each new result to the dashboard's **Benchmarks** page: the test, its scores, each test's frame rate, the graphics card and when it ran. A run that finished in the last 15 minutes also gets the graphics driver and tuning it ran with, read the same way as for a match.
+
+- Results saved before PlayScope looked for them are sent the first time it does, without the driver and tuning.
+- Stress tests and feature tests have no score and are skipped.
+- Only the scores, times and card are read. The result file also holds 3DMark's licence keys, which are never read or sent.
+- 3DMark itself isn't recorded as a play session.
+- Nothing is sent until the dashboard is set up. Which results have been sent is kept in `benchmarks-sent.txt`.
+
 ## Appearance
 
 In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent colour**. They apply at once. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
@@ -166,6 +176,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
 | `regions.tsv` | Cached server locations |
+| `benchmarks-sent.txt` | 3DMark results already sent |
 | `frames\` | Optional raw PresentMon captures |
 
 CSV files and logs are kept for seven days. Raw captures are capped at about 2 GB. Waiting uploads are capped at 50 MB; beyond that, new uploads may be dropped, but recording on the PC continues.

@@ -112,12 +112,34 @@ for days, pc, games, count in [(21, "Desk", ["Apex Legends"], 4), (18, "Living r
     for n in range(count):
         t = play(t, pc, games[n * len(games) // count], rough=rnd.random() < 0.12, old=days > 10, offline=games[n * len(games) // count] == "Microsoft Flight Simulator") + rnd.randint(90, 300)
 
+# 3DMark runs: older ones were saved before the app looked for them, so they have no driver or tuning.
+BENCHMARKS = []
+for days, pc, test, score, gt, cpu, details in [
+        (40, "Desk", "Steel Nomad", 6890, [68.9], None, None), (33, "Desk", "Port Royal", 15102, [69.9], None, None),
+        (20, "Desk", "Steel Nomad", 7012, [70.1], None, ("26.10.1", "available", "true")),
+        (14, "Desk", "Time Spy", 21480, [151.2, 139.7], 12840, ("26.10.1", "available", "true")),
+        (8, "Desk", "Steel Nomad", 7093, [70.9], None, ("26.11.1", "available", "false")),
+        (6, "Living room", "Steel Nomad", 4630, [46.3], None, ("566.36", "available", None)),
+        (3, "Desk", "Steel Nomad", 7181, [71.8], None, ("26.11.1", "available", "false")),
+        (2, "Desk", "Port Royal", 15857, [73.4], None, ("26.11.1", "available", "false"))]:
+    start = int((evening - datetime.timedelta(days=days, hours=1)).timestamp())
+    row = dict(_time=iso(start), pc=pc, test=test, score=float(score), graphics_score=float(score) if cpu is None else 24210.0, end_unix=start + 160,
+               gpu=PCS[pc]["gpu"], benchmark_version="2.32.8874 s64", **{f"graphics_test_{n + 1}_fps": f for n, f in enumerate(gt)})
+    if cpu:
+        row.update(cpu_score=float(cpu), cpu_test_fps=42.1)
+    if details:
+        driver, status, factory = details
+        row.update(gpu_driver=driver, tuning_status=status, tuning_gpu=PCS[pc]["gpu"])
+        if factory:
+            row.update(tuning_factory=factory, tuning_voltage_mv=-60 if factory == "false" else 0, tuning_default_voltage_mv=0)
+    BENCHMARKS.append(row)
+
 
 def flux(query: str) -> list[dict]:
     """Stands in for InfluxDB: only the kind of row and the time range are read from the query."""
     if "last()" in query:
         return []
-    rows = MATCHES if '"hopwatch_match"' in query else SECONDS
+    rows = MATCHES if '"hopwatch_match"' in query else BENCHMARKS if '"hopwatch_benchmark"' in query else SECONDS
     if found := re.search(r"range\(start: (\d{6,}), stop: (\d+)\)", query):
         rows = [r for r in rows if iso(int(found[1])) <= r["_time"] < iso(int(found[2]))]
     return [dict(r) for r in rows]
