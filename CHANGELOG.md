@@ -9,6 +9,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 🎨 Icons
 
 - Every icon in the dashboard, in the menu, on the headline numbers, the settings button and the Compare page, now comes from the Lucide icon set instead of being drawn for PlayScope. The menu and close buttons use Lucide icons too, instead of the ☰ and × characters.
+- Lag spikes are marked with a warning triangle.
 
 ## 0.13.0 - 2026-12-09
 
