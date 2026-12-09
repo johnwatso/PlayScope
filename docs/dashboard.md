@@ -42,13 +42,15 @@ The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from ther
 
 Open a recording for **Display and sync**: output resolution and refresh, Windows HDR where available, the game’s V-Sync request, and FreeSync readings where the AMD helper could identify the monitor. Unknown readings are shown separately from off or unsupported; actual VRR activity is not measured.
 
-**Compare → Output configuration** filters recordings before their averages are calculated. Each recording is labelled by its most frequently sampled output configuration, shown as badges: the resolution (named, such as **1440p** or **UWQHD**, when it matches a common mode exactly, otherwise its size), refresh rate, HDR, FreeSync and the game's VSync request. Green means on; **?** means the reading is unknown, which is kept separate from off. Hover or focus a badge for the exact value. The resolution is the output's, not the game's render resolution. Older recordings show **Output not recorded**. The comparison panel flags output settings that differ, changed during play or weren't fully recorded; this does not account for the game’s graphics quality or frame cap. [Measurement details](measurements.md#display-and-sync).
+**Compare** sets one driver, tuning profile, PC or game version of a game against another, like-for-like: only recordings made under the same conditions are compared, and the panel lists what was matched and what was left out. See [how comparisons work](measurements.md#comparisons). **Refine** narrows the page to one tuning profile, driver, output configuration or game version by hand.
+
+Output settings are shown as badges: the resolution (named, such as **1440p** or **UWQHD**, when it matches a common mode exactly, otherwise its size), refresh rate, HDR, FreeSync and the game's VSync request. Green means on; **?** means the reading is unknown, which is kept separate from off. Hover or focus a badge for the exact value. The resolution is the output's, not the game's render resolution. Older recordings show **Output not recorded**. [Measurement details](measurements.md#display-and-sync).
 
 ## Game versions
 
 Each recording shows the version of the game it was played on, from Windows app versions after 0.11.0. It is the version written in the game's program file. If a game keeps the same version there across Steam updates, Steam's build number is added, as in `2.21 (build 16438211)`; a game with no version in its file is shown by its Steam build alone. Older recordings show **Not recorded**.
 
-On **Games**, a dashed line on each game's FPS chart marks where a new version was first played. **Compare → Game version** shows each version against a baseline version. Hold the driver, tuning and output settings constant there to see what the game update itself changed.
+On **Games**, a dashed line on each game's FPS chart marks where a new version was first played. **Compare → Game version** shows each version against a baseline version. It matches the PC, driver, tuning and output settings automatically, so a difference comes from the game update itself.
 
 ## Appearance
 

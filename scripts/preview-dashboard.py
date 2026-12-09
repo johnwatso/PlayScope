@@ -30,7 +30,8 @@ iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strfti
 
 
 def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool = False) -> int:
-    """Adds one match and its seconds. Returns when it ended."""
+    """Adds one match and its seconds. Returns when it ended. Some recent Desk matches go back to the older driver with
+    the same tuning and output settings, so Compare has a like-for-like pair to show."""
     spec, length = PCS[pc], rnd.randint(11, 19) * 60
     base = GAMES[game] * spec["speed"] * (0.95 if old else 1) * rnd.uniform(0.87, 1.07)
     server_ip = f"203.0.113.{rnd.randint(2, 250)}:7{rnd.randint(100, 999)}"
@@ -60,7 +61,7 @@ def play(start: int, pc: str, game: str, rough: bool, old: bool, offline: bool =
     MATCHES.append(dict(_time=iso(start), pc=pc, game=game, server=server_ip, region="Singapore" if rough else "Sydney", minutes=length / 60,
                         end_unix=start + length, fps_avg=mean("fps"), fps_1pct_low=base * rnd.uniform(0.68, 0.79), fps_01pct_low=base * 0.58,
                         lost_packets=sum(s["lost_packets"] for s in secs), gpu=spec["gpu"], cpu=spec["cpu"],
-                        gpu_driver="26.10.1" if old else "26.11.1", profile="Stock" if old else "UV", profile_source="app",
+                        gpu_driver="26.10.1" if old or (pc == "Desk" and start // 60 % 3 == 0) else "26.11.1", profile="Stock" if old else "UV", profile_source="app",
                         pm_pc_latency_ms_avg=mean("pm_pc_latency_ms"), pm_until_displayed_ms_avg=mean("pm_until_displayed_ms"),
                         pm_gpu_busy_ms_avg=mean("pm_gpu_busy_ms"), pm_cpu_busy_ms_avg=mean("pm_cpu_busy_ms"),
                         gpu_hotspot_max=max(s["gpu_hotspot"] for s in secs), cpu_temp_max=max(s["cpu_temp"] for s in secs),

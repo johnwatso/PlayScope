@@ -46,7 +46,7 @@ The range comes from an AMD FreeSync block in the monitor’s EDID, or from its 
 
 FPS inside the range does not prove FreeSync was working. Low frame rate compensation can keep VRR working below that range, and driver overrides can alter behaviour. Hardware validation with actual gameplay is still needed; software tests and a successful Windows build do not establish that a particular monitor/driver combination reports correctly.
 
-**Compare** labels recordings by their most frequently sampled output configuration and lets you filter by it before calculating averages. Changed or missing settings remain visible. The filter does not hold graphics quality, maps, modes, internal resolution, effective V-Sync or frame caps constant.
+**Compare** labels recordings by their most frequently sampled output configuration and only compares recordings with the same one ([comparisons](#comparisons)). Changed or missing settings remain visible. This does not hold graphics quality, maps, modes, internal resolution, effective V-Sync or frame caps constant.
 
 ## Frame stutters
 
@@ -91,7 +91,13 @@ PresentMon's click-to-photon figure covers mouse clicks, and its all-input figur
 
 A gap of 45 minutes starts a new session. Change this with `SESSION_GAP_MIN` on the server.
 
-**Compare** shows one driver, tuning profile, PC or game version for one game against a baseline you choose. Averages are weighted by recording length. Higher FPS and lower PC latency and stutter rates are marked better; GPU clock, voltage and power are only shown as different, because more or less isn't better on its own. Fewer than 3 recordings or 20 minutes is flagged as **Not much data**. Map, mode and graphics settings aren't recorded, so a difference isn't proof of a cause. Filter by region, profile or driver to keep conditions similar.
+### Comparisons
+
+**Compare** sets one driver, tuning profile, PC or game version of a game against a baseline, like-for-like. Each one's recordings are split by everything else that affects performance: the PC, tuning profile, driver, output settings, game version and whether it was an online match or a play session (leaving out the thing being compared; PCs are matched on output settings, game version and recording type only, since each PC has its own driver and tuning). Only groups both sides have are compared. Each side is averaged within a group, weighted by recording length, and the groups are combined using the same weight for both sides: half the harmonic mean of the two sides' playing time in that group, so a group counts for little unless both sides played it. Without this, a driver mostly used on a faster PC or at a lower resolution would look faster. Recordings with no counterpart are left out and listed. **Use all recordings** shows the plain averages instead.
+
+A change is marked better or worse only when it is larger than the usual variation between recordings: twice the standard error of the difference, from how much each recording's value varies around its group's average. That needs at least two more recordings than groups. Average FPS, 1% and 0.1% lows, PC latency and measured stutters are judged this way; other changes stay grey. Higher FPS and lower PC latency and stutter rates count as better; GPU clock, voltage and power are only shown as different. Fewer than 3 recordings or 20 minutes on either side is flagged as **Not much data**.
+
+Map, mode, graphics settings and frame caps aren't recorded, so recordings are averages over whatever was played and a difference is a guide, not proof of a cause.
 
 ## Tuning profiles
 

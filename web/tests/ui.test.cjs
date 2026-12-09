@@ -396,17 +396,45 @@ test('output badges keep off, unknown and not recorded apart, and call the sync 
   assert.ok(run('displayParts({recorded:true,width:1920,height:1080})[0][3]').includes('render at a different resolution'));
   assert.ok(run('displayBadges({recorded:true,width:"<b>"})').indexOf('<b>') === -1);
 });
-test('comparison changes know which way is better and leave clocks and power unjudged', () => {
-  const c = (k, a, b) => json(`change(metric(${JSON.stringify(k)}), ${a}, ${b})`);
+test('comparison changes know which way is better, leave clocks and power unjudged and grey out noise', () => {
+  const c = (k, a, b, margin = 1) => json(`change(metric(${JSON.stringify(k)}), ${a}, ${b}, ${margin})`);
   assert.equal(c('fps_avg', 110, 100).cls, 'better');
   assert.equal(c('fps_1pct_low', 90, 100).cls, 'worse');
-  assert.equal(c('pc_latency_ms', 9, 10).cls, 'better');
+  assert.equal(c('pc_latency_ms', 9, 10, 0.5).cls, 'better');
   assert.equal(c('stutter_per_hour', 12, 10).cls, 'worse');
   for (const k of ['gpu_clock_avg', 'gpu_voltage_avg', 'gpu_power_avg']) assert.equal(c(k, 120, 100).cls, 'neutral');
   assert.equal(c('fps_avg', 100.2, 100).cls, 'same');
+  assert.equal(c('fps_avg', 104, 100, 5).cls, 'noise'); // inside run-to-run variation
+  assert.equal(c('fps_avg', 110, 100, null).cls, 'untested'); // too few recordings to tell
   assert.equal(c('fps_avg', null, 100), null);
   assert.equal(c('fps_avg', 100, 0), null);
   assert.equal(c('fps_avg', 105.2, 100).text, '+5.2%');
+});
+const part = (key, count, minutes, fps, points) => ({ key, count, minutes, fps_avg: fps, points: points.map((v, i) => [i, minutes / count, v]) });
+test('like-for-like compares only what both sides share, weighted by both', () => {
+  // Driver B looks faster overall only because it was mostly played on the faster PC.
+  const a = { name: 'A', count: 6, minutes: 60, contexts: [part(['Desk'], 2, 20, 200, [199, 201]), part(['Den'], 4, 40, 100, [99, 101, 100, 100])] };
+  const b = { name: 'B', count: 6, minutes: 60, contexts: [part(['Desk'], 4, 40, 202, [201, 203, 202, 202]), part(['Den'], 2, 20, 101, [100, 102])] };
+  const r = json(`compareSides(${JSON.stringify(b)}, ${JSON.stringify(a)})`);
+  assert.equal(r.pairs.length, 2);
+  // Each part weighs 20·40/60 alike, so both sides are averaged over the same mix of PCs.
+  assert.equal(r.sel.fps_avg, 151.5);
+  assert.equal(r.base.fps_avg, 150);
+  assert.ok(r.margin.fps_avg > 0 && r.margin.fps_avg < 2);
+  assert.deepEqual([r.sel.count, r.base.count], [6, 6]);
+  const only = { ...b, contexts: [part(['Den'], 2, 20, 101, [100, 102])] };
+  assert.deepEqual(json(`compareSides(${JSON.stringify(only)}, ${JSON.stringify(a)}).pairs.map((p) => p[0].key)`), [['Den']]);
+  const none = { ...b, contexts: [part(['Laptop'], 2, 20, 101, [100, 102])] };
+  assert.equal(run(`compareSides(${JSON.stringify(none)}, ${JSON.stringify(a)}).pairs.length`), 0);
+  assert.equal(run(`compareSides(${JSON.stringify(none)}, ${JSON.stringify(a)}, true).pairs.length`), 1);
+});
+test('run-to-run variation needs repeat recordings and shrinks with more of them', () => {
+  const side = (vals) => [part(['x'], vals.length, vals.length * 10, 0, vals)];
+  const margin = (x, y) => run(`variation(pairsOf({contexts:${JSON.stringify(side(x))}}, {contexts:${JSON.stringify(side(y))}}), "fps_avg")`);
+  assert.equal(margin([100], [110]), null); // one recording each: nothing to measure noise from
+  const few = margin([95, 105], [100, 110]), many = margin([95, 105, 95, 105, 95, 105], [100, 110, 100, 110, 100, 110]);
+  assert.ok(few > many && many > 0);
+  assert.equal(run('variation([], "gpu_clock_avg")'), null);
 });
 test('the driver shown in detail is never also the baseline', () => {
   run('state.selected = {}; state.baseline = {}');
@@ -416,18 +444,26 @@ test('the driver shown in detail is never also the baseline', () => {
   assert.deepEqual(json(`(() => { const r = ${rows}; const b = pickBaseline("profile", r, state.selected.profile); return [b.name, pickSelected("profile", r, b).name]; })()`), ['uv', 'stock']);
   assert.equal(run('(() => { const r = [{name:"only",last:1}]; return pickSelected("driver", r, pickBaseline("driver", r)).name; })()'), 'only');
 });
-test('comparison notes flag different, changed and missing settings and thin data, and say so when they match', () => {
-  const row = (o) => ({ name: 'A', count: 10, minutes: 120, pcs: ['Desk'], stutter_per_hour: 1, displays: [{ key: 'k', recorded: true, width: 1, refresh_hz: 1, hdr: false, mixed: false }], ...o });
-  const notes = (a, b, by = 'driver') => json(`validity(${JSON.stringify(by)}, ${JSON.stringify(a)}, ${JSON.stringify(b)}).map((n) => n[1])`);
-  assert.deepEqual(notes(row(), row({ name: 'B' })), ['Same output settings']);
-  const differ = notes(row(), row({ name: 'B', count: 1, pcs: ['Desk', 'Den'], stutter_per_hour: null, displays: [{ key: 'j', recorded: true, width: 1, refresh_hz: 1, hdr: null, mixed: true }] }));
-  assert.deepEqual(differ, ['Output settings differ', 'Settings changed during play', 'Settings not fully recorded', 'Not much data', 'More than one PC', 'Stutters measured differently']);
-  assert.ok(!notes(row({ pcs: ['Desk'] }), row({ name: 'B', pcs: ['Den'] }), 'pc').includes('More than one PC'));
+test('cautions flag thin data, changed settings and different stutter methods', () => {
+  const d = '{context:["display_config"],displays:{k:{mixed:true}}}';
+  const cmp = (n, stutter) => `{all:false,pairs:[[{key:["k"]},{key:["k"]}]],sel:{name:"A",count:${n},minutes:${n * 10},stutter_per_hour:1},base:{name:"B",count:5,minutes:60,stutter_per_hour:${stutter}}}`;
+  assert.deepEqual(json(`cautions(${d}, ${cmp(1, 2)}, {}, {}).map((n) => n[1])`), ['Not much data', 'Settings changed during play']);
+  assert.deepEqual(json(`cautions({context:["display_config"],displays:{k:{}}}, ${cmp(5, null)}, {}, {}).map((n) => n[1])`), ['Stutters measured differently']);
+});
+test('the panel says what was matched, and why nothing could be', () => {
+  const d = '{context:["pc","version"],displays:{}}';
+  const a = '{name:"A",count:3,contexts:[{key:["Desk","2.1"],count:3,minutes:30,points:[]}]}', b = '{name:"B",count:2,contexts:[{key:["Desk","Not recorded"],count:2,minutes:20,points:[]}]}';
+  const why = run(`noMatch(${d}, "driver", ${a}, ${b})`);
+  assert.ok(why.includes('never recorded with the same game version') && why.includes('Compare all recordings anyway'));
+  const same = '{name:"B",count:2,contexts:[{key:["Desk","2.1"],count:2,minutes:20,points:[]}]}';
+  const html = run(`matchSummary(${d}, "driver", compareSides(${a}, ${same}), ${a}, ${same})`);
+  assert.ok(html.includes('Like-for-like') && html.includes('Desk') && html.includes('Version 2.1') && !html.includes('left out'));
+  assert.ok(run(`comparisonPanel(${d}, "driver", ${a}, ${same}, compareSides(${a}, ${same}), [${a}, ${same}], false)`).includes('Maps, modes'));
 });
 test('the overview never shows a change without a second driver to compare with', () => {
   const sel = '{name:"26.11.1",count:2,minutes:40,first:1,last:2,pcs:["Desk"],displays:[],trend:[[1,100,80,60,"Not recorded","Desk"]],fps_avg:100}';
   const html = run(`overview("driver", ${sel}, null, [${sel}])`);
   assert.ok(!html.includes('class="chg') && html.includes('One recording so far'));
-  const empty = run(`(state.compare.game = "G", comparisonPanel("driver", ${sel}, null, [${sel}], false))`);
+  const empty = run(`(state.compare.game = "G", comparisonPanel({context:[]}, "driver", ${sel}, null, null, [${sel}], false))`);
   assert.ok(empty.includes('Nothing to compare yet') && !empty.includes('<table'));
 });

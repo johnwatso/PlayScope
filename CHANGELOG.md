@@ -21,11 +21,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### ⚖️ Compare page
 
 - The dashboard's **Compare** page is redesigned. One driver, tuning profile, PC or game version is shown in detail: average FPS, 1% and 0.1% lows and PC latency as large numbers, then stutters, slow seconds, GPU clock and voltage, and a chart with a point for each recording.
-- Beside it, a comparison panel sets it against a baseline you choose, with each change marked better or worse. Higher FPS and lower latency and stutters count as better; clocks, voltage and power are shown as different without a verdict. Bars compare every driver (or profile, PC, version) from zero; choose one to show it in detail.
+- Comparisons are now like-for-like. When you compare two drivers, only recordings made on the same PC, with the same tuning profile, output settings, game version and recording type are set against each other, and each match-up counts by how much both drivers were played in it. The panel lists what was matched and how many recordings were left out. **Use all recordings** shows the plain averages instead, with a note on what differs. Tuning profiles, PCs and game versions are matched the same way.
+- A change is only shown in green or red when it's bigger than the usual variation between recordings. Smaller changes, and changes with too few recordings to judge, stay grey. Clocks, voltage and power are always shown as different, never better or worse.
+- A note under each comparison says the numbers are averages over whatever was played, and that maps, modes, graphics settings and frame caps aren't recorded.
+- The filter row is replaced by the game picker and a **Refine** button for the tuning profile, driver, output settings and game version. The **Region** filter is gone: it only changed which servers were included, not how the PC performed. Game version is a new filter.
 - Output settings are shown as small badges (resolution, refresh rate, HDR, FreeSync and the game's VSync request) instead of long text. Hover or focus a badge for the exact values. Unknown readings show as **?**, separately from off.
-- The large notes are replaced by short labels in the comparison panel, such as **Output settings differ**, **Settings changed during play**, **Not much data** and **More than one PC**, each explained when you hover or focus it.
-- With only one driver (or profile, PC, version) recorded, the page still shows all its numbers, and the panel says what is needed to compare.
-- GPU power, temperatures, fan speed, CPU power, stutter coverage and every output configuration are under **Captured settings & details**. The full table of every driver is under **Full table**.
+- With only one driver (or profile, PC, version) recorded, the page still shows all its numbers, and the panel says what is needed to compare. Bars and the **Full table** still show every one's overall averages.
 
 ### 📦 Release downloads
 

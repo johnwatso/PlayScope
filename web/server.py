@@ -534,24 +534,66 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
 
 
 COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc", "version": "version"}
+# What has to be the same for a comparison to be like-for-like, besides the game. A PC brings its own driver and
+# tuning, so PCs are matched on what they were asked to do: the output settings, game version and recording type.
+CONTEXT = {"driver": ("pc", "profile", "display_config", "version", "kind"),
+           "profile": ("pc", "gpu_driver", "display_config", "version", "kind"),
+           "version": ("pc", "gpu_driver", "profile", "display_config", "kind"),
+           "pc": ("display_config", "version", "kind")}
+# Filters a person can still set by hand, for the dimensions that are not the one compared.
+HELD = ("profile", "gpu_driver", "display_config", "version")
+CONTEXT_METRICS = ("fps_avg", "fps_1pct_low", "fps_01pct_low", "pc_latency_ms", "stutter_per_hour", "stutter_observed_seconds",
+                   "slow_seconds_per_hour", "slow_seconds_observed_seconds", "gpu_clock_avg", "gpu_voltage_avg", "gpu_power_avg",
+                   "gpu_hotspot_avg", "gpu_fan_rpm_avg", "cpu_power_avg")
+
+
+def context_value(m: dict, field: str) -> str:
+    if field == "kind":
+        return "play" if recordings.is_play(m) else "match"
+    if field == "pc":
+        return m.get("pc", DEFAULT_PC)
+    if field == "version":
+        return m.get("version") or NO_VERSION
+    return str(m.get(field) or "")
+
+
+def contexts(ms: list[dict], by: str) -> list[dict]:
+    """A row's recordings split by everything that must match, each part summarised on its own.
+    The page pairs up parts that two rows share, so a difference is never down to a different PC or output.
+    Points are each recording's own values, oldest first, to measure run-to-run variation:
+    [start, minutes, avg FPS, 1% low, 0.1% low, PC latency, measured stutters per hour]."""
+    groups: dict[tuple, list] = {}
+    for m in ms:
+        groups.setdefault(tuple(context_value(m, f) for f in CONTEXT[by]), []).append(m)
+    out = []
+    for key, g in groups.items():
+        s = summary(g)
+        frames = lambda m: m["stutters"]["per_hour"] if (m.get("stutters") or {}).get("method") == "per-frame" else None
+        out.append({"key": list(key), "count": len(g), "minutes": s["minutes"], **{k: s[k] for k in CONTEXT_METRICS},
+                    "points": [[m["start"], float(m.get("minutes") or 0), m.get("fps_avg"), m.get("fps_1pct_low"), m.get("fps_01pct_low"),
+                                m.get("pm_pc_latency_ms_avg"), frames(m)] for m in sorted(g, key=lambda m: m["start"])]})
+    return sorted(out, key=lambda c: (-c["minutes"], c["key"]))
 
 
 def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
-    """Matches grouped by driver, tuning profile or PC. The other dimensions can be held constant."""
+    """Matches grouped by driver, tuning profile, PC or game version, each split into like-for-like parts."""
     key = COMPARE[by]
-    ms = [{**m, "display_config": display.config(m)} for m in ms]
-    fields = [f for f in ("region", "profile", "gpu_driver", "display_config") if f != key]
+    ms = [{**m, "display_config": display.config(m), "version": m.get("version") or NO_VERSION} for m in ms]
+    fields = [f for f in HELD if f != key]
     # Keep option lists independent of selected filters so a filter is always reversible.
     options = {field: sorted({str(m.get(field) or "") for m in ms}) for field in fields}
     selected = {field: params.get(field, [""])[0] for field in fields}
     filtered = [m for m in ms if all(not v or str(m.get(k) or "") == v for k, v in selected.items())]
     rows = grouped(filtered, "game", key)
     for r in rows:
+        mine = [m for m in filtered if m["game"] == r["game"] and str(m.get(key, "")) == r[key]]
         r["name"] = r[key]
-        r["pcs"] = sorted({m.get("pc", DEFAULT_PC) for m in filtered if m["game"] == r["game"] and str(m.get(key, "")) == r[key]})
+        r["pcs"] = sorted({m.get("pc", DEFAULT_PC) for m in mine})
+        r["contexts"] = contexts(mine, by)
     # Option labels for the output filter, drawn from the same readings as each option's text.
     displays = {m["display_config"]: display.describe(m) for m in ms}
-    return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options, "displays": displays}
+    return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options, "displays": displays,
+            "context": list(CONTEXT[by])}
 
 
 def columns(secs: list[dict]) -> dict[str, list]:

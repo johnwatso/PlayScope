@@ -26,11 +26,11 @@ class ComparisonTests(unittest.TestCase):
                         {**match(4000), "gpu_driver": "B", "region": ""}]
 
     def test_filters_apply_before_aggregation_and_preserve_options(self):
-        data = server.comparison_data(self.matches, "driver", {"profile": ["stock"], "region": ["Melbourne"]})
-        self.assertEqual(len(data["rows"]), 1)
-        self.assertEqual(data["rows"][0]["count"], 2)
+        data = server.comparison_data(self.matches, "driver", {"profile": ["stock"], "region": ["Singapore"]})
+        # Region is a network detail, not a performance filter, so it no longer removes driver B's stock match.
+        self.assertEqual({r["name"]: r["count"] for r in data["rows"]}, {"A": 2, "B": 1})
         self.assertEqual(data["options"]["profile"], ["stock", "undervolt"])
-        self.assertIn("", data["options"]["region"])
+        self.assertNotIn("region", data["options"])
         self.assertEqual(data["games"], ["The Finals"])
 
     def test_profile_filter_can_hold_driver_constant(self):
@@ -39,9 +39,9 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(data["rows"][0]["count"], 2)
 
     def test_empty_comparison_still_has_recoverable_filter_options(self):
-        data = server.comparison_data(self.matches, "driver", {"region": ["Singapore"]})
+        data = server.comparison_data(self.matches, "driver", {"profile": ["overclock"]})
         self.assertEqual(data["rows"], [])
-        self.assertIn("Melbourne", data["options"]["region"])
+        self.assertIn("stock", data["options"]["profile"])
 
     def test_gpu_busy_is_worked_out_per_match(self):
         ms = [{"minutes": 10, "fps_avg": 100, "pm_gpu_busy_ms_avg": 9, "lost_packets": 3},
@@ -76,6 +76,27 @@ class ComparisonTests(unittest.TestCase):
     def test_versions_that_look_like_numbers_stay_as_written(self):
         self.assertEqual(server.num("2.20"), 2.2)
         self.assertIn("game_version", server.TEXT)
+
+    def test_each_row_is_split_by_everything_that_must_match(self):
+        ms = [{**match(1000), "pc": "Desk"}, {**match(2000), "pc": "Desk", "fps_avg": 100}, {**match(3000), "pc": "Den"},
+              {**match(4000), "pc": "Desk", "session_kind": "play"}, {**match(5000), "pc": "Desk", "profile": "UV"}]
+        data = server.comparison_data(ms, "driver", {})
+        self.assertEqual(data["context"], ["pc", "profile", "display_config", "version", "kind"])
+        parts = {tuple(c["key"]): c for c in data["rows"][0]["contexts"]}
+        self.assertEqual(set(parts), {("Desk", "stock", "Not recorded", "Not recorded", "match"), ("Den", "stock", "Not recorded", "Not recorded", "match"),
+                                      ("Desk", "stock", "Not recorded", "Not recorded", "play"), ("Desk", "UV", "Not recorded", "Not recorded", "match")})
+        desk = parts[("Desk", "stock", "Not recorded", "Not recorded", "match")]
+        self.assertEqual((desk["count"], desk["fps_avg"]), (2, 150))
+        self.assertEqual([p[2] for p in desk["points"]], [200, 100])
+        self.assertEqual(server.comparison_data(ms, "pc", {})["context"], ["display_config", "version", "kind"])
+
+    def test_game_version_can_be_held_by_hand(self):
+        ms = [{**match(1000), "version": "2.21"}, {**match(2000), "version": "2.3"}]
+        data = server.comparison_data(ms, "driver", {"version": ["2.3"]})
+        self.assertEqual(data["rows"][0]["count"], 1)
+        self.assertEqual(data["options"]["version"], ["2.21", "2.3"])
+        self.assertNotIn("version", server.comparison_data(ms, "version", {})["options"])
+
 
 class StrangerTests(unittest.TestCase):
     def test_only_private_addresses_are_let_in_unless_allowed(self):
