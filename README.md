@@ -43,6 +43,8 @@ Both parts have light and dark themes, follow your device until you choose, and 
 
 Steam library icons are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
 
+Players of THE FINALS can add a [finals.id](https://finals.id) key on the dashboard's **Settings** page to see which arena and mode each match was played in, and their FPS in each arena. [More about The Finals page](docs/dashboard.md#the-finals).
+
 New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
 
 The dashboard’s **GPU** and **CPU** pages show component metrics as cards and line graphs. Choose an overview card to open its graph, then inspect a recording or watch live readings.

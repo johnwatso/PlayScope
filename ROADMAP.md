@@ -26,12 +26,12 @@ Friends could choose to send their matches to your dashboard from their own home
 
 ### More detail for The Finals
 
-Work with [finals.id](https://finals.id) to add the map and mode to each match, and possibly the result, then filter and compare by them. Map and mode affect FPS, so this would make driver and tuning comparisons fairer.
+Use [finals.id](https://finals.id) to add the map and mode to each match, then filter and compare by them. Map and mode affect FPS, so this would make driver and tuning comparisons fairer.
 
-- First find out what finals.id can share, whether it has an API, and whether its owners are happy for PlayScope to use it.
-- Match its records to PlayScope's by player and start time, and leave the map and mode empty when it isn't clear.
-- Optional, and set up separately for each player. PlayScope should never ask for a game account's password.
-- If it can't provide this, choosing the map and mode by hand after a match is the fallback.
+- ~~Read matches with a personal finals.id API key, pair them with recordings by time, and leave the map and mode empty when it isn't clear.~~ The dashboard's **The Finals** page does this.
+- ~~Optional. PlayScope never asks for a game account's password.~~
+- A dashboard holds one key, so it shows one player's matches. Several players would need a key each, tied to their PCs.
+- Show the arena and mode on a match's own page and in **Matches**, and let **Compare** filter by them.
 
 ### More stats
 

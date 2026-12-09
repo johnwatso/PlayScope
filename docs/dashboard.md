@@ -74,7 +74,7 @@ The first start makes up the database's password and admin token, then creates a
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
 - Anyone who can open it can see the upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
 - The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
-- The web page loads nothing from other sites. The server downloads game icons from Steam unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
+- The web page loads nothing from other sites. The server downloads game icons from Steam, and arena pictures from THE FINALS Wiki for [The Finals page](#the-finals), unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It contacts finals.id only after a key is saved for The Finals page. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
 Known server locations also show country flags before their names. These flags are bundled with PlayScope, including on Windows; unknown locations keep their original label without a guessed country.
 
@@ -86,9 +86,30 @@ Steam’s square library-list icons appear in **Matches**, **Play sessions**, se
 
 The server looks up the App Icon in Steam’s public app list, or on the game’s community page if the list doesn't have it, downloads it over HTTPS from Steam’s image service and serves it locally. The browser loads nothing from Steam or other sites. Images are kept in the existing `web-cache` volume and refreshed after 30 days. The icon cache and the compatibility cache for existing header-art URLs are each limited to 64 MB. A lookup that fails because Steam is busy or the server is offline is tried again after 15 minutes, and other failures after a day; cached artwork remains usable while the server is offline.
 
-To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game icons from Steam**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
+To turn artwork off and show initials instead, open the gear menu beside the PC name and choose **All settings** and clear **Show game icons from Steam, and arena pictures on The Finals page**. Nothing more is downloaded, and the choice applies to everyone who uses the dashboard. Anyone who can open the dashboard can change it. Turning it off does not delete cached files.
 
 To keep it off whatever is chosen on that page, set `GAME_ARTWORK=false` in `.env` and run `docker compose up -d`. This needs a `compose.yaml` from 0.9.0 or later; run the README’s install command again or replace the Compose file first.
+
+## The Finals
+
+The **The Finals** page shows which arena and mode each match of THE FINALS was played in, and how the PC did in each arena. It uses [finals.id](https://finals.id), which keeps a history of your matches. It is off until you add a key:
+
+1. Sign in to finals.id and make a personal API key. A personal key can only read your own matches.
+2. On the dashboard, open the gear menu beside the PC name, choose **All settings**, paste the key under **THE FINALS** and choose **Save**.
+
+The dashboard checks the key with finals.id, then reads your matches from this season and the one before. The first read takes a few seconds. After that it checks for new matches every 15 minutes, and when the page is opened.
+
+Each recording is paired with the finals.id round it covers. The Windows app starts a new recording for each game server, which in THE FINALS is one round, so a Ranked match is three recordings. A recording gets an arena only when at least 80% of it, or of the round, overlaps that round. Anything else is listed as an unclear match. It still counts everywhere else in the dashboard, and **Hide unclear matches** leaves it out of this page. That choice is saved in the browser.
+
+- **Arenas** are sorted by average FPS, weighted by time played. **+13% vs avg** compares an arena with your average across every arena shown. Arenas with fewer than 3 rounds are marked **Not much data**. The badges are the resolutions you played there; **Unknown** means recordings from Windows apps that didn't save the resolution.
+- The mode buttons, resolution list and date range filter the whole page, and choosing an arena filters the matches table.
+- The matches table has the same columns as **Matches**. Open a Ranked match to see its rounds, and choose a date to open the recording.
+- Placings, scores and the other players in a match are not read or kept.
+- The dashboard holds one key, so the page follows one player. If other people play THE FINALS on your other PCs, choose your PC in the sidebar: their recordings would otherwise show as unclear.
+
+The key is saved in the dashboard's data folder (the `web-cache` volume), readable only by the dashboard, and never sent back to a browser. **Remove the key** deletes it and the matches read from finals.id; recordings are not touched. Anyone who can open the dashboard can save or remove the key, but can't read it.
+
+Arena pictures come from [THE FINALS Wiki](https://www.thefinals.wiki) and are cached like [game artwork](#game-artwork), so they follow the same setting. Match data is from finals.id under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). PlayScope is not affiliated with Embark Studios or finals.id.
 
 ## GPU and CPU graphs
 

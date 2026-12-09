@@ -6,6 +6,14 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🏆 The Finals
+
+- The dashboard can show which arena and mode each match of THE FINALS was played in. Save a personal [finals.id](https://finals.id) API key on the **Settings** page and a **The Finals** page appears at the bottom of the menu.
+- The page pairs each recording with its finals.id round by time, then shows your FPS and 1% low per arena, fastest first, with the resolutions played as badges. It also shows FPS by mode and what is known about your last round.
+- Its matches table has the same columns as **Matches**. A Ranked match is one row that opens into its rounds. Recordings that don't line up with a single round are listed as unclear, and **Hide unclear matches** leaves them out.
+- Arena pictures come from THE FINALS Wiki. Like game icons, they are cached by the server and follow the **Game icons** setting.
+- The key stays on the server and is never shown again. PlayScope reads only your own matches, and **Remove the key** deletes it and everything read from finals.id.
+
 ### 🎛️ Tuning profiles
 
 - The Windows app now labels each match's graphics card tuning itself, as **Stock**, **OC**, **UV** or **OC + UV**, from the driver settings it reads when the match starts. The dashboard shows that label instead of working one out.

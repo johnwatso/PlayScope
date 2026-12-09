@@ -32,6 +32,7 @@ import stutters
 import recordings
 import artwork
 import display
+import finals
 
 
 def secret(name: str) -> str:
@@ -60,6 +61,9 @@ DATA = Path(os.environ.get("PLAYSCOPE_DATA_DIR", "/data"))
 ARTWORK_ALLOWED = os.environ.get("GAME_ARTWORK", "true").lower() not in ("false", "0", "no")
 ARTWORK = artwork.Cache(DATA / "artwork", enabled=ARTWORK_ALLOWED)
 ICONS = artwork.Cache(DATA / "artwork" / "icons", enabled=ARTWORK_ALLOWED, downloader=artwork.download_icon, url_prefix="/artwork/steam-icons")
+# THE FINALS page: matches from finals.id once a key is saved on the Settings page, and arena pictures when artwork is on.
+FINALS = finals.Finals(DATA / "finals")
+ARENAS = finals.ArenaArt(DATA / "artwork" / "arenas", enabled=lambda: ARTWORK.enabled)
 COMPRESSIBLE = ("application/json", "text/", "image/svg+xml")
 GZIPPED: dict[tuple[str, float], bytes] = {}  # static files, compressed once
 
@@ -1064,6 +1068,32 @@ def change_artwork(on: bool) -> None:
     ARTWORK.enabled = ICONS.enabled = on
 
 
+def finals_rounds(p) -> dict:
+    """THE FINALS recordings in the selected range, each with the arena, mode and match finals.id has for it."""
+    info = FINALS.info()
+    if not info["on"]:
+        return {**info, "rounds": [], "matches": {}}
+    FINALS.refresh_soon()
+    ms, choices = selection({**p, "kind": ["match"], "game": [""]})
+    rows, used = [], {}
+    for row in finals.pair([m for m in ms if finals.is_finals(m)], FINALS.matches()):
+        m, d = row["recording"], row["recording"].get("display") or {}
+        out = {"id": m["id"], "start": m["start"], "end": m["end"], "minutes": m.get("minutes"), "pc": m["pc"],
+               "fps": m.get("fps_avg"), "low": m.get("fps_1pct_low"), "latency": m.get("pm_pc_latency_ms_avg"),
+               "hotspot": m.get("gpu_hotspot_max"), "spikes": m.get("spikes"), "lost": m.get("lost_packets"),
+               "connection": m.get("connection"), "region": m.get("region"), "driver": m.get("gpu_driver"), "profile": m.get("profile"),
+               "res": f"{d['width']}×{d['height']}" if d.get("width") and d.get("height") else None}
+        r, fm = row.get("round"), row.get("match")
+        if r and r["map"]:
+            out.update(match=fm["id"], map=r["map"], arena=finals.slug(r["map"]), art=ARENAS.url(r["map"]), mode=r["mode"] or fm["mode"],
+                       twist=(r["twists"] or [None])[0], round_no=row["number"])
+            used[fm["id"]] = {"kind": fm["kind"], "mode": fm["mode"], "rounds": len(fm["rounds"]), "server": fm["server"]}
+        else:
+            out["unclear"] = row.get("unclear") or "finals.id has no arena for this round"
+        rows.append(out)
+    return {**choices, **info, "rounds": rows, "matches": used}
+
+
 def check_for_updates() -> None:
     """Asks GitHub once a day. It is sent nothing but the request, and nothing is installed."""
     while True:
@@ -1144,7 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_stranger(self.client_address[0]):
             return self.json({"error": "This dashboard only answers its own network."}, 403)
         path = urlparse(self.path).path
-        if path not in ("/api/updates", "/api/artwork", "/api/live/watch"):
+        if path not in ("/api/updates", "/api/artwork", "/api/live/watch", "/api/finals"):
             return self.json({"error": "The dashboard is read-only."}, 405)
         # Other websites can't send this type without asking first, and they are never told yes.
         if self.headers.get("Content-Type", "").partition(";")[0].strip() != "application/json":
@@ -1163,6 +1193,16 @@ class Handler(BaseHTTPRequestHandler):
             if not live_interest(pc, renew=True):
                 return self.json({"error": "Too many live viewers"}, 503)
             return self.json({"watching": True, "expires_in_s": WATCH_TTL})
+        if path == "/api/finals":
+            try:
+                if wanted.get("forget") is True:
+                    return self.json(FINALS.disconnect())
+                return self.json(FINALS.connect(wanted.get("key")))
+            except finals.FinalsError as e:
+                return self.json({"error": str(e)}, 400)
+            except OSError as e:
+                print("finals.id setting:", e, flush=True)
+                return self.json({"error": "The key couldn’t be saved. Check that the dashboard can write to its data folder."}, 500)
         if path == "/api/artwork":
             if not isinstance(wanted.get("on"), bool):
                 return self.json({"error": "Not a valid request"}, 400)
@@ -1189,6 +1229,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
+            if u.path.startswith("/artwork/finals/"):
+                found = ARENAS.read(u.path.removeprefix("/artwork/finals/"))
+                return self.send(200, found[0] if found else artwork.PLACEHOLDER, found[1] if found else "image/svg+xml",
+                                 "private, max-age=86400" if found else "private, max-age=5")
             if u.path.startswith(("/artwork/steam/", "/artwork/steam-icons/")):
                 icons = u.path.startswith("/artwork/steam-icons/")
                 cache = ICONS if icons else ARTWORK
@@ -1219,6 +1263,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({**version_info(), **updater_info()})
             elif u.path == "/api/artwork":
                 self.json(artwork_info())
+            elif u.path == "/api/finals/settings":
+                self.json(FINALS.info())
+            elif u.path == "/api/finals":
+                self.json(finals_rounds(p))
             elif u.path == "/api/connect":
                 self.json(connect_info())
             elif u.path == "/api/overview":
@@ -1287,6 +1335,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     regions.start_updates()
     load_artwork_setting()
+    FINALS.start()
     threading.Thread(target=warm_up, daemon=True).start()
     if UPDATE_CHECK and version_key(VERSION):
         threading.Thread(target=check_for_updates, daemon=True).start()

@@ -34,16 +34,44 @@ const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.vers
   : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
 /** Game artwork is a server setting, so it applies to every browser. GAME_ARTWORK=false on the server overrides it. */
 const artworkPanel = (a) => a.allowed
-  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game icons from Steam</label></p>
+  ? `<p><label class="check"><input type="checkbox" id="game-artwork"${a.on ? " checked" : ""}> Show game icons from Steam, and arena pictures on The Finals page</label></p>
     <p role="status" id="artwork-state" class="muted small">The server caches Steam’s square library-list icons, so browsers only contact this dashboard. When off, games show their initials and nothing is downloaded. This applies to everyone who uses this dashboard.</p>`
   : `<p>Game artwork is turned off on the server with <code>GAME_ARTWORK=false</code> in its <code>.env</code> file. Remove that line and run <code>docker compose up -d</code> to choose here instead.</p>`;
+/** THE FINALS page. The key stays on the server: the browser only ever sends it. */
+const finalsPanel = (f) => f.on
+  ? `<p>Connected to finals.id as <b>${esc(f.player)}</b>. ${f.syncing ? "Reading matches now." : f.synced ? `${plural(f.matches, "match", "matches")} read, last checked ${ago(f.synced)}.` : ""} See them on <a href="#/finals">The Finals</a>.</p>
+    ${f.error ? `<p class="note" role="alert">${esc(f.error)}</p>` : ""}
+    <p><button type="button" class="btn" id="finals-forget">Remove the key</button></p>
+    <p role="status" id="finals-state" class="muted small">Removing the key also deletes the matches read from finals.id. Your recordings are kept.</p>`
+  : `<p>Adds a page that shows the arena and mode of each match of THE FINALS, and your frame rate in each arena. PlayScope reads your matches from <a href="https://finals.id" target="_blank" rel="noopener">finals.id</a> and pairs them with recordings by time.</p>
+    <form id="finals-form" class="finals-form"><label for="finals-key">Personal finals.id API key</label><span><input type="password" id="finals-key" autocomplete="off" spellcheck="false" placeholder="ftk_…" required> <button type="submit" class="btn">Save</button></span></form>
+    <p role="status" id="finals-state" class="muted small">Make a personal key while signed in to finals.id. It is kept on this server, used only to read your own matches, and never shown again. Arena pictures come from THE FINALS Wiki when game icons are on.</p>`;
+function mountFinalsSettings() {
+  const say = (text) => { const el = document.getElementById("finals-state"); if (el) el.textContent = text; };
+  const send = async (body, busy) => {
+    busy.disabled = true;
+    say(body.key ? "Checking the key with finals.id…" : "Removing…");
+    try {
+      const r = await fetch("/api/finals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      showFinals(j);
+      await refresh();
+    } catch (e) { say(e.message || "That didn’t work."); if (busy.isConnected) busy.disabled = false; }
+  };
+  const form = document.getElementById("finals-form"), forget = document.getElementById("finals-forget");
+  if (form) form.onsubmit = (e) => { e.preventDefault(); send({ key: document.getElementById("finals-key").value }, form.querySelector("button")); };
+  if (forget) forget.onclick = () => send({ forget: true }, forget);
+}
 async function viewUpdates() {
-  const [u, a] = await Promise.all([api("/api/updates"), api("/api/artwork")]);
+  const [u, a, f] = await Promise.all([api("/api/updates"), api("/api/artwork"), api("/api/finals/settings")]);
   return {
     title: "Settings",
     html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
-      <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>`,
+      <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>
+      <h2 class="settings-head">THE FINALS</h2><section class="panel prose" id="finals-settings">${finalsPanel(f)}</section>`,
     mount() {
+      mountFinalsSettings();
       const art = document.getElementById("game-artwork");
       if (art) art.onchange = async () => {
         const state = document.getElementById("artwork-state");
@@ -110,5 +138,5 @@ async function viewHelp() {
     <p><b>No repeated issues:</b> no match reached 1% packet loss. <b>Watch:</b> loss was seen, but not enough to blame this server.</p>
     <p><b>Consider blocking</b> needs at least 5 matches and 30 minutes with a packet loss percentage, covering 80% of the time played there. Two-thirds of those matches must reach 1% loss, across 3 sessions. Other servers must also have done clearly better in the same sessions: at most 0.2% loss, at least 3 times less and 0.5 points lower, for the same game, tuning and driver within 90 minutes. That must hold in at least 2 sessions and two-thirds of those compared.</p>
     <p>Ping, lag spikes and FPS never lead to blocking advice, and PlayScope never blocks anything itself.</p>
-    <h2>Tuning profiles</h2><p>The Windows app reads the graphics card’s driver settings when a match starts and labels the match <b>Stock</b>, <b>OC</b>, <b>UV</b> or <b>OC + UV</b>. A lower voltage than the default is an undervolt (UV). A higher maximum GPU or memory frequency or power limit is an overclock (OC). This needs an AMD card and the AMD part of the installer. On NVIDIA cards only the power limit is recorded, so their matches are labelled only when it was raised or lowered; other matches have no profile. Matches from older Windows apps are labelled the same way from the settings they recorded; labels chosen by hand aren’t used. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p><h2>Image credits</h2><p>Country flags are <a href="https://github.com/twitter/twemoji/tree/v14.0.2">Twemoji</a> by Twitter and contributors, used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Game icons belong to their respective publishers and are cached from Steam.</p></article>`, mount() {} };
+    <h2>Tuning profiles</h2><p>The Windows app reads the graphics card’s driver settings when a match starts and labels the match <b>Stock</b>, <b>OC</b>, <b>UV</b> or <b>OC + UV</b>. A lower voltage than the default is an undervolt (UV). A higher maximum GPU or memory frequency or power limit is an overclock (OC). This needs an AMD card and the AMD part of the installer. On NVIDIA cards only the power limit is recorded, so their matches are labelled only when it was raised or lowered; other matches have no profile. Matches from older Windows apps are labelled the same way from the settings they recorded; labels chosen by hand aren’t used. The profile describes the graphics card only, and doesn’t mean the tuning is stable or faster.</p><h2>The Finals page</h2><p>Each recording is paired with the finals.id round it covers. The Windows app starts a new recording for each game server, which in THE FINALS is one round. A recording is labelled only when at least 80% of it, or of the round, overlaps that round. Anything else is an <b>unclear match</b>: the recording is still counted on every other page, and the switch on The Finals page hides it there. Arena averages are weighted by time played, and “+13% vs avg” compares an arena with your average across every arena shown.</p><h2>Image credits</h2><p>Country flags are <a href="https://github.com/twitter/twemoji/tree/v14.0.2">Twemoji</a> by Twitter and contributors, used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Game icons belong to their respective publishers and are cached from Steam.</p><p>On The Finals page, match data is from <a href="https://finals.id">Finals.ID</a> under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, and arena pictures are from <a href="https://www.thefinals.wiki">THE FINALS Wiki</a>. PlayScope is not affiliated with Embark Studios.</p></article>`, mount() {} };
 }

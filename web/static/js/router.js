@@ -2,7 +2,7 @@
 // Turns the address into a page, and starts everything once the page has loaded.
 
 // ---------- router ----------
-const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp };
+const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp, finals: viewFinals };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
@@ -133,6 +133,7 @@ async function start() {
   try { await loadPcs(); drawHeader(); } catch { drawHeader(true); }
   await route();
   pollLive();
+  api("/api/finals/settings").then(showFinals, () => {});
   api("/api/version").then((v) => { document.getElementById("version").innerHTML = versionNote(v); document.getElementById("release").innerHTML = versionTag(v); }, () => {});
 }
 if (typeof echarts !== "undefined") start(); // the tests load this file without a page

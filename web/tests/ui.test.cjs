@@ -467,3 +467,15 @@ test('the overview never shows a change without a second driver to compare with'
   const empty = run(`(state.compare.game = "G", comparisonPanel({context:[]}, "driver", ${sel}, null, null, [${sel}], false))`);
   assert.ok(empty.includes('Nothing to compare yet') && !empty.includes('<table'));
 });
+
+test('The Finals: rounds group into matches and resolution badges hide Unknown once one is known', () => {
+  const rows = '[{id:"r1",match:"m",start:10,minutes:10,fps:200,connection:"smooth",spikes:1,hotspot:80,res:"1920×1080"},{id:"r2",match:"m",start:20,minutes:30,fps:100,connection:"rough",spikes:2,hotspot:90},{id:"x",start:5,minutes:5,fps:50,unclear:"No finals.id round at this time"}]';
+  const groups = json(`finalsMatches(${rows}, {m:{kind:"ranked"}})`);
+  assert.deepEqual(groups.map((g) => [g.id, g.rounds.length, g.fps, g.spikes, g.hotspot, g.connection]), [['m', 2, 125, 3, 90, 'rough'], ['x', 1, 50, 0, null, null]]);
+  assert.equal(groups[0].info.kind, 'ranked');
+  const badges = run(`resBadges(${rows})`);
+  assert.ok(badges.includes('>1080p<') && !badges.includes('Unknown'));
+  assert.ok(run('resBadges([{minutes:1}])').includes('Unknown'));
+  assert.equal(run('resShort("3840×2160")'), '4K');
+  assert.equal(run('modeName("PowerShift")'), 'Power Shift');
+});
