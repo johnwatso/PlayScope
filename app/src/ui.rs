@@ -502,7 +502,7 @@ fn recordings_xml(bold: &str) -> String {
         <Border Class="card" CornerRadius="6" Padding="16,12">
           <VBox Spacing="8">
             <Label Text="Network share" TextSize="14"/>
-            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope runs as administrator, which may not see drives mapped without it: use the address if a drive letter isn't found." TextSize="12" Class="muted" Wrap="true"/>
+            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope opens it as you do in File Explorer, with the passwords you saved there." TextSize="12" Class="muted" Wrap="true"/>
             <HBox Spacing="8">
               <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1"/>
               <Button Text="Browse…" OnClicked="rec.dest.browse"/>

@@ -243,6 +243,88 @@ fn pc_name() -> String {
     if pc.trim().is_empty() { crate::push::computer_name() } else { pc.trim().to_string() }
 }
 
+/// The Recording Manager reads recordings and uses the share as the signed-in user, not as the administrator PlayScope
+/// runs as: Windows gives an administrator started at sign-in neither the user's saved network passwords nor their
+/// mapped drives. The user's own rights come from their desktop, File Explorer, in this Windows session, so PlayScope
+/// sees the share as File Explorer does and can't delete anything the user couldn't. Without File Explorer it works
+/// as itself.
+mod user {
+    use std::cell::Cell;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::{GetTokenInformation, ImpersonateLoggedOnUser, RevertToSelf, TokenElevation, TokenSessionId,
+        TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    thread_local! { static AS_USER: Cell<usize> = const { Cell::new(0) } }
+
+    fn info<T: Default>(token: HANDLE, class: i32) -> Option<T> {
+        let mut out = T::default();
+        let mut len = 0u32;
+        let ok = unsafe { GetTokenInformation(token, class, (&mut out as *mut T).cast(), std::mem::size_of::<T>() as u32, &mut len) };
+        (ok != 0).then_some(out)
+    }
+
+    /// A token of File Explorer in this Windows session that isn't elevated. The caller closes it.
+    fn desktop() -> Option<HANDLE> {
+        let mut own: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) } == 0 { return None }
+        let session: Option<u32> = info(own, TokenSessionId);
+        unsafe { CloseHandle(own) };
+        let session = session?;
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE { return None }
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        let mut ok = unsafe { Process32FirstW(snap, &mut e) };
+        while ok != 0 && found.is_none() {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case("explorer.exe") {
+                let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID) };
+                if !process.is_null() {
+                    let mut token: HANDLE = std::ptr::null_mut();
+                    if unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token) } != 0 {
+                        let elevated = info::<u32>(token, TokenElevation).map_or(true, |e| e != 0); // TOKEN_ELEVATION is one number
+                        if info::<u32>(token, TokenSessionId) == Some(session) && !elevated { found = Some(token) } else { unsafe { CloseHandle(token) }; }
+                    }
+                    unsafe { CloseHandle(process) };
+                }
+            }
+            ok = unsafe { Process32NextW(snap, &mut e) };
+        }
+        unsafe { CloseHandle(snap) };
+        found
+    }
+
+    /// Runs `f` as the signed-in user, or as PlayScope itself when their desktop can't be found.
+    pub fn run<T>(f: impl FnOnce() -> T) -> T {
+        if AS_USER.get() != 0 { return f() }
+        let Some(token) = desktop() else { return f() };
+        struct Back(HANDLE, bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                if self.1 { unsafe { RevertToSelf() }; AS_USER.set(0) }
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+        let on = unsafe { ImpersonateLoggedOnUser(token) } != 0;
+        if on { AS_USER.set(token as usize) }
+        let _back = Back(token, on);
+        f()
+    }
+
+    /// Runs `f` as PlayScope itself, for its own files in ProgramData, even inside `run`.
+    pub fn own(f: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        let token = AS_USER.get();
+        if token == 0 { return f() }
+        unsafe { RevertToSelf() };
+        let out = f();
+        unsafe { ImpersonateLoggedOnUser(token as HANDLE) };
+        out
+    }
+}
+
 /// Copying is done gently: Windows gives this thread's disk and processor use the lowest priority.
 fn background() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
@@ -251,7 +333,9 @@ fn background() {
 
 fn worker() {
     background();
-    let mut engine = Engine::new(Queue::load(&queue_path()));
+    let mut queue = Queue::load(&queue_path());
+    queue.save_with = user::own;
+    let mut engine = Engine::new(queue);
     let mut host = AppHost { settings: Settings::default(), view: Default::default(), limiter: recordings::Limiter::new(0), speed: 0.0,
         measured: None, shown: Instant::now(), asked: HashMap::new() };
     let mut scanned: Option<Instant> = None;
@@ -287,12 +371,12 @@ fn worker() {
         let wait = recordings::decide(&activity(), &settings, Instant::now());
         // Looking for recordings lists folders and nothing more, and even that waits while a match is on.
         if !matches!(wait, Some(Wait::Match)) && scanned.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
-            engine.scan(&settings, now_unix());
+            user::run(|| engine.scan(&settings, now_unix()));
             scanned = Some(Instant::now());
             view = base_view(&engine, true);
         }
         if pruned.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600)) {
-            engine.queue.prune(now_unix(), |p| p.exists());
+            user::run(|| engine.queue.prune(now_unix(), |p| p.exists()));
             let _ = engine.queue.save();
             pruned = Some(Instant::now());
         }
@@ -311,7 +395,7 @@ fn worker() {
         }
         host.view = view.clone();
         host.measured = None;
-        match engine.step(&settings, &mut host) {
+        match user::run(|| engine.step(&settings, &mut host)) {
             Outcome::Progress => { share = None; continue }
             Outcome::Paused => {}
             Outcome::NoShare(why) => {
@@ -538,7 +622,7 @@ fn test_share() {
     unsafe { Rwidget_set_enabled(widget_find(window(), "rec.test"), R_FALSE) }
     message(&format!("Testing {dest}…"));
     std::thread::spawn(move || {
-        let _ = tx.send(match recordings::test_share(&dest) {
+        let _ = tx.send(match user::run(|| recordings::test_share(&dest)) {
             Ok(()) => format!("{dest} works: PlayScope can write to it and read back what it wrote."),
             Err(e) => e,
         });

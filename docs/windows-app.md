@@ -106,7 +106,7 @@ Videos go straight from the PC to the share. They never pass through the dashboa
 ### Setting it up
 
 1. Under **Folders**, add the folders your recording program saves to. **Add found folder** lists the ones found on this PC: Radeon ReLive (where AMD Software says it saves, and `Videos\Radeon ReLive`), NVIDIA, the Xbox Game Bar's `Captures`, `Discord Clips` and each OBS profile's recording folder. Folders inside a source are included, apart from ReLive's `replay_cache` and `thumb_cache`.
-2. Enter the **Network share**, such as `\\NAS\Gameplay`, and choose **Test**. PlayScope writes a small file there, reads it back and deletes it, and says what went wrong if it can't. PlayScope runs as administrator, which may not see drives mapped without it, so use the address rather than a drive letter if the letter isn't found.
+2. Enter the **Network share**, such as `\\NAS\Gameplay` or a folder on a mapped drive, and choose **Test**. PlayScope writes a small file there, reads it back and deletes it, and says what went wrong if it can't. A folder that doesn't exist yet is made, as long as the folder it goes in exists.
 3. Choose the folder and file names, and what happens **After copying**, then **Save**.
 4. Turn on **Archive recordings to a network share**.
 
@@ -158,6 +158,8 @@ With **Delete it from this PC** under **After copying**, the original is deleted
 The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. **Open share** opens the share in File Explorer.
 
 PlayScope only reads the recording files. It doesn't connect to the recording program or the game.
+
+PlayScope runs as administrator, but the Recording Manager reads recordings and uses the share with your own Windows account, borrowed from File Explorer while you are signed in. So it opens the share as File Explorer does, with the passwords you saved there and your mapped drives, and it can't delete anything you couldn't. If the share asks for a password in File Explorer, tick **Remember my credentials**.
 
 ## Appearance
 

@@ -601,24 +601,33 @@ impl Item {
 }
 
 /// Every recording found, waiting, copied or deleted, saved after every change so a restart carries on.
-pub struct Queue { pub items: Vec<Item>, path: PathBuf }
+pub struct Queue {
+    pub items: Vec<Item>,
+    path: PathBuf,
+    /// Runs the save. The app uses it to write as itself while it works on the share as the signed-in user.
+    pub save_with: fn(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
+}
+
+fn plain(save: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> { save() }
 
 pub const QUEUE_HEADER: &str = "# PlayScope Recording Manager queue v1";
 
 impl Queue {
     pub fn load(path: &Path) -> Queue {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        Queue { items: text.lines().filter(|l| !l.starts_with('#')).filter_map(Item::parse).collect(), path: path.to_path_buf() }
+        Queue { items: text.lines().filter(|l| !l.starts_with('#')).filter_map(Item::parse).collect(), path: path.to_path_buf(), save_with: plain }
     }
     pub fn save(&self) -> std::io::Result<()> {
         let temp = self.path.with_extension("tmp");
-        let mut f = std::fs::File::create(&temp)?;
         let mut text = format!("{QUEUE_HEADER}\n");
         for i in &self.items { text += &i.line(); text.push('\n') }
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&temp, &self.path)
+        (self.save_with)(&mut || {
+            let mut f = std::fs::File::create(&temp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&temp, &self.path)
+        })
     }
     pub fn pending(&self) -> (usize, u64) {
         self.items.iter().filter(|i| i.stage.pending()).fold((0, 0), |(n, b), i| (n + 1, b + i.size - i.copied.min(i.size)))
@@ -696,9 +705,21 @@ pub fn not_in_use(p: &Path) -> bool {
 }
 
 /// The share can be reached and written to. Says why not in words to show.
+/// The share's folder, made if it doesn't exist yet but the folder it goes in does. A NAS that is off isn't
+/// mistaken for a missing folder.
+pub fn share_folder(root: &Path) -> std::io::Result<std::fs::Metadata> {
+    match std::fs::metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && root.parent().is_some_and(|p| p.is_dir()) => {
+            std::fs::create_dir(root)?;
+            std::fs::metadata(root)
+        }
+        other => other,
+    }
+}
+
 pub fn test_share(destination: &str) -> Result<(), String> {
     let root = Path::new(destination.trim());
-    match std::fs::metadata(root) {
+    match share_folder(root) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => return Err(format!("{} is a file, not a folder.", root.display())),
         Err(e) => return Err(share_error(destination, &e)),
@@ -714,9 +735,9 @@ pub fn share_error(destination: &str, e: &std::io::Error) -> String {
     let drive = path_kind(dest) == Some(PathKind::Drive) && dest.as_bytes().get(1) == Some(&b':');
     match (e.kind(), e.raw_os_error()) {
         (std::io::ErrorKind::PermissionDenied, _) | (_, Some(5)) | (_, Some(1326)) =>
-            format!("Windows refused access to {dest}. Save the share's user name and password in Credential Manager under Windows Credentials, then test again."),
+            format!("Windows refused access to {dest}. Check that you can open it in File Explorer on this PC, and if it asks for a password, tick Remember my credentials."),
         (std::io::ErrorKind::NotFound, _) | (_, Some(3)) | (_, Some(53)) | (_, Some(67)) if drive =>
-            format!("{dest} can't be found. PlayScope runs as administrator, and Windows doesn't show it drives mapped without. Use the share's network address instead, such as \\\\NAS\\Gameplay."),
+            format!("{dest} can't be found. Check that the drive is connected in File Explorer, or use the share's network address instead, such as \\\\NAS\\Gameplay."),
         (std::io::ErrorKind::NotFound, _) | (_, Some(3)) | (_, Some(53)) | (_, Some(67)) =>
             format!("{dest} can't be found. Check that the NAS is on and the share's name is right."),
         (_, Some(112)) | (_, Some(39)) | (_, Some(28)) => format!("{dest} is full."),
@@ -872,7 +893,7 @@ impl Engine {
             }
             _ => {}
         }
-        if let Err(e) = std::fs::metadata(root).and_then(|m| if m.is_dir() { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder")) }) {
+        if let Err(e) = share_folder(root).and_then(|m| if m.is_dir() { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder")) }) {
             return Outcome::NoShare(share_error(&settings.destination, &e))
         }
         if root.join(MARKER).exists() && item.source.ancestors().any(|a| a.join(MARKER).exists()) {
@@ -1240,14 +1261,28 @@ mod tests {
         let src = d.join("src");
         std::fs::create_dir_all(&src).unwrap();
         let (a, _) = recording(&src, "a.mp4", 100);
-        let s = settings(&src, &d.join("not-there"));
+        // The folder above it isn't there either, as when the NAS is off: nothing is made.
+        let off = d.join("nas-off").join("Gameplay");
+        let s = settings(&src, &off);
         let mut e = engine_with(&d, &[&a]);
         assert!(matches!(e.step(&s, &mut Test::open()), Outcome::NoShare(_)));
         assert_eq!(e.queue.items[0].stage, Stage::Waiting);
         assert_eq!(e.queue.items[0].attempts, 0);
-        assert!(a.exists());
-        assert!(test_share(&d.join("not-there").to_string_lossy()).is_err());
+        assert!(a.exists() && !d.join("nas-off").exists());
+        assert!(test_share(&off.to_string_lossy()).is_err());
         assert!(test_share(&src.to_string_lossy()).is_ok());
+        // A new folder on a share that is there is made, by the test and by copying.
+        assert!(test_share(&d.join("tested").to_string_lossy()).is_ok() && d.join("tested").is_dir());
+        let s = settings(&src, &d.join("new"));
+        while e.step(&s, &mut Test::open()) == Outcome::Progress {}
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        assert!(d.join("new").join(&e.queue.items[0].name).exists());
+        // Saving goes through the app's hook.
+        static SAVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        e.queue.save_with = |save| { SAVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); save() };
+        e.queue.save().unwrap();
+        assert_eq!(SAVED.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(Queue::load(&d.join("queue.tsv")).items.len(), 1);
         std::fs::remove_dir_all(d).unwrap();
     }
 
