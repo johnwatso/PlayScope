@@ -112,7 +112,7 @@ const ICONS = {
   thermal: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 9v9"/>',
   power: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   spike: '<path d="M2 18h6l4-13 4 13h6"/>',
-  settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/>',
+  settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>', // Lucide "settings" 1.89.0, see lucide-LICENSE.txt
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   lost: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM9.5 9.5l5 5M14.5 9.5l-5 5"/>',
   // Small icons for settings and comparisons, in the same 24×24 line style (after Lucide 1.88.0, see lucide-LICENSE.txt).

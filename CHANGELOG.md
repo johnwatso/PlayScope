@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎨 Icons
+
+- The dashboard's settings button in the header now uses Lucide's standard settings icon instead of a hand-drawn gear.
+
 ## 0.13.0 - 2026-12-09
 
 PlayScope 0.13.0 adds a page for THE FINALS with each match's arena and mode from finals.id, a Benchmarks page for 3DMark results, a redesigned Compare page that compares like-for-like, and tuning labels set by the Windows app itself.
