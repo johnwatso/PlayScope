@@ -481,17 +481,27 @@ fn recordings_xml(bold: &str) -> String {
     let manager = setting("Archive recordings to a network share",
         "Off until you turn it on. Recordings go straight from this PC to the share, never to the dashboard, and are copied, not moved, unless you choose otherwise below.",
         r#"<Checkbox Name="rec.enabled" Style="Switch" OnChanged="rec.enabled" Slot.VAlign="Center"/>"#);
-    let folders = r##"
+    let setup = format!(r##"
         <Border Class="card" CornerRadius="6" Padding="16,12">
           <VBox Spacing="8">
-            <Label Text="Where your recordings are saved" TextSize="14"/>
-            <Label Text="Radeon ReLive, NVIDIA, OBS or any folder. Folders inside it are included. A recording is copied once its program has finished writing it." TextSize="12" Class="muted" Wrap="true"/>
+            <Label Text="Network share" TextSize="14"/>
+            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope opens it as you do in File Explorer, with the passwords you saved there." TextSize="12" Class="muted" Wrap="true"/>
+            <HBox Spacing="8">
+              <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1" OnChanged="rec.preview"/>
+              <Button Text="Browse…" OnClicked="rec.dest.browse"/>
+              <Button Name="rec.test" Text="Test" OnClicked="rec.test"/>
+            </HBox>
+          </VBox>
+        </Border>
+        <Border Class="card" CornerRadius="6" Padding="16,12">
+          <VBox Spacing="8">
+            <Label Text="Recording folders" TextSize="14"/>
+            <Label Text="Where Radeon ReLive, NVIDIA, OBS and Discord save recordings on this PC are added for you. Folders inside them are included, and a recording is copied once its program has finished writing it." TextSize="12" Class="muted" Wrap="true"/>
             <ListView Name="rec.sources" Height="72"/>
             <HBox Spacing="8">
-              <TextInput Name="rec.source" Placeholder="C:\Users\you\Videos\Radeon ReLive" MaxLength="260" Height="34" Slot.Fill="1"/>
-              <Button Text="Browse…" OnClicked="rec.source.browse"/>
-              <Button Text="Add" OnClicked="rec.source.add"/>
+              <Label Name="rec.sources.none" Text="No recording folders found on this PC." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
               <Button Name="rec.source.remove" Text="Remove" OnClicked="rec.source.remove"/>
+              <Button Text="Add folder…" OnClicked="rec.source.browse"/>
             </HBox>
             <HBox Name="rec.found.row" Spacing="8">
               <ComboBox Name="rec.found" Selected="-1" Slot.Fill="1"/>
@@ -501,22 +511,17 @@ fn recordings_xml(bold: &str) -> String {
         </Border>
         <Border Class="card" CornerRadius="6" Padding="16,12">
           <VBox Spacing="8">
-            <Label Text="Network share" TextSize="14"/>
-            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope opens it as you do in File Explorer, with the passwords you saved there." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">
-              <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1"/>
-              <Button Text="Browse…" OnClicked="rec.dest.browse"/>
-              <Button Name="rec.test" Text="Test" OnClicked="rec.test"/>
+            <HBox Spacing="16">
+              <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center">
+                <Label Text="Names on the share" TextSize="14"/>
+                <Label Text="From what PlayScope recorded while the recording was made. Anything not known is left out." TextSize="12" Class="muted" Wrap="true"/>
+              </VBox>
+              <ComboBox Name="rec.naming" Items="By game and season|By game|By game, with their original names|Custom" Selected="0" OnChanged="rec.naming" Width="260" Slot.VAlign="Center"/>
             </HBox>
-          </VBox>
-        </Border>"##;
-    let names = format!(r##"
-        <Border Class="card" CornerRadius="6" Padding="16,12">
-          <VBox Spacing="8">
-            <Label Text="Folders and file names" TextSize="14"/>
-            <Label Text="Names in braces are filled in from what PlayScope recorded while the recording was made: {{Game}} {{Season}} {{Version}} {{Build}} {{Date}} {{Time}} {{Map}} {{Mode}} {{Driver}} {{GPU}} {{PC}} {{FPS}} {{Original}}. Anything not known is left out. Map and mode come from finals.id through your dashboard, for THE FINALS only." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">{folders}{file}</HBox>
-            {fallback}
+            <VBox Name="rec.custom" Spacing="8" Visibility="Collapsed">
+              <Label Text="Names in braces are filled in: {{Game}} {{Season}} {{Version}} {{Build}} {{Date}} {{Time}} {{Map}} {{Mode}} {{Driver}} {{GPU}} {{PC}} {{FPS}} {{Original}}. Map and mode come from finals.id through your dashboard, for THE FINALS only." TextSize="12" Class="muted" Wrap="true"/>
+              <HBox Spacing="8">{folders}{file}</HBox>
+            </VBox>
             <Border Class="raised" CornerRadius="6" Padding="12,8">
               <VBox Spacing="2">
                 <Label Text="Preview" TextSize="12" Class="muted"/>
@@ -526,40 +531,54 @@ fn recordings_xml(bold: &str) -> String {
             </Border>
           </VBox>
         </Border>
-        <Expander Name="rec.labels.box" Title="Seasons and versions" Expanded="false">
-          <VBox Spacing="8" Slot.Padding="8,8,8,8">
-            <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">
-              {lgame}{lkind}{lfrom}{lname}
-              <Button Text="Add" OnClicked="rec.label.add" Slot.VAlign="Bottom"/>
-            </HBox>
-            <ListView Name="rec.labels" Height="72"/>
-            <HBox Spacing="8"><Label Name="rec.labels.none" Text="None entered." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/><Button Name="rec.label.remove" Text="Remove" OnClicked="rec.label.remove"/></HBox>
-          </VBox>
-        </Expander>"##,
+        {after}"##,
         folders = field("Folders", r#"<TextInput Name="rec.folders" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
         file = field("File name", r#"<TextInput Name="rec.file" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
-        fallback = field("When the game isn't known, as for recordings made before PlayScope was installed", r#"<TextInput Name="rec.fallback" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
+        after = [
+            setting("After a recording is archived", "It is only deleted once its copy on the share has been compared with it byte for byte, and only while that copy is still there.",
+                r#"<ComboBox Name="rec.after" Items="Keep it on this PC|Delete it from this PC" Selected="0" OnChanged="rec.after" Width="220" Slot.VAlign="Center"/>"#),
+            format!(r#"<VBox Name="rec.days.row" Spacing="0">{}</VBox>"#, setting("Keep it on this PC for", "Days after it is archived, before it is deleted. 0 deletes it straight away.",
+                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.days" Decimals="0" Min="0" Max="3650" Value="7" Step="1" Width="110"/><Label Text="days" TextSize="13" Slot.VAlign="Center"/></HBox>"#)),
+        ].concat());
+    let more = format!(r##"
+        <Expander Name="rec.more" Title="More settings" Expanded="false">
+          <VBox Spacing="3" Slot.Padding="0,8,0,0">
+            {when}
+            <Border Class="card" CornerRadius="6" Padding="16,12">
+              <VBox Spacing="8">
+                <Label Text="When the game isn't known" TextSize="14"/>
+                <Label Text="Folders and name for recordings PlayScope can't match to a game, as for those made before it was installed. Names in braces work as in Custom." TextSize="12" Class="muted" Wrap="true"/>
+                <TextInput Name="rec.fallback" MaxLength="200" Height="34" OnChanged="rec.preview"/>
+              </VBox>
+            </Border>
+            <Border Class="card" CornerRadius="6" Padding="16,12">
+              <VBox Spacing="8">
+                <Label Text="Seasons and versions" TextSize="14"/>
+                <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="12" Class="muted" Wrap="true"/>
+                <HBox Spacing="8">
+                  {lgame}{lkind}{lfrom}{lname}
+                  <Button Text="Add" OnClicked="rec.label.add" Slot.VAlign="Bottom"/>
+                </HBox>
+                <ListView Name="rec.labels" Height="72"/>
+                <HBox Spacing="8"><Label Name="rec.labels.none" Text="None entered." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/><Button Name="rec.label.remove" Text="Remove" OnClicked="rec.label.remove"/></HBox>
+              </VBox>
+            </Border>
+          </VBox>
+        </Expander>"##,
+        when = [
+            setting("Wait after an online match", "Transfers pause as soon as a match starts and carry on from where they stopped. In menus and lobbies they run.",
+                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.cooldown" Decimals="0" Min="0" Max="60" Value="2" Step="1" Width="110"/><Label Text="minutes" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+            setting("Games whose matches PlayScope can't see", "Games added by their program, and Steam games set to play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.",
+                r#"<ComboBox Name="rec.undetected" Items="Wait until they close|Transfer anyway" Selected="0" Width="220" Slot.VAlign="Center"/>"#),
+            setting("Wait while any game is running", "Also in single-player games and menus.", r#"<Checkbox Name="rec.games" Style="Switch" Slot.VAlign="Center"/>"#),
+            setting("Speed limit", "Megabytes a second. 0 for none.",
+                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+        ].concat(),
         lgame = field("Game", r#"<TextInput Name="rec.label.game" Placeholder="The Finals" MaxLength="64" Height="34"/>"#),
         lkind = field("Kind", r#"<ComboBox Name="rec.label.kind" Items="Season|Version" Selected="0" Width="110"/>"#),
         lfrom = field("From", r#"<TextInput Name="rec.label.from" Placeholder="2026-09-10" MaxLength="10" Height="34" Width="120"/>"#),
         lname = field("Name", r#"<TextInput Name="rec.label.name" Placeholder="Season 12" MaxLength="64" Height="34"/>"#));
-    let after = [
-        setting("After a recording is archived", "It is only deleted once its copy on the share has been compared with it byte for byte, and only while that copy is still there.",
-            r#"<ComboBox Name="rec.after" Items="Keep it on this PC|Delete it from this PC" Selected="0" OnChanged="rec.after" Width="220" Slot.VAlign="Center"/>"#),
-        format!(r#"<VBox Name="rec.days.row" Spacing="0">{}</VBox>"#, setting("Keep it on this PC for", "Days after it is archived, before it is deleted. 0 deletes it straight away.",
-            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.days" Decimals="0" Min="0" Max="3650" Value="7" Step="1" Width="110"/><Label Text="days" TextSize="13" Slot.VAlign="Center"/></HBox>"#)),
-    ].concat();
-    let when = [
-        setting("Wait after an online match", "Transfers pause as soon as a match starts and carry on from where they stopped. In menus and lobbies they run.",
-            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.cooldown" Decimals="0" Min="0" Max="60" Value="2" Step="1" Width="110"/><Label Text="minutes" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
-        setting("Games whose matches PlayScope can't see", "Games added by their program, and Steam games set to play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.",
-            r#"<ComboBox Name="rec.undetected" Items="Wait until they close|Transfer anyway" Selected="0" Width="220" Slot.VAlign="Center"/>"#),
-        setting("Wait while any game is running", "Also in single-player games and menus.", r#"<Checkbox Name="rec.games" Style="Switch" Slot.VAlign="Center"/>"#),
-        setting("Speed limit", "Megabytes a second. 0 for none.",
-            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
-    ].concat();
-    let save = setting("Save these settings", "Folders, names and choices are used once saved. The switch at the top applies at once.",
+    let save = setting("Save these settings", "The share, folders, names and choices are used once saved. The switch at the top applies at once.",
         r#"<Button Text="Save" Style="Primary" OnClicked="rec.save" Slot.VAlign="Center"/>"#);
     format!(r##"
     <VBox Name="page.recordings" Spacing="0">
@@ -567,7 +586,8 @@ fn recordings_xml(bold: &str) -> String {
       <VBox Spacing="14" Slot.Padding="28,24,28,28">
        {heading}
        {status}
-       {manager}{folders}{names}{after}{when}
+       {manager}{setup}
+       {more}
        {save}
       </VBox>
      </ScrollBox>
@@ -576,8 +596,7 @@ fn recordings_xml(bold: &str) -> String {
      </Border>
     </VBox>"##,
         heading = heading("Recordings", "Archives your gameplay recordings to a network share, sorted by game, and only outside online matches.", bold),
-        manager = group("Recording Manager", &manager, bold), folders = group("Folders", folders, bold), names = group("Names", &names, bold),
-        after = group("After copying", &after, bold), when = group("When to transfer", &when, bold))
+        manager = group("Recording Manager", &manager, bold), setup = group("Set up", &setup, bold))
 }
 
 fn settings_xml(bold: &str) -> String {
@@ -860,6 +879,7 @@ pub fn show_recording_lists(window: Rid, sources: &[String], found: &[String], l
         for s in sources { Rlist_view_add_item(list, cstr(s).as_ptr()); }
         show(list, !sources.is_empty());
         show(widget_find(window, "rec.source.remove"), !sources.is_empty());
+        show(widget_find(window, "rec.sources.none"), sources.is_empty());
         let combo = widget_find(window, "rec.found");
         Rcombo_box_clear_items(combo);
         for f in found { Rcombo_box_add_item(combo, cstr(f).as_ptr()); }
@@ -876,6 +896,9 @@ pub fn show_recording_lists(window: Rid, sources: &[String], found: &[String], l
 
 /// The days to keep a recording only matter when it is deleted after.
 pub fn show_recording_days(window: Rid, shown: bool) { unsafe { show(widget_find(window, "rec.days.row"), shown) } }
+
+/// The template fields are shown only for Custom names.
+pub fn show_recording_custom(window: Rid, shown: bool) { unsafe { show(widget_find(window, "rec.custom"), shown) } }
 
 /// Where a recording would go with the names typed, and where one of a game that isn't known would.
 pub fn show_recording_preview(window: Rid, known: &str, unknown: &str) {

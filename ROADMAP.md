@@ -67,6 +67,7 @@ Find games from Xbox and Game Pass, Epic, GOG, EA and Battle.net by themselves, 
 The Windows app's [Recording Manager](docs/windows-app.md#recording-manager) archives recordings to a network share. Next:
 
 - **Game details from more places:** seasons and versions for more games found automatically, instead of entered by hand, from sources like finals.id is for THE FINALS.
+- **Save AMD Instant Replay at the end of each match:** when a match ends, PlayScope presses the **Save Instant Replay** shortcut set in AMD Software, so each match is saved as its own replay without pressing anything. The replay covers as much of the match as the replay length set in AMD Software. It would read the shortcut from AMD Software's settings, and could do the same for NVIDIA's Instant Replay and OBS's replay buffer.
 - **Recordings tied to their matches:** a small `.playscope.json` file next to each archived video, with the match it covers and its readings, so the dashboard can link a match to its video and the video can be matched up again after it is moved.
 - **Performance overlays on videos:** a copy of a recording with FPS, frame times and temperatures drawn over it, made with FFmpeg when you ask, never during a match. The original is always kept.
 - **Benchmark video comparisons:** two recordings of the same test side by side, with their readings, for comparing drivers or tuning.

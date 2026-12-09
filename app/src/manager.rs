@@ -440,13 +440,25 @@ fn combo(name: &str) -> i32 { unsafe { Rcombo_box_get_selected(widget_find(windo
 fn spin(name: &str) -> f64 { unsafe { Rspin_box_get_value(widget_find(window(), name)) } }
 fn message(m: &str) { ui::set_recordings_message(window(), m) }
 
+/// The names offered on the page: folders and file name for each choice but Custom, which is last.
+const NAMING: [(&str, &str); 3] = [(recordings::FOLDERS, recordings::FILE), ("{Game}", recordings::FILE), ("{Game}", "{Original}")];
+
+/// The folders and file name chosen: a choice's own, or what is typed under Custom.
+fn naming() -> (String, String) {
+    match usize::try_from(combo("rec.naming")).ok().and_then(|i| NAMING.get(i)) {
+        Some((folders, file)) => (folders.to_string(), file.to_string()),
+        None => (text("rec.folders").trim().to_string(), text("rec.file").trim().to_string()),
+    }
+}
+
 /// What the page says now, typed or not.
 fn form() -> Settings {
     let delete = combo("rec.after") == 1;
+    let (folders, file) = naming();
     Settings {
         enabled: unsafe { Rcheckbox_is_checked(widget_find(window(), "rec.enabled")) != 0 },
         sources: SOURCES.lock().unwrap().clone(), destination: text("rec.dest").trim().to_string(),
-        folders: text("rec.folders").trim().to_string(), file: text("rec.file").trim().to_string(), fallback: text("rec.fallback").trim().to_string(),
+        folders, file, fallback: text("rec.fallback").trim().to_string(),
         delete_after: delete.then(|| spin("rec.days").round().clamp(0.0, 3650.0) as u32),
         cooldown_secs: (spin("rec.cooldown").round().clamp(0.0, 60.0) * 60.0) as u64,
         undetected: if combo("rec.undetected") == 1 { recordings::Undetected::Transfer } else { recordings::Undetected::Wait },
@@ -478,13 +490,18 @@ fn relive_folder() -> Option<PathBuf> {
     (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
 }
 
+/// Folders recording programs save to on this PC, other than those in `sources`.
+fn found_sources(sources: &[String]) -> Vec<(String, PathBuf)> {
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
+    recordings::common_sources(&home, &appdata, relive_folder(), |p| p.is_dir()).into_iter()
+        .filter(|(_, p)| !sources.iter().any(|s| recordings::norm(s) == recordings::norm(&p.to_string_lossy()))).collect()
+}
+
 fn lists() {
     let sources = SOURCES.lock().unwrap().clone();
     let labels: Vec<String> = LABELS.lock().unwrap().iter().map(|l| l.text()).collect();
-    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
-    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
-    let found: Vec<(String, PathBuf)> = recordings::common_sources(&home, &appdata, relive_folder(), |p| p.is_dir()).into_iter()
-        .filter(|(_, p)| !sources.iter().any(|s| recordings::norm(s) == recordings::norm(&p.to_string_lossy()))).collect();
+    let found = found_sources(&sources);
     *FOUND.lock().unwrap() = found.iter().map(|f| f.1.clone()).collect();
     ui::show_recording_lists(window(), &sources, &found.iter().map(|(what, p)| format!("{what} · {}", p.display())).collect::<Vec<_>>(), &labels);
 }
@@ -493,7 +510,8 @@ fn lists() {
 pub fn fill_page() {
     let s = read_settings();
     FILLING.store(true, Ordering::Relaxed);
-    *SOURCES.lock().unwrap() = s.sources.clone();
+    // Until it is first set up, the recording folders found on this PC are filled in, and saved with the rest.
+    *SOURCES.lock().unwrap() = if s.sources.is_empty() && s.destination.is_empty() { found_sources(&[]).into_iter().map(|(_, p)| p.to_string_lossy().to_string()).collect() } else { s.sources.clone() };
     *LABELS.lock().unwrap() = s.labels.clone();
     let w = window();
     unsafe {
@@ -502,6 +520,9 @@ pub fn fill_page() {
         for (name, value) in [("rec.dest", &s.destination), ("rec.folders", &s.folders), ("rec.file", &s.file), ("rec.fallback", &s.fallback)] {
             Rtext_input_set_text(widget_find(w, name), cstr(value).as_ptr());
         }
+        let chosen = NAMING.iter().position(|(folders, file)| *folders == s.folders && *file == s.file).unwrap_or(NAMING.len());
+        Rcombo_box_set_selected(widget_find(w, "rec.naming"), chosen as i32);
+        ui::show_recording_custom(w, chosen == NAMING.len());
         Rcombo_box_set_selected(widget_find(w, "rec.after"), s.delete_after.is_some() as i32);
         Rspin_box_set_value(widget_find(w, "rec.days"), s.delete_after.unwrap_or(7) as f64);
         Rcombo_box_set_selected(widget_find(w, "rec.undetected"), (s.undetected == recordings::Undetected::Transfer) as i32);
@@ -548,6 +569,19 @@ fn switch() {
     }
 }
 
+/// Shows the template fields for Custom, starting from the choice made before, and the preview.
+fn naming_chosen() {
+    if FILLING.load(Ordering::Relaxed) { return }
+    let i = usize::try_from(combo("rec.naming")).unwrap_or(0);
+    if let Some((folders, file)) = NAMING.get(i) {
+        FILLING.store(true, Ordering::Relaxed);
+        for (name, value) in [("rec.folders", folders), ("rec.file", file)] { unsafe { Rtext_input_set_text(widget_find(window(), name), cstr(value).as_ptr()) } }
+        FILLING.store(false, Ordering::Relaxed);
+    }
+    ui::show_recording_custom(window(), i >= NAMING.len());
+    preview();
+}
+
 fn pick_folder(title: &str) -> Option<String> {
     let title = cstr(title);
     let desc = RFileDialogDesc { parent: window(), title: title.as_ptr(), directory: std::ptr::null(), file_name: std::ptr::null(), filters: std::ptr::null(),
@@ -560,7 +594,7 @@ fn pick_folder(title: &str) -> Option<String> {
 
 fn add_source(path: String) {
     let path = path.trim().trim_matches('"').trim_end_matches('\\').to_string();
-    if path.is_empty() { message("Enter or browse to the folder your recordings are saved in."); return }
+    if path.is_empty() { message("Choose the folder your recordings are saved in."); return }
     let mut list = SOURCES.lock().unwrap().clone();
     if list.iter().any(|s| recordings::norm(s) == recordings::norm(&path)) { message("That folder is already in the list."); return }
     if list.len() >= recordings::SOURCES { message("At most 20 folders can be added."); return }
@@ -568,7 +602,6 @@ fn add_source(path: String) {
     if let Err(e) = (Settings { enabled: false, sources: list.clone(), ..form() }).check() { message(&e); return }
     if !Path::new(&path).is_dir() { message(&format!("{path} isn't a folder on this PC.")); return }
     *SOURCES.lock().unwrap() = list;
-    unsafe { Rtext_input_set_text(widget_find(window(), "rec.source"), c"".as_ptr()) }
     lists();
     message("Added. Choose Save to use it.");
 }
@@ -640,7 +673,7 @@ pub fn bind_actions() {
     action_bind("rec.save", |_, _| save());
     action_bind("rec.test", |_, _| test_share());
     action_bind("rec.preview", |_, _| if !FILLING.load(Ordering::Relaxed) { preview() });
-    action_bind("rec.source.add", |_, _| add_source(text("rec.source")));
+    action_bind("rec.naming", |_, _| naming_chosen());
     action_bind("rec.source.browse", |_, _| if let Some(p) = pick_folder("Folder your recordings are saved in") { add_source(p) });
     action_bind("rec.source.remove", |_, _| remove_source());
     action_bind("rec.found.add", |_, _| {

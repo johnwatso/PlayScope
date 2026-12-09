@@ -126,6 +126,7 @@ fn main() {
             Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
         }
         Rcheckbox_set_checked(widget_find(window, "rec.enabled"), 1);
+        show_recording_days(window, false);
         show_recording_preview(window, r"A Ranked match of The Finals on Monaco: \\NAS\Gameplay\The Finals\Season 12\2026-12-09 - Monaco - Ranked - 21-42-08.mp4",
             r"A recording whose game isn't known: \\NAS\Gameplay\Other recordings\The Finals_replay_2026.12.09-21.42.mp4");
         let history = vec!["Today 21:58 · The Finals\\Season 12\\2026-12-09 - Monaco - Ranked - 21-42-08.mp4 · 1.4 GB".to_string(),
@@ -147,9 +148,16 @@ fn main() {
         Rcheckbox_set_checked(widget_find(window, "rec.enabled"), 0);
         save(window, &format!("{dir}/recordings-off.tga"));
         main.update_recordings(rec.clone());
-        Rexpander_set_expanded(widget_find(window, "rec.labels.box"), 1);
-        Rwidget_scroll_into_view(widget_find(window, "rec.labels"));
+        Rwidget_scroll_into_view(widget_find(window, "rec.naming"));
+        save(window, &format!("{dir}/recordings-setup.tga"));
+        Rcombo_box_set_selected(widget_find(window, "rec.naming"), 3);
+        show_recording_custom(window, true);
+        Rwidget_scroll_into_view(widget_find(window, "rec.preview"));
         save(window, &format!("{dir}/recordings-names.tga"));
+        Rexpander_set_expanded(widget_find(window, "rec.more"), 1);
+        for _ in 0..20 { Rwait_frame(0.02); }
+        Rwidget_scroll_into_view(widget_find(window, "rec.labels"));
+        save(window, &format!("{dir}/recordings-more.tga"));
         Rwidget_scroll_into_view(widget_find(window, "rec.limit"));
         set_recordings_message(window, "Saved.");
         save(window, &format!("{dir}/recordings-bottom.tga"));

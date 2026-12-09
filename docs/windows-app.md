@@ -105,16 +105,27 @@ Videos go straight from the PC to the share. They never pass through the dashboa
 
 ### Setting it up
 
-1. Under **Folders**, add the folders your recording program saves to. **Add found folder** lists the ones found on this PC: Radeon ReLive (where AMD Software says it saves, and `Videos\Radeon ReLive`), NVIDIA, the Xbox Game Bar's `Captures`, `Discord Clips` and each OBS profile's recording folder. Folders inside a source are included, apart from ReLive's `replay_cache` and `thumb_cache`.
-2. Enter the **Network share**, such as `\\NAS\Gameplay` or a folder on a mapped drive, and choose **Test**. PlayScope writes a small file there, reads it back and deletes it, and says what went wrong if it can't. A folder that doesn't exist yet is made, as long as the folder it goes in exists.
-3. Choose the folder and file names, and what happens **After copying**, then **Save**.
+Everything you need is under **Set up**. The rest is under **More settings**, and its defaults suit most people.
+
+1. Enter the **Network share**, such as `\\NAS\Gameplay` or a folder on a mapped drive, and choose **Test**. PlayScope writes a small file there, reads it back and deletes it, and says what went wrong if it can't. A folder that doesn't exist yet is made, as long as the folder it goes in exists.
+2. Check the **Recording folders**. Until you first save, the ones found on this PC are filled in: Radeon ReLive (where AMD Software says it saves, and `Videos\Radeon ReLive`), NVIDIA, the Xbox Game Bar's `Captures`, `Discord Clips` and each OBS profile's recording folder. **Add folder…** adds another, and **Add found folder** one found later. Folders inside a source are included, apart from ReLive's `replay_cache` and `thumb_cache`.
+3. Choose the **Names on the share** and what happens **After a recording is archived**, then **Save**.
 4. Turn on **Archive recordings to a network share**.
 
 A share can't be inside a source folder, or a source inside the share. PlayScope also leaves a hidden `.playscope-archive` file at the top of the share and never reads a folder that has one, so the archive is never copied into itself.
 
 ### Names
 
-Names are made from templates. Names in braces are filled in:
+**Names on the share** offers:
+
+| Choice | Folders | File name |
+| --- | --- | --- |
+| **By game and season** (at first) | `{Game}/{Season}` | `{Date} - {Map} - {Mode} - {Time}` |
+| **By game** | `{Game}` | `{Date} - {Map} - {Mode} - {Time}` |
+| **By game, with their original names** | `{Game}` | `{Original}` |
+| **Custom** | your own | your own |
+
+**Custom** shows the templates, starting from the choice before it. Names in braces are filled in:
 
 | Name | What it is |
 | --- | --- |
@@ -126,19 +137,19 @@ Names are made from templates. Names in braces are filled in:
 | `{Driver}`, `{GPU}`, `{FPS}`, `{PC}` | The graphics driver, card, average FPS and the name of this PC during the recording |
 | `{Original}` | The recording's own name, without its extension |
 
-The defaults are `{Game}/{Season}` for folders and `{Date} - {Map} - {Mode} - {Time}` for the file. **Preview** shows an example as you type.
+**Preview** shows an example as you choose or type.
 
 - Details are those recorded while the recording was made, not when it is copied. PlayScope keeps a short record of each match and play session in `recording-context.csv` for this.
 - Anything not known is left out, with the separators around it, so `{Date} - {Map} - {Time}` is `2026-12-09 - 21-42-10` without a map. A group in brackets with nothing known in it, such as `[{FPS} fps]`, is left out whole. Missing details never stop a recording being copied.
-- A recording whose game isn't known, such as one made before PlayScope was installed, uses the name under **When the game isn't known**, `Other recordings/{Original}` at first.
-- Under **Seasons and versions**, enter a game, **Season** or **Version**, the date it started and its name, such as `Season 12.2`. It applies to that game's recordings from that date until the next one you enter.
+- A recording whose game isn't known, such as one made before PlayScope was installed, uses the name under **More settings** › **When the game isn't known**, `Other recordings/{Original}` at first.
+- Under **More settings** › **Seasons and versions**, enter a game, **Season** or **Version**, the date it started and its name, such as `Season 12.2`. It applies to that game's recordings from that date until the next one you enter.
 - For THE FINALS, a recording waits up to an hour for the dashboard to read its round from finals.id, then is copied with what is known. Without a dashboard, or a finals.id key on it, there is no map or mode.
 - A name that is already taken on the share gets ` (2)`, ` (3)` and so on. Nothing on the share is ever replaced. If the same file is already there, it counts as archived.
 - Characters Windows doesn't allow in names are replaced, and each folder or file name is kept under 100 characters.
 
 ### When it copies
 
-Copying never happens during an online match, so it can't affect ping or frame rate:
+Copying never happens during an online match, so it can't affect ping or frame rate. The settings below are under **More settings**:
 
 - When a match starts, the transfer stops at once and waits. It carries on where it stopped, after **Wait after an online match** (2 minutes at first), unless another match starts.
 - In menus, lobbies and between matches, it copies.
@@ -153,7 +164,7 @@ A recording is copied once its program has finished it: it must have stopped cha
 
 Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry failed** tries again.
 
-With **Delete it from this PC** under **After copying**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy is still on the share at the same size. If the copy is missing, the original is kept and the page says so. The original is deleted for good, not moved to the Recycle Bin.
+With **Delete it from this PC** under **After a recording is archived**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy is still on the share at the same size. If the copy is missing, the original is kept and the page says so. The original is deleted for good, not moved to the Recycle Bin.
 
 The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. **Open share** opens the share in File Explorer.
 
