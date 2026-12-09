@@ -374,3 +374,60 @@ test('game charts mark the first recording of each new game version', () => {
   const rows = '[[1,0,0,2,"Not recorded"],[3,0,0,4,"2.21"],[5,0,0,6,"2.21"],[7,0,0,8,"Not recorded"],[9,0,0,10,"2.3"],[11,0,0,12,"2.21"]]';
   assert.deepEqual(json(`versionChanges(${rows})`), [{ index: 1, start: 3, version: '2.21' }, { index: 4, start: 9, version: '2.3' }, { index: 5, start: 11, version: '2.21' }]);
 });
+
+test('output resolutions are named only when they match a known mode exactly', () => {
+  assert.deepEqual(json('[[1920,1080],[2560,1440],[3840,2160],[3440,1440],[1280,720],[2560,1080],[5120,1440]].map(([w,h]) => resolutionName(w,h).label)'),
+    ['1080p', '1440p', '4K', 'UWQHD', '720p', 'UWFHD', 'DQHD']);
+  assert.equal(run('resolutionName(2048,1152).label'), '2048 × 1152');
+  assert.equal(run('resolutionName(1080,1920).label'), '1080 × 1920'); // portrait is not 1080p
+  assert.equal(run('resolutionName(null,1080)'), null);
+});
+test('output badges keep off, unknown and not recorded apart, and call the sync interval a request', () => {
+  const parts = (d) => json(`displayParts(${JSON.stringify(d)}).map((p) => [p[0], p[2], p[4]])`);
+  assert.deepEqual(parts({recorded:false}), [['none', 'Output not recorded', 'unknown']]);
+  const full = parts({recorded:true,width:2560,height:1440,refresh_hz:239.96,hdr:false,freesync_enabled:true,vsync:'off',mixed:false});
+  assert.deepEqual(full.map((p) => p[1]), ['1440p', '240 Hz', 'HDR off', 'FreeSync', 'VSync off']);
+  assert.equal(full[3][2], 'on');
+  assert.equal(full[2][2], 'off');
+  const unknown = parts({recorded:true,hdr:null,freesync_enabled:null,vsync:null,mixed:true});
+  assert.deepEqual(unknown.map((p) => p[1]), ['Resolution ?', '? Hz', 'HDR ?', 'VRR ?', 'VSync ?', 'Changed in play']);
+  assert.deepEqual(parts({recorded:true,freesync_supported:false,freesync_enabled:false})[3].slice(1), ['No FreeSync', 'off']);
+  assert.ok(run('displayParts({recorded:true,vsync:"off"})[4][3]').includes('requested'));
+  assert.ok(run('displayParts({recorded:true,width:1920,height:1080})[0][3]').includes('render at a different resolution'));
+  assert.ok(run('displayBadges({recorded:true,width:"<b>"})').indexOf('<b>') === -1);
+});
+test('comparison changes know which way is better and leave clocks and power unjudged', () => {
+  const c = (k, a, b) => json(`change(metric(${JSON.stringify(k)}), ${a}, ${b})`);
+  assert.equal(c('fps_avg', 110, 100).cls, 'better');
+  assert.equal(c('fps_1pct_low', 90, 100).cls, 'worse');
+  assert.equal(c('pc_latency_ms', 9, 10).cls, 'better');
+  assert.equal(c('stutter_per_hour', 12, 10).cls, 'worse');
+  for (const k of ['gpu_clock_avg', 'gpu_voltage_avg', 'gpu_power_avg']) assert.equal(c(k, 120, 100).cls, 'neutral');
+  assert.equal(c('fps_avg', 100.2, 100).cls, 'same');
+  assert.equal(c('fps_avg', null, 100), null);
+  assert.equal(c('fps_avg', 100, 0), null);
+  assert.equal(c('fps_avg', 105.2, 100).text, '+5.2%');
+});
+test('the driver shown in detail is never also the baseline', () => {
+  run('state.selected = {}; state.baseline = {}');
+  const rows = '[{name:"stock",last:1},{name:"uv",last:3},{name:"oc",last:2}]';
+  assert.deepEqual(json(`(() => { const r = ${rows}; const b = pickBaseline("profile", r, state.selected.profile); return [b.name, pickSelected("profile", r, b).name]; })()`), ['stock', 'uv']);
+  run('state.selected.profile = "stock"');
+  assert.deepEqual(json(`(() => { const r = ${rows}; const b = pickBaseline("profile", r, state.selected.profile); return [b.name, pickSelected("profile", r, b).name]; })()`), ['uv', 'stock']);
+  assert.equal(run('(() => { const r = [{name:"only",last:1}]; return pickSelected("driver", r, pickBaseline("driver", r)).name; })()'), 'only');
+});
+test('comparison notes flag different, changed and missing settings and thin data, and say so when they match', () => {
+  const row = (o) => ({ name: 'A', count: 10, minutes: 120, pcs: ['Desk'], stutter_per_hour: 1, displays: [{ key: 'k', recorded: true, width: 1, refresh_hz: 1, hdr: false, mixed: false }], ...o });
+  const notes = (a, b, by = 'driver') => json(`validity(${JSON.stringify(by)}, ${JSON.stringify(a)}, ${JSON.stringify(b)}).map((n) => n[1])`);
+  assert.deepEqual(notes(row(), row({ name: 'B' })), ['Same output settings']);
+  const differ = notes(row(), row({ name: 'B', count: 1, pcs: ['Desk', 'Den'], stutter_per_hour: null, displays: [{ key: 'j', recorded: true, width: 1, refresh_hz: 1, hdr: null, mixed: true }] }));
+  assert.deepEqual(differ, ['Output settings differ', 'Settings changed during play', 'Settings not fully recorded', 'Not much data', 'More than one PC', 'Stutters measured differently']);
+  assert.ok(!notes(row({ pcs: ['Desk'] }), row({ name: 'B', pcs: ['Den'] }), 'pc').includes('More than one PC'));
+});
+test('the overview never shows a change without a second driver to compare with', () => {
+  const sel = '{name:"26.11.1",count:2,minutes:40,first:1,last:2,pcs:["Desk"],displays:[],trend:[[1,100,80,60,"Not recorded","Desk"]],fps_avg:100}';
+  const html = run(`overview("driver", ${sel}, null, [${sel}])`);
+  assert.ok(!html.includes('class="chg') && html.includes('One recording so far'));
+  const empty = run(`(state.compare.game = "G", comparisonPanel("driver", ${sel}, null, [${sel}], false))`);
+  assert.ok(empty.includes('Nothing to compare yet') && !empty.includes('<table'));
+});

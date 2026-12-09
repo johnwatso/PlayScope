@@ -121,6 +121,32 @@ def config(m):
     return " · ".join(parts)
 
 
+# The V-Sync request reads as the game's requested sync interval, not the driver's effective setting.
+SYNC_STATES = (("Mixed", "mixed"), ("Off requested", "off"), ("On requested", "on"), ("Unknown", "unknown"))
+
+
+def describe(m):
+    """The same reading as config(), as fields the dashboard can draw. Unknown stays None, never off."""
+    d = m.get("display")
+    if not d:
+        return {"recorded": False}
+    request = d.get("vsync_request") or ""
+    out = {k: d.get(k) for k in ("width", "height", "refresh_hz", "hdr", "freesync_supported", "freesync_enabled",
+                                 "freesync_status", "vsync_request", "mixed", "limited")}
+    out.update(recorded=True, vsync=next((code for prefix, code in SYNC_STATES if request.startswith(prefix)), None),
+               vsync_partial="some requests unknown" in request)
+    return out
+
+
 def summary(matches):
-    configs = sorted({config(m) for m in matches})
-    return {"display_configs": configs}
+    """Each output configuration once, most played first, with how many recordings and minutes used it."""
+    groups = {}
+    for m in matches:
+        key = config(m)
+        g = groups.setdefault(key, {"key": key, **describe(m), "count": 0, "minutes": 0.0})
+        g["count"] += 1
+        g["minutes"] += float(m.get("minutes") or 0)
+    displays = sorted(groups.values(), key=lambda g: (-g["minutes"], -g["count"], g["key"]))
+    for g in displays:
+        g["minutes"] = round(g["minutes"], 1)
+    return {"display_configs": sorted(groups), "displays": displays}

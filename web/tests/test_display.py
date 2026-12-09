@@ -132,3 +132,28 @@ class DisplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescribeTests(unittest.TestCase):
+    def test_readings_for_badges_keep_unknown_and_the_sync_request_separate(self):
+        self.assertEqual(display.describe({}), {"recorded": False})
+        d = display.describe({"display": {"width": 3440, "height": 1440, "hdr": None, "vsync_request": "Off requested (interval 0); some requests unknown"}})
+        self.assertEqual((d["width"], d["height"], d["vsync"], d["vsync_partial"]), (3440, 1440, "off", True))
+        self.assertIsNone(d["hdr"])
+        self.assertIsNone(d["freesync_enabled"])
+        for text, code in (("Mixed on/off requests", "mixed"), ("On requested (interval ≥1)", "on"), ("Unknown to PresentMon", "unknown"), (None, None)):
+            self.assertEqual(display.describe({"display": {"vsync_request": text}})["vsync"], code)
+
+    def test_summary_lists_each_configuration_once_longest_played_first(self):
+        long = {"display": {"width": 2560, "height": 1440, "refresh_hz": 240}, "minutes": 30}
+        short = {"display": {"width": 1920, "height": 1080, "refresh_hz": 144}, "minutes": 5}
+        s = display.summary([short, long, {**long, "minutes": 10}, {"minutes": 1}])
+        self.assertEqual([(d.get("width"), d["count"], d["minutes"]) for d in s["displays"]], [(2560, 2, 40), (1920, 1, 5), (None, 1, 1)])
+        self.assertFalse(s["displays"][-1]["recorded"])
+        self.assertEqual(sorted(d["key"] for d in s["displays"]), s["display_configs"])
+
+    def test_comparison_sends_a_reading_for_each_output_option(self):
+        first = {**match(1000), "display": {"width": 2560, "height": 1440, "refresh_hz": 144, "hdr": False}}
+        data = server.comparison_data([first, match(2000)], "driver", {})
+        self.assertEqual(set(data["displays"]), set(data["options"]["display_config"]))
+        self.assertEqual(data["displays"]["Not recorded"], {"recorded": False})

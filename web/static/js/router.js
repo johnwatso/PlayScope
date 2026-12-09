@@ -15,6 +15,7 @@ async function route({ keepScroll = false } = {}) {
   void watchLive();
   if (!Object.hasOwn(VIEWS, page)) { location.replace(Object.hasOwn(MOVED, page) ? MOVED[page] : "#/"); return; }
   app.setAttribute("aria-busy", "true");
+  hideTip(); // its element is about to be replaced
   let view;
   try { view = await VIEWS[page](args); } catch (e) {
     view = { title: "Error", html: `<div class="note" role="alert"><p><b>This page couldn’t load.</b></p><p>${esc(e.message)}</p><p><button type="button" class="btn" id="retry">Try again</button></p></div>`, mount() { document.getElementById("retry").onclick = () => refresh(); } };

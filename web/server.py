@@ -527,7 +527,7 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
         row["icon_url"] = next((m["icon_url"] for m in sorted(g, key=lambda m: -m["start"]) if m.get("icon_url")), None)
         row["first"] = min(m["start"] for m in g)
         row["last"] = max(m["start"] for m in g)
-        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"], m.get("version") or NO_VERSION] for m in g]
+        row["trend"] = [[m["start"], m.get("fps_avg"), m.get("fps_1pct_low"), m["end"], m.get("version") or NO_VERSION, m.get("pc", DEFAULT_PC)] for m in g]
         row["versions"] = len({m.get("version") for m in g if m.get("version") not in (None, NO_VERSION)})
         out.append(row)
     return sorted(out, key=lambda r: -r["last"])
@@ -549,7 +549,9 @@ def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
     for r in rows:
         r["name"] = r[key]
         r["pcs"] = sorted({m.get("pc", DEFAULT_PC) for m in filtered if m["game"] == r["game"] and str(m.get(key, "")) == r[key]})
-    return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options}
+    # Option labels for the output filter, drawn from the same readings as each option's text.
+    displays = {m["display_config"]: display.describe(m) for m in ms}
+    return {"by": by, "rows": rows, "games": sorted({m["game"] for m in ms}), "options": options, "displays": displays}
 
 
 def columns(secs: list[dict]) -> dict[str, list]:

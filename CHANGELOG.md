@@ -18,6 +18,15 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The dashboard has a new **Benchmarks** page: each test's latest and best score, every run's score over time, and runs grouped by driver and tuning.
 - The Windows app no longer records 3DMark as a play session.
 
+### ⚖️ Compare page
+
+- The dashboard's **Compare** page is redesigned. One driver, tuning profile, PC or game version is shown in detail: average FPS, 1% and 0.1% lows and PC latency as large numbers, then stutters, slow seconds, GPU clock and voltage, and a chart with a point for each recording.
+- Beside it, a comparison panel sets it against a baseline you choose, with each change marked better or worse. Higher FPS and lower latency and stutters count as better; clocks, voltage and power are shown as different without a verdict. Bars compare every driver (or profile, PC, version) from zero; choose one to show it in detail.
+- Output settings are shown as small badges (resolution, refresh rate, HDR, FreeSync and the game's VSync request) instead of long text. Hover or focus a badge for the exact values. Unknown readings show as **?**, separately from off.
+- The large notes are replaced by short labels in the comparison panel, such as **Output settings differ**, **Settings changed during play**, **Not much data** and **More than one PC**, each explained when you hover or focus it.
+- With only one driver (or profile, PC, version) recorded, the page still shows all its numbers, and the panel says what is needed to compare.
+- GPU power, temperatures, fan speed, CPU power, stutter coverage and every output configuration are under **Captured settings & details**. The full table of every driver is under **Full table**.
+
 ### 📦 Release downloads
 
 - Releases no longer include a separate `playscope.exe`, `README.md`, `docker-image.txt` or `windows-dependencies.txt`. For the Windows app without the installer, use `playscope-windows-x64.zip`, which contains `playscope.exe` and the files it needs.

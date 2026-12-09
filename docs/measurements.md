@@ -91,7 +91,7 @@ PresentMon's click-to-photon figure covers mouse clicks, and its all-input figur
 
 A gap of 45 minutes starts a new session. Change this with `SESSION_GAP_MIN` on the server.
 
-**Compare** sets drivers, tuning profiles or PCs side by side for one game. Map, mode and graphics settings aren't recorded, so a difference isn't proof of a cause. Filter by region, profile or driver to keep conditions similar.
+**Compare** shows one driver, tuning profile, PC or game version for one game against a baseline you choose. Averages are weighted by recording length. Higher FPS and lower PC latency and stutter rates are marked better; GPU clock, voltage and power are only shown as different, because more or less isn't better on its own. Fewer than 3 recordings or 20 minutes is flagged as **Not much data**. Map, mode and graphics settings aren't recorded, so a difference isn't proof of a cause. Filter by region, profile or driver to keep conditions similar.
 
 ## Tuning profiles
 

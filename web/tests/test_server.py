@@ -61,7 +61,7 @@ class ComparisonTests(unittest.TestCase):
 
     def test_trend_includes_end_times_to_distinguish_long_matches_from_breaks(self):
         trend = server.grouped(self.matches, "game")[0]["trend"]
-        self.assertEqual(trend[0], [1000, 200, None, 1600, "Not recorded"])
+        self.assertEqual(trend[0], [1000, 200, None, 1600, "Not recorded", "Gaming PC"])
 
     def test_versions_show_the_program_files_version_and_the_steam_build_only_when_needed(self):
         ms = [{**match(1000)}, {**match(2000), "steam_build": 10}, {**match(3000), "game_version": "2.21", "steam_build": 11},
