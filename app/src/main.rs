@@ -19,9 +19,11 @@ mod agent;
 mod appearance;
 mod benchmarks;
 mod autostart;
+mod manager;
 mod overlay;
 mod perf;
 mod push;
+mod recordings;
 mod week;
 mod settings;
 mod ui;
@@ -340,6 +342,7 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
 }
 
 fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, interrupted: bool) {
+    manager::set_live(None);
     if m.secs == 0 || (m.secs < 60 && !interrupted) { return }
     let p = p.as_ref();
     // What the graphics driver was set to. The dashboard works out what it means.
@@ -365,6 +368,9 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
     use push::F::*;
     let region = m.server.parse::<std::net::SocketAddr>().ok().and_then(|a| region(&m.game, a.ip())).unwrap_or_default();
     let gpu = p.map(|p| p.info().get("gpu").cloned().unwrap_or_default()).unwrap_or_default();
+    // What Recording Manager names recordings made during it by.
+    manager::note_session(&recordings::Session { start: start_unix, end: start_unix + m.secs as i64, game: m.game.clone(), play: m.play, steam_app: m.steam_app,
+        version: m.game_version.clone().unwrap_or_default(), build: m.steam_build.map(|b| b.to_string()).unwrap_or_default(), driver: driver.clone(), gpu: gpu.clone(), fps });
     let profile = p.and_then(|p| perf::tuning_label(&p.info()));
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
@@ -497,6 +503,7 @@ fn prune_files() {
             let _ = std::fs::write(&p, t);
         }
     }
+    manager::prune_context();
 }
 
 fn recent_matches() -> Vec<week::Recent> {
@@ -629,6 +636,12 @@ fn start_recording(m: &week::Match, pid: u32, fps_reported: &mut Option<perf::Fp
     perf::Session::start(&exe_dir(), &data_dir(), pid, &label)
 }
 
+/// Recording Manager names a recording saved during a match or play session by what is known of it so far.
+fn note_live(m: &week::Match, start_unix: i64) {
+    manager::set_live(Some(recordings::Session { start: start_unix, end: start_unix, game: m.game.clone(), play: m.play, steam_app: m.steam_app,
+        version: m.game_version.clone().unwrap_or_default(), build: m.steam_build.map(|b| b.to_string()).unwrap_or_default(), ..Default::default() }));
+}
+
 /// Back to waiting, as after a match.
 fn reset_status(s: &mut Status) {
     let (error, push, on_screen) = (s.error, std::mem::take(&mut s.push), s.on_screen);
@@ -726,6 +739,8 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 if best.as_ref().map_or(true, |b| pkts > b.2) { best = Some((g, k, pkts)) }
             }
         }
+        // A game's traffic at a match's rate: a match may be starting, so Recording Manager stops before it is confirmed.
+        let busy = best.as_ref().is_some_and(|(_, _, pkts)| *pkts >= 20);
         let mut s = status.lock().unwrap();
         s.push = pusher().state.lock().unwrap().clone();
         for change in changes {
@@ -744,6 +759,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     note_version(&mut m, p.pid, &steam);
                     perf_s = Some(start_recording(&m, p.pid, &mut fps_reported, &mut screen));
                     start_unix = chrono::Utc::now().timestamp();
+                    note_live(&m, start_unix);
                     current = Some(m);
                     (streak, last_logged) = ((None, 0), None);
                     reset_status(&mut s);
@@ -760,6 +776,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             play_online = 0;
             if let Some(p) = play.now.take() { log_line(&format!("{:<17} play session ended for an online match", p.game)) }
             if let Some(m) = current.take() { if m.secs >= MIXED_SHORTEST { finish_match(m, perf_s.take(), start_unix) } }
+            manager::set_live(None);
             perf_s = None;
             mixed_quiet = None;
             reset_status(&mut s);
@@ -803,8 +820,9 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                         note_version(&mut m, k.pid, &steam);
                         probe.start(k.ip);
                         perf_s = Some(start_recording(&m, k.pid, &mut fps_reported, &mut screen));
-                        current = Some(m);
                         start_unix = chrono::Utc::now().timestamp();
+                        note_live(&m, start_unix);
+                        current = Some(m);
                         s.live = Some(ui::Live { event: "No lag spikes or lost packets so far".into(), ..Default::default() });
                     }
                     let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
@@ -855,6 +873,11 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             }
         }
         }
+        // Games recorded as play sessions by choice: their traffic isn't looked at, so their matches can't be seen.
+        let undetected = play.now.as_ref().filter(|p| !p.choice.starts_with("auto:")).map(|p| p.game.clone());
+        manager::set_activity(current.as_ref().is_some_and(|m| !m.play) || busy, s.game.clone().or_else(|| play.now.as_ref().map(|p| p.game.clone())), undetected);
+        let gpu = perf_s.as_ref().filter(|_| manager::live_needs_gpu()).map(|p| (p.driver(), p.info().get("gpu").cloned().unwrap_or_default())).filter(|g| !g.0.is_empty());
+        manager::update_live(chrono::Utc::now().timestamp(), gpu);
         drop(s); // starting PresentMon takes a moment
         // Between matches the last one stays open for a while, so look without adding to it.
         let recording = perf_s.as_ref().zip(current.as_ref()).map(|(p, m)| (m.game.as_str(), this_second.unwrap_or_else(|| { let (fps, sensors) = p.peek(); readings(fps, &sensors) })));
@@ -1438,7 +1461,7 @@ static PAGE_SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 fn open_page(page: ui::Page) {
     PAGE_WANTED.store(ui::Page::ALL.iter().position(|p| *p == page).unwrap_or(0) + 1, Ordering::Relaxed);
 }
-fn page_shown() -> ui::Page { ui::Page::ALL[PAGE_SHOWN.load(Ordering::Relaxed).min(2)] }
+fn page_shown() -> ui::Page { ui::Page::ALL[PAGE_SHOWN.load(Ordering::Relaxed).min(ui::Page::ALL.len() - 1)] }
 
 /// From the tray, or a link from the dashboard: Settings as saved, in front.
 fn show_settings() {
@@ -1640,6 +1663,7 @@ fn main() {
     let sampler_thread = std::thread::spawn(move || sampler(counts, sampler_status));
     start_heartbeat();
     watch_benchmarks();
+    manager::start();
 
     unsafe {
         if Rinit(R_BACKEND_VULKAN) == 0 { return } // no Vulkan driver
@@ -1706,12 +1730,14 @@ fn main() {
         action_bind("steam.reset", |_, _| reset_steam_game());
         action_bind("play.add_program", |_, _| add_program_game());
         action_bind("play.remove", |_, _| remove_play_game());
+        manager::bind_actions();
         if !exe_dir().join("PresentMon.exe").exists() {
             FPS_NOTICE.lock().unwrap().text = format!("FPS isn't being recorded. {}", perf::FpsProblem::Missing);
         }
         // The ZIP download has nothing to update itself with.
         if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
         load_settings_page();
+        manager::fill_page();
         if needs_setup() { Rwindow_show(window) }
 
         let mut shown: Option<(Status, bool, FpsNotice, Option<String>, settings::Form)> = None;
@@ -1725,11 +1751,13 @@ fn main() {
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_request();
+            manager::poll(&mut main_window);
             main_window.adapt();
             let wanted = PAGE_WANTED.swap(0, Ordering::Relaxed);
             if wanted > 0 {
                 // Settings as saved, unless something typed there still waits for Save.
                 if ui::Page::ALL[wanted - 1] == ui::Page::Settings && main_window.page() != ui::Page::Settings && !settings_draft() { load_settings_page() }
+                if ui::Page::ALL[wanted - 1] == ui::Page::Recordings && main_window.page() != ui::Page::Recordings && !manager::draft() { manager::fill_page() }
                 main_window.go(ui::Page::ALL[wanted - 1]);
                 PAGE_SHOWN.store(wanted - 1, Ordering::Relaxed);
             }

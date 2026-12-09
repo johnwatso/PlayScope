@@ -128,6 +128,53 @@ pub fn ask(dashboard: Option<Ask>) -> State {
     }), server)
 }
 
+// ---------- recording details, for the Recording Manager ----------
+
+/// What the dashboard knows about a recording of THE FINALS from finals.id: its round's arena, mode and season.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details { pub on: bool, pub map: Option<String>, pub mode: Option<String>, pub season: Option<String>, pub synced: Option<i64> }
+
+/// {on:bool, details:{map,mode,season}|null, synced:number|null}. Only short single-line names are taken.
+pub fn parse_details(body: &str) -> Option<Details> {
+    let json = Json::parse(body)?;
+    let Json::Bool(on) = *json.get("on")? else { return None };
+    let name = |v: Option<&Json>| match v { Some(Json::Str(s)) if !s.trim().is_empty() && s.chars().count() <= 60 && !s.chars().any(char::is_control) => Some(s.trim().to_string()), _ => None };
+    let d = json.get("details");
+    let synced = match json.get("synced") { Some(Json::Num(n)) if *n > 0.0 => Some(*n as i64), _ => None };
+    Some(Details { on, map: name(d.and_then(|d| d.get("map"))), mode: name(d.and_then(|d| d.get("mode"))), season: name(d.and_then(|d| d.get("season"))), synced })
+}
+
+/// Asks the dashboard at `origin` about a recording from `start` to `end` (unix seconds). None if it can't answer,
+/// as an old dashboard can't. Only the two times are sent.
+pub fn recording_details(origin: &str, start: i64, end: i64) -> Option<Details> {
+    let path = format!("/api/recording-details?start={start}&end={end}");
+    let body = match target(origin) {
+        Some((host, port)) => {
+            let addr = (host.as_str(), port).to_socket_addrs().ok()?.next()?;
+            let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+            let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
+            s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+            let mut raw = Vec::new();
+            s.take(64 << 10).read_to_end(&mut raw).ok()?;
+            let raw = String::from_utf8_lossy(&raw).to_string();
+            if raw.split(' ').nth(1)? != "200" { return None }
+            raw.split_once("\r\n\r\n")?.1.to_string()
+        }
+        None => get_https(&format!("{}{path}", https_url(origin, "", None)?.split_once("/api/")?.0))?,
+    };
+    parse_details(&body)
+}
+
+#[cfg(windows)]
+fn get_https(url: &str) -> Option<String> {
+    let how = crate::winhttp::Get { user_agent: "PlayScope", accept: "application/json", timeout: Duration::from_secs(4), max: 64 << 10, redirects: false };
+    let r = crate::winhttp::get(url, &how)?;
+    (r.status == 200).then(|| String::from_utf8_lossy(&r.body).to_string())
+}
+#[cfg(not(windows))]
+fn get_https(_: &str) -> Option<String> { None }
+
 /// Redirects aren't followed, and the body is cut at 64 KB.
 #[cfg(windows)]
 pub fn fetch_https(url: &str) -> Option<Reply> {
@@ -402,6 +449,20 @@ mod tests {
         let (port, got) = dashboard("HTTP/1.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n{\"error\": \"Not found\"}");
         assert_eq!(ask(Some((format!("http://127.0.0.1:{port}"), "PC".into(), None))), State::default());
         got.join().unwrap();
+    }
+
+    #[test]
+    fn asks_the_dashboard_about_a_recording_with_only_its_times() {
+        let (port, got) = dashboard("HTTP/1.0 200 OK\r\n\r\n{\"on\": true, \"details\": {\"map\": \"Monaco\", \"mode\": \"Ranked\", \"season\": \"Season 12\"}, \"synced\": 1765300000}");
+        let d = recording_details(&format!("http://127.0.0.1:{port}"), 1765290000, 1765290600).unwrap();
+        assert_eq!(d, Details { on: true, map: Some("Monaco".into()), mode: Some("Ranked".into()), season: Some("Season 12".into()), synced: Some(1765300000) });
+        assert!(got.join().unwrap().starts_with("GET /api/recording-details?start=1765290000&end=1765290600 HTTP/1.0\r\n"));
+        let (port, got) = dashboard("HTTP/1.0 404 Not Found\r\n\r\n{}");
+        assert_eq!(recording_details(&format!("http://127.0.0.1:{port}"), 1, 2), None);
+        got.join().unwrap();
+        assert_eq!(parse_details("{\"on\": false, \"details\": null, \"synced\": null}"), Some(Details::default()));
+        assert_eq!(parse_details("{\"on\": true, \"details\": {\"map\": \"a\\nb\", \"mode\": 3}}").unwrap().map, None);
+        assert_eq!(parse_details("[]"), None);
     }
 
     #[test]

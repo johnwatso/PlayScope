@@ -6,6 +6,16 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📼 Recording Manager
+
+- The Windows app has a new **Recordings** page that copies the videos saved by Radeon ReLive, NVIDIA, OBS or any folder to a network share, straight from the PC. It is off until you turn it on, and only copies until you choose to delete recordings from the PC.
+- Copying stops the moment an online match starts and carries on where it stopped two minutes after it ends. You can change the wait, set a speed limit, and choose what happens with games whose matches PlayScope can't see.
+- Each copy is checked against the original before it is given its name. An original is deleted only after that, after the number of days you choose, and only while its copy is still on the share. Nothing on the share is replaced: a name already taken gets a number.
+- Folder and file names are made from templates such as `{Game}/{Season}` and `{Date} - {Map} - {Mode} - {Time}`, with the game, version, driver and FPS recorded at the time. Seasons and versions can be entered by hand, and anything not known is left out of the name.
+- Recordings waiting to be copied are remembered across restarts, and the page shows progress, speed, what is waiting, what has been archived and the space freed.
+- The Windows app's pages are now on **Ctrl+1** to **Ctrl+4**, with **Settings** on **Ctrl+4**.
+- For THE FINALS, the dashboard tells the Windows app the arena, mode and season of the round a recording covers, so names can include them.
+
 ### 🎨 Icons
 
 - Every icon in the dashboard, in the menu, on the headline numbers, the settings button and the Compare page, now comes from the Lucide icon set instead of being drawn for PlayScope. The menu and close buttons use Lucide icons too, instead of the ☰ and × characters.

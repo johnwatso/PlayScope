@@ -1,0 +1,595 @@
+//! Recording Manager inside the app: the worker that archives recordings, what the recorder tells it about matches
+//! and sessions, and the Recordings page. The rules it follows are in recordings.rs, which tests on any computer.
+//! It reads nothing from games and adds nothing to them: matches are what the recorder already finds.
+use crate::appearance::Tone;
+use crate::recordings::{self, Activity, Engine, Item, LabelKind, Meta, Outcome, Queue, Session, Settings, Stage, Wait};
+use crate::{data_dir, log_line, ui};
+use raven::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub fn settings_path() -> PathBuf { data_dir().join("recordings.ini") }
+fn queue_path() -> PathBuf { data_dir().join("recordings-queue.txt") }
+fn context_path() -> PathBuf { data_dir().join("recording-context.csv") }
+
+/// THE FINALS on Steam, whose rounds finals.id knows the arena and mode of.
+const FINALS_APP: u32 = 2073850;
+
+fn now_unix() -> i64 { chrono::Utc::now().timestamp() }
+
+/// Unreadable for a moment, as while it is replaced, is the same as off: nothing is copied by mistake.
+pub fn read_settings() -> Settings {
+    std::fs::read_to_string(settings_path()).map(|t| Settings::parse(&t)).unwrap_or_default()
+}
+
+fn save_settings(s: &Settings) -> Result<(), String> {
+    s.check()?;
+    let path = settings_path();
+    let temp = path.with_extension("ini.tmp");
+    std::fs::write(&temp, s.serialize()).map_err(|e| format!("Could not save: {e}"))?;
+    std::fs::rename(&temp, &path).map_err(|e| format!("Could not save: {e}"))?;
+    ENABLED.store(s.enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+// ---------- from the recorder ----------
+
+static ACTIVITY: Mutex<Activity> = Mutex::new(Activity { match_active: false, match_ended: None, game: None, undetected: None });
+/// The match or play session being recorded now, for recordings saved while it goes on.
+static LIVE: Mutex<Option<Session>> = Mutex::new(None);
+
+/// Each second: whether an online match is on, the game running, and a game whose matches can't be seen.
+pub fn set_activity(match_active: bool, game: Option<String>, undetected: Option<String>) {
+    let mut a = ACTIVITY.lock().unwrap();
+    if a.match_active && !match_active { a.match_ended = Some(Instant::now()) }
+    (a.match_active, a.game, a.undetected) = (match_active, game, undetected);
+}
+
+pub fn set_live(s: Option<Session>) { *LIVE.lock().unwrap() = s }
+
+/// The live session goes on until `now`. `gpu` fills in the driver and card once the recorder knows them.
+pub fn update_live(now: i64, gpu: Option<(String, String)>) {
+    if let Some(s) = LIVE.lock().unwrap().as_mut() {
+        s.end = now;
+        if let Some((driver, card)) = gpu { (s.driver, s.gpu) = (driver, card) }
+    }
+}
+
+/// Whether the live session still lacks its driver and card, so the recorder only looks while it does.
+pub fn live_needs_gpu() -> bool { LIVE.lock().unwrap().as_ref().is_some_and(|s| s.driver.is_empty()) }
+
+/// A finished match or play session, kept for a year to name the recordings made during it.
+pub fn note_session(s: &Session) {
+    use std::io::Write;
+    let path = context_path();
+    let new = !path.exists();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if new { let _ = writeln!(f, "{}", recordings::CONTEXT_HEADER); }
+        let _ = writeln!(f, "{}", s.row());
+    }
+}
+
+pub fn prune_context() {
+    let Ok(text) = std::fs::read_to_string(context_path()) else { return };
+    let cutoff = now_unix() - 400 * 86400;
+    let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with(|c: char| c.is_ascii_digit()) || l.split(',').next().and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| t >= cutoff)).collect();
+    if kept.len() != text.lines().count() { let _ = std::fs::write(context_path(), kept.join("\n") + "\n"); }
+}
+
+fn sessions() -> Vec<Session> {
+    let mut all = Session::parse_all(&std::fs::read_to_string(context_path()).unwrap_or_default());
+    if let Some(live) = LIVE.lock().unwrap().clone() { all.push(live) }
+    all
+}
+
+// ---------- the worker ----------
+
+/// Turned off: a transfer under way stops at its next piece.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static RETRY: AtomicBool = AtomicBool::new(false);
+/// What the Recordings page shows. Written by the worker, also during a transfer.
+static STATE: Mutex<Option<ui::Recordings>> = Mutex::new(None);
+
+pub fn start() {
+    ENABLED.store(read_settings().enabled, Ordering::Relaxed);
+    std::thread::spawn(worker);
+}
+
+fn activity() -> Activity { ACTIVITY.lock().unwrap().clone() }
+
+/// What the page shows of the queue: how many wait and how big, how many are archived, what was freed, the history.
+fn base_view(engine: &Engine, on: bool) -> ui::Recordings {
+    let q = &engine.queue;
+    let (n, bytes) = q.pending();
+    let archived = q.items.iter().filter(|i| matches!(i.stage, Stage::Archived | Stage::Deleted)).count();
+    let failed: Vec<&Item> = q.items.iter().filter(|i| i.stage == Stage::Failed).collect();
+    let mut done: Vec<&Item> = q.items.iter().filter(|i| matches!(i.stage, Stage::Archived | Stage::Deleted)).collect();
+    done.sort_by_key(|i| -i.archived_at);
+    let mut history: Vec<String> = failed.iter().map(|i| format!("Not archived · {} · {}", file_name(&i.source), i.error)).collect();
+    history.extend(done.iter().take(40).map(|i| {
+        let at = chrono::DateTime::from_timestamp(i.archived_at, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+        let note = if i.stage == Stage::Deleted { " · deleted from this PC".to_string() } else if !i.error.is_empty() { format!(" · {}", i.error) } else { String::new() };
+        format!("{} · {} · {}{note}", crate::when(&at), i.name.display(), recordings::size_text(i.size))
+    }));
+    let problem = match failed.len() {
+        0 => q.items.iter().find(|i| i.stage == Stage::Archived && !i.error.is_empty()).map(|i| format!("{}: {}", file_name(&i.source), i.error)),
+        1 => Some(format!("1 recording couldn't be archived. {} Retry failed tries it again.", failed[0].error)),
+        n => Some(format!("{n} recordings couldn't be archived. The last said: {} Retry failed tries them again.", failed[failed.len() - 1].error)),
+    };
+    ui::Recordings {
+        on, history, failed: failed.len(), problem: problem.filter(|_| on),
+        pending: n.to_string(), pending_label: if n == 0 { "Waiting".into() } else { format!("Waiting · {}", recordings::size_text(bytes)) },
+        archived: archived.to_string(), reclaimed: recordings::size_text(q.reclaimed()), ..Default::default()
+    }
+}
+
+fn file_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }
+
+fn publish(view: ui::Recordings) { *STATE.lock().unwrap() = Some(view) }
+
+/// What a transfer asks of the app: whether it may go on, what to name a recording by, and where to show progress.
+struct AppHost {
+    settings: Settings,
+    view: ui::Recordings,
+    limiter: recordings::Limiter,
+    /// Bytes a second, smoothed, and when the speed was last worked out.
+    speed: f64,
+    measured: Option<(Instant, u64)>,
+    shown: Instant,
+    /// What the dashboard said about a recording, and when it was asked.
+    asked: HashMap<PathBuf, (Instant, Option<crate::agent::Details>)>,
+}
+
+impl AppHost {
+    fn show(&mut self, item: &Item, done: u64, verifying: bool) {
+        let now = Instant::now();
+        if let Some((at, before)) = self.measured {
+            let secs = now.duration_since(at).as_secs_f64();
+            if secs >= 0.5 && done >= before {
+                let rate = (done - before) as f64 / secs;
+                self.speed = if self.speed == 0.0 { rate } else { self.speed * 0.7 + rate * 0.3 };
+                self.measured = Some((now, done));
+            }
+        } else { self.measured = Some((now, done)) }
+        if now.duration_since(self.shown) < Duration::from_millis(250) && done < item.size { return }
+        self.shown = now;
+        let name = if item.name.as_os_str().is_empty() { file_name(&item.source) } else { item.name.display().to_string() };
+        let speed = if self.speed > 0.0 { format!(" · {}/s", recordings::size_text(self.speed as u64)) } else { String::new() };
+        let (title, how) = if verifying { ("Verifying recording", "checked") } else { ("Transferring recordings", "") };
+        self.view.title = title.into();
+        self.view.tone = Tone::Good;
+        self.view.detail = if verifying { "Its copy on the share is compared with it byte for byte before it counts as archived.".into() }
+            else { format!("To {}. Transfers pause as soon as an online match starts.", self.settings.destination.trim()) };
+        let amount = format!("{} of {}{}{speed}", recordings::size_text(done), recordings::size_text(item.size), if how.is_empty() { String::new() } else { format!(" {how}") });
+        self.view.transfer = Some((name, if item.size == 0 { 1.0 } else { done as f32 / item.size as f32 }, amount));
+        publish(self.view.clone());
+    }
+
+    /// THE FINALS' arena, mode and season from finals.id, through the dashboard. None: wait for them.
+    fn finals(&mut self, item: &Item) -> Option<Option<crate::agent::Details>> {
+        let Some(origin) = crate::saved_settings().dashboard_url() else { return Some(None) };
+        let cached = self.asked.get(&item.source).filter(|(at, _)| at.elapsed() < Duration::from_secs(120)).map(|(_, d)| d.clone());
+        let answer = match cached {
+            Some(d) => d,
+            None => {
+                let d = crate::agent::recording_details(&origin, item.created, item.modified);
+                self.asked.insert(item.source.clone(), (Instant::now(), d.clone()));
+                d
+            }
+        };
+        // finals.id may not have the round yet: wait for a while after the recording, until the dashboard has checked since.
+        let fresh = now_unix() - item.modified < 3600;
+        let unchecked = answer.as_ref().is_some_and(|d| d.on && d.map.is_none() && d.synced.map_or(true, |s| s < item.modified + 600));
+        if fresh && unchecked { return None }
+        Some(answer)
+    }
+}
+
+impl recordings::Host for AppHost {
+    fn allowed(&mut self) -> bool {
+        ENABLED.load(Ordering::Relaxed) && !crate::updates::QUIT.load(Ordering::Relaxed)
+            && recordings::decide(&activity(), &self.settings, Instant::now()).is_none()
+    }
+
+    fn meta(&mut self, item: &Item) -> Option<(Meta, bool)> {
+        let all = sessions();
+        let session = recordings::associate(&all, item.created, item.modified).cloned();
+        let game = session.as_ref().map(|s| s.game.clone()).filter(|g| !g.is_empty()).or_else(|| {
+            let folder = item.game_folder(&self.settings.sources)?;
+            let known: Vec<&str> = all.iter().map(|s| s.game.as_str()).filter(|g| !g.is_empty()).collect();
+            Some(recordings::spelled_like(&folder, &known))
+        });
+        let local = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|t| t.with_timezone(&chrono::Local));
+        let made = local(if item.created > 0 { item.created } else { item.modified });
+        let date = made.map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        let s = session.clone().unwrap_or_default();
+        let g = game.clone().unwrap_or_default();
+        let mut meta = Meta {
+            game: g.clone(), date: date.clone(), time: made.map(|t| t.format("%H-%M-%S").to_string()).unwrap_or_default(),
+            version: self.settings.label(&g, LabelKind::Version, &date).map(String::from).unwrap_or(s.version.clone()),
+            season: self.settings.label(&g, LabelKind::Season, &date).unwrap_or_default().to_string(),
+            build: s.build.clone(), driver: s.driver.clone(), gpu: s.gpu.clone(), fps: s.fps.map(|f| format!("{f:.0}")).unwrap_or_default(),
+            pc: pc_name(), original: item.source.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), ..Default::default()
+        };
+        let template = format!("{}{}", self.settings.folders, self.settings.file).to_lowercase();
+        let wants = ["{map}", "{mode}", "{season}"].iter().any(|v| template.contains(v));
+        let finals = s.steam_app == Some(FINALS_APP) || g.eq_ignore_ascii_case("The Finals");
+        if wants && finals && session.as_ref().is_some_and(|s| !s.play) {
+            if let Some(d) = self.finals(item)?.filter(|d| d.on) {
+                meta.map = d.map.unwrap_or_default();
+                meta.mode = d.mode.unwrap_or_default();
+                if meta.season.is_empty() { meta.season = d.season.unwrap_or_default() }
+            }
+        }
+        Some((meta, game.is_some()))
+    }
+
+    fn sent(&mut self, item: &Item, done: u64, bytes: u64) {
+        let wait = self.limiter.after(bytes, Instant::now());
+        if !wait.is_zero() { std::thread::sleep(wait) }
+        self.show(item, done, false);
+    }
+
+    fn checking(&mut self, item: &Item, done: u64) { self.show(item, done, true) }
+
+    fn now(&self) -> i64 { now_unix() }
+}
+
+fn pc_name() -> String {
+    let pc = crate::saved_settings().pc;
+    if pc.trim().is_empty() { crate::push::computer_name() } else { pc.trim().to_string() }
+}
+
+/// Copying is done gently: Windows gives this thread's disk and processor use the lowest priority.
+fn background() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
+}
+
+fn worker() {
+    background();
+    let mut engine = Engine::new(Queue::load(&queue_path()));
+    let mut host = AppHost { settings: Settings::default(), view: Default::default(), limiter: recordings::Limiter::new(0), speed: 0.0,
+        measured: None, shown: Instant::now(), asked: HashMap::new() };
+    let mut scanned: Option<Instant> = None;
+    let mut pruned: Option<Instant> = None;
+    let mut share: Option<(Instant, String)> = None; // can't be reached: when to try again, and why
+    let mut logged = String::new();
+    let mut log = |line: String| if line != logged { log_line(&format!("Recording Manager: {line}")); logged = line };
+    loop {
+        let settings = read_settings();
+        ENABLED.store(settings.enabled, Ordering::Relaxed);
+        if settings.limit_mbps != host.settings.limit_mbps { host.limiter = recordings::Limiter::new(settings.limit_mbps) }
+        host.settings = settings.clone();
+        if RETRY.swap(false, Ordering::Relaxed) {
+            let n = engine.queue.retry_failed();
+            let _ = engine.queue.save();
+            share = None;
+            if n > 0 { log(format!("trying {n} failed recordings again")) }
+        }
+        let mut view = base_view(&engine, settings.enabled);
+        if !settings.enabled {
+            view.title = "Recording Manager is off".into();
+            view.detail = "Turn it on below to archive your recordings to a network share. Until then nothing is copied or deleted.".into();
+            publish(view);
+            std::thread::sleep(Duration::from_secs(1));
+            continue
+        }
+        if let Err(e) = settings.check() {
+            (view.title, view.detail, view.tone) = ("Check the settings below".into(), e, Tone::Bad);
+            publish(view);
+            std::thread::sleep(Duration::from_secs(2));
+            continue
+        }
+        let wait = recordings::decide(&activity(), &settings, Instant::now());
+        // Looking for recordings lists folders and nothing more, and even that waits while a match is on.
+        if !matches!(wait, Some(Wait::Match)) && scanned.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
+            engine.scan(&settings, now_unix());
+            scanned = Some(Instant::now());
+            view = base_view(&engine, true);
+        }
+        if pruned.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600)) {
+            engine.queue.prune(now_unix(), |p| p.exists());
+            let _ = engine.queue.save();
+            pruned = Some(Instant::now());
+        }
+        if let Some(w) = wait {
+            (view.title, view.detail, view.tone) = if engine.queue.pending().0 > 0 { (w.text(), w.detail().into(), if w == Wait::Match { Tone::Warn } else { Tone::Quiet }) }
+                else { ("All recordings archived".into(), "New recordings are looked for outside online matches.".into(), Tone::Good) };
+            publish(view);
+            std::thread::sleep(Duration::from_secs(1));
+            continue
+        }
+        if let Some((_, why)) = share.as_ref().filter(|(at, _)| *at > Instant::now()) {
+            (view.title, view.detail, view.tone) = ("Waiting for network share".into(), format!("{why} PlayScope tries again every minute. Nothing is lost meanwhile."), Tone::Bad);
+            publish(view);
+            std::thread::sleep(Duration::from_secs(1));
+            continue
+        }
+        host.view = view.clone();
+        host.measured = None;
+        match engine.step(&settings, &mut host) {
+            Outcome::Progress => { share = None; continue }
+            Outcome::Paused => {}
+            Outcome::NoShare(why) => {
+                log(format!("can't reach the share: {why}"));
+                share = Some((Instant::now() + Duration::from_secs(60), why));
+            }
+            Outcome::Later | Outcome::Idle => {
+                share = None;
+                let view = base_view(&engine, true);
+                let (n, _) = engine.queue.pending();
+                let soon = engine.queue.items.iter().filter(|i| i.stage.pending()).min_by_key(|i| i.retry_at);
+                let (title, detail, tone) = match soon {
+                    None => ("All recordings archived".into(), "New recordings are found within a minute of being saved, and archived outside online matches.".into(), Tone::Good),
+                    Some(i) if !i.error.is_empty() => ("Trying again soon".into(), format!("{}: {}", file_name(&i.source), i.error), Tone::Warn),
+                    Some(_) => ("Waiting for match details".into(), format!("finals.id hasn't got the arena and mode of {} yet. {} archived once it has, or after an hour without them.", if n == 1 { "a recording" } else { "some recordings" }, if n == 1 { "It is" } else { "They are" }), Tone::Quiet),
+                };
+                publish(ui::Recordings { title, detail, tone, ..view });
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+// ---------- the Recordings page ----------
+
+/// The folders and seasons as listed on the page, saved with the rest.
+static SOURCES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LABELS: Mutex<Vec<recordings::Label>> = Mutex::new(Vec::new());
+static FOUND: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static FILLING: AtomicBool = AtomicBool::new(false);
+static TEST: Mutex<Option<std::sync::mpsc::Receiver<String>>> = Mutex::new(None);
+
+fn window() -> Rid { crate::settings_window() }
+fn text(name: &str) -> String {
+    unsafe {
+        let ptr = Rtext_input_get_text(widget_find(window(), name));
+        if ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+    }
+}
+fn combo(name: &str) -> i32 { unsafe { Rcombo_box_get_selected(widget_find(window(), name)) } }
+fn spin(name: &str) -> f64 { unsafe { Rspin_box_get_value(widget_find(window(), name)) } }
+fn message(m: &str) { ui::set_recordings_message(window(), m) }
+
+/// What the page says now, typed or not.
+fn form() -> Settings {
+    let delete = combo("rec.after") == 1;
+    Settings {
+        enabled: unsafe { Rcheckbox_is_checked(widget_find(window(), "rec.enabled")) != 0 },
+        sources: SOURCES.lock().unwrap().clone(), destination: text("rec.dest").trim().to_string(),
+        folders: text("rec.folders").trim().to_string(), file: text("rec.file").trim().to_string(), fallback: text("rec.fallback").trim().to_string(),
+        delete_after: delete.then(|| spin("rec.days").round().clamp(0.0, 3650.0) as u32),
+        cooldown_secs: (spin("rec.cooldown").round().clamp(0.0, 60.0) * 60.0) as u64,
+        undetected: if combo("rec.undetected") == 1 { recordings::Undetected::Transfer } else { recordings::Undetected::Wait },
+        pause_for_games: unsafe { Rcheckbox_is_checked(widget_find(window(), "rec.games")) != 0 },
+        limit_mbps: spin("rec.limit").round().clamp(0.0, 10000.0) as u32,
+        labels: LABELS.lock().unwrap().clone(),
+    }
+}
+
+/// Something on the page waits for Save.
+pub fn draft() -> bool {
+    let saved = read_settings();
+    let f = form();
+    Settings { enabled: saved.enabled, ..f } != saved
+}
+
+/// The folder AMD Software saves ReLive recordings to, if it has been changed or set.
+fn relive_folder() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let wide = |t: &str| t.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let mut buffer = vec![0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, wide(r"Software\AMD\DVR").as_ptr(), wide("CaptureFileOutput").as_ptr(), RRF_RT_REG_SZ,
+            std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+    };
+    if result != 0 { return None }
+    let len = buffer.iter().position(|&c| c == 0)?;
+    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+}
+
+fn lists() {
+    let sources = SOURCES.lock().unwrap().clone();
+    let labels: Vec<String> = LABELS.lock().unwrap().iter().map(|l| l.text()).collect();
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
+    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
+    let found: Vec<(String, PathBuf)> = recordings::common_sources(&home, &appdata, relive_folder(), |p| p.is_dir()).into_iter()
+        .filter(|(_, p)| !sources.iter().any(|s| recordings::norm(s) == recordings::norm(&p.to_string_lossy()))).collect();
+    *FOUND.lock().unwrap() = found.iter().map(|f| f.1.clone()).collect();
+    ui::show_recording_lists(window(), &sources, &found.iter().map(|(what, p)| format!("{what} · {}", p.display())).collect::<Vec<_>>(), &labels);
+}
+
+/// Fills the page from the saved file, replacing anything typed and not saved.
+pub fn fill_page() {
+    let s = read_settings();
+    FILLING.store(true, Ordering::Relaxed);
+    *SOURCES.lock().unwrap() = s.sources.clone();
+    *LABELS.lock().unwrap() = s.labels.clone();
+    let w = window();
+    unsafe {
+        Rcheckbox_set_checked(widget_find(w, "rec.enabled"), s.enabled as i32);
+        Rcheckbox_set_checked(widget_find(w, "rec.games"), s.pause_for_games as i32);
+        for (name, value) in [("rec.dest", &s.destination), ("rec.folders", &s.folders), ("rec.file", &s.file), ("rec.fallback", &s.fallback)] {
+            Rtext_input_set_text(widget_find(w, name), cstr(value).as_ptr());
+        }
+        Rcombo_box_set_selected(widget_find(w, "rec.after"), s.delete_after.is_some() as i32);
+        Rspin_box_set_value(widget_find(w, "rec.days"), s.delete_after.unwrap_or(7) as f64);
+        Rcombo_box_set_selected(widget_find(w, "rec.undetected"), (s.undetected == recordings::Undetected::Transfer) as i32);
+        Rspin_box_set_value(widget_find(w, "rec.cooldown"), (s.cooldown_secs as f64 / 60.0).round());
+        Rspin_box_set_value(widget_find(w, "rec.limit"), s.limit_mbps as f64);
+    }
+    lists();
+    preview();
+    ui::show_recording_days(w, s.delete_after.is_some());
+    FILLING.store(false, Ordering::Relaxed);
+}
+
+/// Where a recording would go with what is typed now.
+fn preview() {
+    let f = form();
+    let root = if f.destination.trim().is_empty() { r"\\NAS\Gameplay".to_string() } else { f.destination.trim().trim_end_matches(['\\', '/']).to_string() };
+    let shown = |known: bool| format!("{root}\\{}", recordings::relative_name(&f, &Meta::example(&pc_name()), known, "mp4").display());
+    let check = [&f.folders, &f.file, &f.fallback].iter().find_map(|t| recordings::check_template(t).err());
+    match check {
+        Some(e) => ui::show_recording_preview(window(), &format!("This template {e}."), ""),
+        None => ui::show_recording_preview(window(), &format!("A Ranked match of The Finals on Monaco: {}", shown(true)), &format!("A recording whose game isn't known: {}", shown(false))),
+    }
+}
+
+fn save() {
+    let f = Settings { enabled: read_settings().enabled, ..form() };
+    match save_settings(&f) {
+        Ok(()) => message(if f.delete_after.is_some() { "Saved. Archived recordings will be deleted from this PC once their copy has been checked." } else { "Saved." }),
+        Err(e) => message(&e),
+    }
+}
+
+fn switch() {
+    if FILLING.load(Ordering::Relaxed) { return }
+    let f = form();
+    match save_settings(&f) {
+        Ok(()) => message(if f.enabled { "Recording Manager is on. It looks for recordings within a minute." } else { "Recording Manager is off. Copies under way stop and carry on when it is turned on again." }),
+        Err(e) => {
+            FILLING.store(true, Ordering::Relaxed);
+            unsafe { Rcheckbox_set_checked(widget_find(window(), "rec.enabled"), (!f.enabled) as i32) }
+            FILLING.store(false, Ordering::Relaxed);
+            message(&e)
+        }
+    }
+}
+
+fn pick_folder(title: &str) -> Option<String> {
+    let title = cstr(title);
+    let desc = RFileDialogDesc { parent: window(), title: title.as_ptr(), directory: std::ptr::null(), file_name: std::ptr::null(), filters: std::ptr::null(),
+        filter_count: 0, default_extension: std::ptr::null(), flags: 0 };
+    let ptr = unsafe { Rfile_dialog_select_folder(&desc) };
+    if ptr.is_null() { return None }
+    let path = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().replace('/', "\\");
+    (!path.is_empty()).then_some(path)
+}
+
+fn add_source(path: String) {
+    let path = path.trim().trim_matches('"').trim_end_matches('\\').to_string();
+    if path.is_empty() { message("Enter or browse to the folder your recordings are saved in."); return }
+    let mut list = SOURCES.lock().unwrap().clone();
+    if list.iter().any(|s| recordings::norm(s) == recordings::norm(&path)) { message("That folder is already in the list."); return }
+    if list.len() >= recordings::SOURCES { message("At most 20 folders can be added."); return }
+    list.push(path.clone());
+    if let Err(e) = (Settings { enabled: false, sources: list.clone(), ..form() }).check() { message(&e); return }
+    if !Path::new(&path).is_dir() { message(&format!("{path} isn't a folder on this PC.")); return }
+    *SOURCES.lock().unwrap() = list;
+    unsafe { Rtext_input_set_text(widget_find(window(), "rec.source"), c"".as_ptr()) }
+    lists();
+    message("Added. Choose Save to use it.");
+}
+
+fn remove_source() {
+    let i = unsafe { Rlist_view_get_selected(widget_find(window(), "rec.sources")) };
+    let mut list = SOURCES.lock().unwrap();
+    let Some(i) = usize::try_from(i).ok().filter(|i| *i < list.len()) else { drop(list); message("Choose a folder in the list first."); return };
+    list.remove(i);
+    drop(list);
+    lists();
+    message("Removed. Choose Save to stop looking in it. Recordings already archived stay on the share.");
+}
+
+fn add_label() {
+    let kind = if combo("rec.label.kind") == 1 { LabelKind::Version } else { LabelKind::Season };
+    match recordings::Label::new(&text("rec.label.game"), kind, &text("rec.label.from"), &text("rec.label.name")) {
+        Ok(l) => {
+            let mut labels = LABELS.lock().unwrap();
+            if labels.len() >= recordings::LABELS { drop(labels); message("At most 100 can be entered."); return }
+            labels.retain(|o| !(o.kind == l.kind && o.game.eq_ignore_ascii_case(&l.game) && o.from == l.from));
+            labels.push(l);
+            labels.sort_by(|a, b| (a.game.to_lowercase(), a.from.clone()).cmp(&(b.game.to_lowercase(), b.from.clone())));
+            drop(labels);
+            for name in ["rec.label.from", "rec.label.name"] { unsafe { Rtext_input_set_text(widget_find(window(), name), c"".as_ptr()) } }
+            lists();
+            message("Added. Choose Save to use it.");
+        }
+        Err(e) => message(&e),
+    }
+}
+
+fn remove_label() {
+    let i = unsafe { Rlist_view_get_selected(widget_find(window(), "rec.labels")) };
+    let mut labels = LABELS.lock().unwrap();
+    let Some(i) = usize::try_from(i).ok().filter(|i| *i < labels.len()) else { drop(labels); message("Choose one in the list first."); return };
+    labels.remove(i);
+    drop(labels);
+    lists();
+    message("Removed. Choose Save to use the list as it is now.");
+}
+
+fn test_share() {
+    let mut test = TEST.lock().unwrap();
+    if test.is_some() { return }
+    let dest = text("rec.dest").trim().to_string();
+    if let Err(e) = (Settings { enabled: false, sources: vec![], destination: dest.clone(), ..Default::default() }).check() { message(&e); return }
+    if dest.is_empty() { message("Enter the network share first, such as \\\\NAS\\Gameplay."); return }
+    let (tx, rx) = std::sync::mpsc::channel();
+    *test = Some(rx);
+    unsafe { Rwidget_set_enabled(widget_find(window(), "rec.test"), R_FALSE) }
+    message(&format!("Testing {dest}…"));
+    std::thread::spawn(move || {
+        let _ = tx.send(match recordings::test_share(&dest) {
+            Ok(()) => format!("{dest} works: PlayScope can write to it and read back what it wrote."),
+            Err(e) => e,
+        });
+    });
+}
+
+fn open_share() {
+    let dest = read_settings().destination;
+    if dest.trim().is_empty() { message("Enter and save a network share first."); return }
+    let _ = std::process::Command::new("explorer.exe").arg(dest.trim()).spawn();
+}
+
+pub fn bind_actions() {
+    action_bind("rec.enabled", |_, _| switch());
+    action_bind("rec.save", |_, _| save());
+    action_bind("rec.test", |_, _| test_share());
+    action_bind("rec.preview", |_, _| if !FILLING.load(Ordering::Relaxed) { preview() });
+    action_bind("rec.source.add", |_, _| add_source(text("rec.source")));
+    action_bind("rec.source.browse", |_, _| if let Some(p) = pick_folder("Folder your recordings are saved in") { add_source(p) });
+    action_bind("rec.source.remove", |_, _| remove_source());
+    action_bind("rec.found.add", |_, _| {
+        let i = combo("rec.found");
+        let found = FOUND.lock().unwrap().clone();
+        if let Some(p) = usize::try_from(i).ok().and_then(|i| found.get(i)) { add_source(p.to_string_lossy().to_string()) }
+    });
+    action_bind("rec.dest.browse", |_, _| if let Some(p) = pick_folder("Network share to archive recordings to") {
+        unsafe { Rtext_input_set_text(widget_find(window(), "rec.dest"), cstr(&p).as_ptr()) }
+        preview();
+    });
+    action_bind("rec.after", |_, _| ui::show_recording_days(window(), combo("rec.after") == 1));
+    action_bind("rec.label.add", |_, _| add_label());
+    action_bind("rec.label.remove", |_, _| remove_label());
+    action_bind("rec.retry", |_, _| { RETRY.store(true, Ordering::Relaxed); message("Trying them again.") });
+    action_bind("rec.open", |_, _| open_share());
+}
+
+/// Each frame: the share test's answer, and what the worker is doing.
+pub fn poll(main: &mut ui::Main) {
+    let mut test = TEST.lock().unwrap();
+    if let Some(rx) = test.as_ref() {
+        let answer = match rx.try_recv() {
+            Ok(m) => Some(m),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("The test stopped. Try again.".into()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(m) = answer {
+            message(&m);
+            unsafe { Rwidget_set_enabled(widget_find(window(), "rec.test"), R_TRUE) }
+            *test = None;
+        }
+    }
+    drop(test);
+    if let Some(view) = STATE.lock().unwrap().clone() { main.update_recordings(view) }
+}

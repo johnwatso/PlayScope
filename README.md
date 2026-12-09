@@ -31,7 +31,7 @@ Now play an online match. Steam games are recognised automatically, and single-p
 
 <img src="docs/window.png" width="640" alt="The PlayScope window on Windows, ready to record: the last session's average FPS, lag spikes and matches, and the most recent game with its Steam artwork">
 
-The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity** and **Settings** in the sidebar.
+The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity**, **Recordings** and **Settings** in the sidebar. **Recordings** can copy your gameplay videos to a network share outside online matches; it is off until you turn it on ([details](docs/windows-app.md#recording-manager)).
 
 The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
 

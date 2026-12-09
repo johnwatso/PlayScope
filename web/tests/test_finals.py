@@ -218,6 +218,30 @@ class PageTests(unittest.TestCase):
         self.assertEqual(page["matches"]["m1"]["server"]["city"], "Sydney")
         self.assertIn("unclear", second)
 
+    def test_the_windows_app_can_name_a_recording_by_its_round(self):
+        with tempfile.TemporaryDirectory() as folder:
+            f = finals.Finals(folder)
+            f.settings = {"key": KEY, "player": "player#1234"}
+            f.refresh_soon = lambda: None
+            ranked = finals.slim(api_match("m1", "2026-12-08T10:00:00Z", [("Monaco", "2026-12-08T10:00:00Z", "2026-12-08T10:10:00Z")], mode="ranked", game_mode="Ranked"))
+            quick = finals.slim(api_match("m2", "2026-12-08T11:00:00Z", [("Kyoto", "2026-12-08T11:00:00Z", "2026-12-08T11:10:00Z")]))
+            f.data["matches"] = {m["id"]: m for m in finals.with_season([ranked, quick], "s12")}
+            f.data["synced"] = ranked["start"] + 7200
+            with patch.object(server, "FINALS", f):
+                got = server.recording_details({"start": [str(ranked["start"] + 30)], "end": [str(ranked["start"] + 500)]})
+                self.assertEqual(got["details"], {"map": "Monaco", "mode": "Ranked", "season": "Season 12"})
+                got = server.recording_details({"start": [str(quick["start"] + 300)], "end": [str(quick["start"] + 301)]})
+                self.assertEqual(got["details"], {"map": "Kyoto", "mode": "Quick Cash", "season": "Season 12"})
+                self.assertIsNone(server.recording_details({"start": [str(ranked["start"] - 9000)], "end": [str(ranked["start"] - 8000)]})["details"])
+                self.assertNotIn(KEY, json.dumps(got))
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "FINALS", finals.Finals(folder)):
+            self.assertEqual(server.recording_details({"start": ["1"], "end": ["2"]})["on"], False)
+
+    def test_seasons_are_named_for_people(self):
+        self.assertEqual(finals.season_name("s12"), "Season 12")
+        self.assertEqual(finals.season_name("beta"), "beta")
+        self.assertIsNone(finals.season_name(None))
+
     def test_the_page_is_empty_without_a_key(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, "FINALS", finals.Finals(folder)):
             self.assertEqual(server.finals_rounds({})["rounds"], [])

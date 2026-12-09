@@ -28,10 +28,11 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 PlayScope opens in the system tray. Click its icon, or choose **Show PlayScope** in its menu, to open the window. Closing the window puts PlayScope back in the tray; it keeps recording. **Quit** in the tray menu stops it.
 
-The sidebar has three pages, also on **Ctrl+1**, **Ctrl+2** and **Ctrl+3**:
+The sidebar has four pages, also on **Ctrl+1** to **Ctrl+4**:
 
 - **Overview**: whether PlayScope is ready, waiting for a match or recording. During a recording it shows the game, how long it has run, FPS, 1% low, ping and packet loss, the frame rate of the last two minutes, GPU and CPU temperature and lag spikes. Single-player sessions leave out ping, packet loss and lag spikes. Otherwise it shows your last session and the games you played most recently.
 - **Activity**: the last seven days on this PC: totals, each game with a square per match (green without lag spikes, amber with, grey for a play session), and every match by day.
+- **Recordings**: the [Recording Manager](#recording-manager), which copies gameplay recordings to a network share.
 - **Settings**: everything below. The theme, accent, games, overlay and starting and updating apply as soon as they change. The dashboard connection, the name of this PC and the overlay shortcut wait for **Save** or **Apply**.
 
 <img src="window-activity.png" width="640" alt="The Activity page: matches, play time and average FPS for the last seven days, each game with its Steam artwork and a square per match, and recent matches by day">
@@ -95,6 +96,68 @@ When 3DMark finishes a test, it saves the result in `Documents\3DMark` (also whe
 - Only the scores, times and card are read. The result file also holds 3DMark's licence keys, which are never read or sent.
 - 3DMark itself isn't recorded as a play session.
 - Nothing is sent until the dashboard is set up. Which results have been sent is kept in `benchmarks-sent.txt`.
+
+## Recording Manager
+
+Copies the videos your recording program saves, such as Radeon ReLive, NVIDIA ShadowPlay or OBS, from the gaming PC to a network share, and can delete them from the PC afterwards. It is on the **Recordings** page, off until you turn on **Archive recordings to a network share**, and only copies until you choose otherwise.
+
+Videos go straight from the PC to the share. They never pass through the dashboard or its server.
+
+### Setting it up
+
+1. Under **Folders**, add the folders your recording program saves to. **Add found folder** lists the ones found on this PC: Radeon ReLive (where AMD Software says it saves, and `Videos\Radeon ReLive`), NVIDIA, the Xbox Game Bar's `Captures`, `Discord Clips` and each OBS profile's recording folder. Folders inside a source are included, apart from ReLive's `replay_cache` and `thumb_cache`.
+2. Enter the **Network share**, such as `\\NAS\Gameplay`, and choose **Test**. PlayScope writes a small file there, reads it back and deletes it, and says what went wrong if it can't. PlayScope runs as administrator, which may not see drives mapped without it, so use the address rather than a drive letter if the letter isn't found.
+3. Choose the folder and file names, and what happens **After copying**, then **Save**.
+4. Turn on **Archive recordings to a network share**.
+
+A share can't be inside a source folder, or a source inside the share. PlayScope also leaves a hidden `.playscope-archive` file at the top of the share and never reads a folder that has one, so the archive is never copied into itself.
+
+### Names
+
+Names are made from templates. Names in braces are filled in:
+
+| Name | What it is |
+| --- | --- |
+| `{Game}` | The game PlayScope recorded at the time, or the folder ReLive or ShadowPlay saved it in |
+| `{Season}`, `{Version}` | Entered by hand under **Seasons and versions**; the version otherwise is the one written in the game's program file |
+| `{Build}` | Steam's build number. It isn't a version: one version can have several builds |
+| `{Date}`, `{Time}` | When the recording started, in this PC's time, such as `2026-12-09` and `21-42-10` |
+| `{Map}`, `{Mode}` | The arena and mode, for THE FINALS only, from finals.id through your dashboard |
+| `{Driver}`, `{GPU}`, `{FPS}`, `{PC}` | The graphics driver, card, average FPS and the name of this PC during the recording |
+| `{Original}` | The recording's own name, without its extension |
+
+The defaults are `{Game}/{Season}` for folders and `{Date} - {Map} - {Mode} - {Time}` for the file. **Preview** shows an example as you type.
+
+- Details are those recorded while the recording was made, not when it is copied. PlayScope keeps a short record of each match and play session in `recording-context.csv` for this.
+- Anything not known is left out, with the separators around it, so `{Date} - {Map} - {Time}` is `2026-12-09 - 21-42-10` without a map. A group in brackets with nothing known in it, such as `[{FPS} fps]`, is left out whole. Missing details never stop a recording being copied.
+- A recording whose game isn't known, such as one made before PlayScope was installed, uses the name under **When the game isn't known**, `Other recordings/{Original}` at first.
+- Under **Seasons and versions**, enter a game, **Season** or **Version**, the date it started and its name, such as `Season 12.2`. It applies to that game's recordings from that date until the next one you enter.
+- For THE FINALS, a recording waits up to an hour for the dashboard to read its round from finals.id, then is copied with what is known. Without a dashboard, or a finals.id key on it, there is no map or mode.
+- A name that is already taken on the share gets ` (2)`, ` (3)` and so on. Nothing on the share is ever replaced. If the same file is already there, it counts as archived.
+- Characters Windows doesn't allow in names are replaced, and each folder or file name is kept under 100 characters.
+
+### When it copies
+
+Copying never happens during an online match, so it can't affect ping or frame rate:
+
+- When a match starts, the transfer stops at once and waits. It carries on where it stopped, after **Wait after an online match** (2 minutes at first), unless another match starts.
+- In menus, lobbies and between matches, it copies.
+- For games whose matches PlayScope can't see, such as games set to play sessions or added from other stores, it waits until the game closes. Choose **Transfer anyway** under **Games whose matches PlayScope can't see** to copy while they run.
+- **Wait while any game is running** waits for every game, matches or not.
+- **Speed limit** caps copying in megabytes a second. 0 is no limit.
+- Copying runs at Windows' lowest disk and processor priority.
+
+A recording is copied once its program has finished it: it must have stopped changing for a minute and not be open for writing. If the share can't be reached, PlayScope tries again every minute and the page says **Waiting for network share**. What is waiting is kept in `recordings-queue.txt`, so a restart of PlayScope or the PC carries on where it stopped.
+
+### Checking and deleting
+
+Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry failed** tries again.
+
+With **Delete it from this PC** under **After copying**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy is still on the share at the same size. If the copy is missing, the original is kept and the page says so. The original is deleted for good, not moved to the Recycle Bin.
+
+The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. **Open share** opens the share in File Explorer.
+
+PlayScope only reads the recording files. It doesn't connect to the recording program or the game.
 
 ## Appearance
 
@@ -177,6 +240,9 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `sensors-found.txt` | Every sensor found on this PC |
 | `regions.tsv` | Cached server locations |
 | `benchmarks-sent.txt` | 3DMark results already sent |
+| `recordings.ini` | Recording Manager settings |
+| `recordings-queue.txt` | Recordings found, waiting, archived and deleted |
+| `recording-context.csv` | The game, version, driver and FPS of each match and play session, for naming recordings, kept for 400 days |
 | `frames\` | Optional raw PresentMon captures |
 
 CSV files and logs are kept for seven days. Raw captures are capped at about 2 GB. Waiting uploads are capped at 50 MB; beyond that, new uploads may be dropped, but recording on the PC continues.

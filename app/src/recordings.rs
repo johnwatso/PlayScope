@@ -1,0 +1,1538 @@
+//! Recording Manager: copies gameplay recordings from this PC to a network share, names and sorts them by the game and
+//! what PlayScope recorded while they were made, and transfers only outside online matches. Videos go straight from
+//! this PC to the share, never to the dashboard. Off until turned on, and it only copies until deleting is chosen.
+//!
+//! No dependencies, so it tests on any OS: rustc --edition 2021 --test src/recordings.rs -o /tmp/recordings && /tmp/recordings
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ---------- settings ----------
+
+pub const FOLDERS: &str = "{Game}/{Season}";
+pub const FILE: &str = "{Date} - {Map} - {Mode} - {Time}";
+pub const FALLBACK: &str = "Other recordings/{Original}";
+/// Seconds after an online match ends before transfers start again.
+pub const COOLDOWN: u64 = 120;
+pub const SOURCES: usize = 20;
+pub const LABELS: usize = 100;
+
+/// What to do while a game runs whose online matches PlayScope can't see: one added by its program, or a Steam game
+/// chosen to be recorded as play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Undetected { #[default] Wait, Transfer }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelKind { Season, Version }
+
+/// A season or version of a game, typed in by hand, from a date on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label { pub game: String, pub kind: LabelKind, pub from: String, pub name: String }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub enabled: bool,
+    /// Folders recordings are saved in.
+    pub sources: Vec<String>,
+    /// The network share, such as \\NAS\Gameplay, or a mapped drive.
+    pub destination: String,
+    /// Folders under the share, and the file's name without its extension.
+    pub folders: String,
+    pub file: String,
+    /// Folders and name together, for a recording whose game isn't known.
+    pub fallback: String,
+    /// None: the recordings stay on this PC. Some(days): they are deleted from it that many days after they are archived.
+    pub delete_after: Option<u32>,
+    pub cooldown_secs: u64,
+    pub undetected: Undetected,
+    /// Waits while any game runs, not only during online matches.
+    pub pause_for_games: bool,
+    /// Megabytes a second. 0 for no limit.
+    pub limit_mbps: u32,
+    pub labels: Vec<Label>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { enabled: false, sources: vec![], destination: String::new(), folders: FOLDERS.into(), file: FILE.into(), fallback: FALLBACK.into(),
+            delete_after: None, cooldown_secs: COOLDOWN, undetected: Undetected::Wait, pause_for_games: false, limit_mbps: 0, labels: vec![] }
+    }
+}
+
+fn single_line(s: &str) -> String { s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string() }
+
+impl Settings {
+    pub fn parse(text: &str) -> Self {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim();
+            match key.trim() {
+                "enabled" => s.enabled = value == "true",
+                "source" if !value.is_empty() && s.sources.len() < SOURCES => s.sources.push(value.into()),
+                "destination" => s.destination = value.into(),
+                "folders" => s.folders = value.into(),
+                "file" if !value.is_empty() => s.file = value.into(),
+                "fallback" if !value.is_empty() => s.fallback = value.into(),
+                "delete_after" => s.delete_after = value.parse().ok().filter(|d| *d <= 3650),
+                "cooldown" => if let Ok(n) = value.parse::<u64>() { s.cooldown_secs = n.min(3600) },
+                "undetected" => s.undetected = if value == "transfer" { Undetected::Transfer } else { Undetected::Wait },
+                "pause_for_games" => s.pause_for_games = value == "true",
+                "limit_mbps" => s.limit_mbps = value.parse().unwrap_or(0),
+                "label" => if let Some(l) = Label::parse(value) { if s.labels.len() < LABELS { s.labels.push(l) } },
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn serialize(&self) -> String {
+        let mut out = format!("# PlayScope Recording Manager. Changes apply within a few seconds.\r\nenabled={}\r\ndestination={}\r\nfolders={}\r\nfile={}\r\nfallback={}\r\ndelete_after={}\r\ncooldown={}\r\nundetected={}\r\npause_for_games={}\r\nlimit_mbps={}\r\n",
+            self.enabled, single_line(&self.destination), single_line(&self.folders), single_line(&self.file), single_line(&self.fallback),
+            self.delete_after.map(|d| d.to_string()).unwrap_or_default(), self.cooldown_secs,
+            match self.undetected { Undetected::Wait => "wait", Undetected::Transfer => "transfer" }, self.pause_for_games, self.limit_mbps);
+        for s in &self.sources { out += &format!("source={}\r\n", single_line(s)) }
+        for l in &self.labels { out += &format!("label={}\r\n", l.serialize()) }
+        out
+    }
+
+    /// Everything that could make a transfer go wrong, in words to show. Paths are checked as text: whether the
+    /// share can be reached is a separate test.
+    pub fn check(&self) -> Result<(), String> {
+        for (name, t) in [("Folders", &self.folders), ("File name", &self.file), ("Name when the game isn't known", &self.fallback)] {
+            check_template(t).map_err(|e| format!("{name}: {e}"))?;
+        }
+        if self.file.trim().is_empty() || self.fallback.trim().is_empty() { return Err("Enter a file name template, such as {Date} - {Time}.".into()) }
+        if !self.destination.trim().is_empty() {
+            match path_kind(&self.destination) {
+                Some(PathKind::Unc) | Some(PathKind::Drive) => {}
+                Some(PathKind::Root) => return Err("Choose a folder on the share, not a whole drive.".into()),
+                None => return Err("Enter the share as a network address, such as \\\\NAS\\Gameplay, or a folder on a mapped drive, such as Z:\\Gameplay.".into()),
+            }
+        }
+        let dest = norm(&self.destination);
+        for (i, s) in self.sources.iter().enumerate() {
+            match path_kind(s) {
+                Some(PathKind::Unc) | Some(PathKind::Drive) => {}
+                Some(PathKind::Root) => return Err(format!("{s} is a whole drive. Choose the folder your recordings are saved in.")),
+                None => return Err(format!("{s} isn't a folder path. Use a full path, such as C:\\Users\\you\\Videos\\Radeon ReLive.")),
+            }
+            let n = norm(s);
+            if !dest.is_empty() && (inside(&n, &dest) || inside(&dest, &n)) {
+                return Err(format!("{s} and the network share overlap, so recordings could be copied into themselves. Keep them apart."))
+            }
+            for other in &self.sources[..i] {
+                let o = norm(other);
+                if inside(&n, &o) || inside(&o, &n) { return Err(format!("{other} and {s} overlap. Keep only the outer folder.")) }
+            }
+        }
+        if self.enabled {
+            if self.sources.is_empty() { return Err("Add a folder your recordings are saved in.".into()) }
+            if self.destination.trim().is_empty() { return Err("Enter the network share to copy recordings to.".into()) }
+        }
+        for l in &self.labels { l.check()? }
+        Ok(())
+    }
+
+    /// The name a manual label gives a game's recordings made on `date` (YYYY-MM-DD), if one covers it.
+    pub fn label(&self, game: &str, kind: LabelKind, date: &str) -> Option<&str> {
+        self.labels.iter().filter(|l| l.kind == kind && l.game.eq_ignore_ascii_case(game.trim()) && l.from.as_str() <= date)
+            .max_by(|a, b| a.from.cmp(&b.from)).map(|l| l.name.as_str())
+    }
+}
+
+impl Label {
+    pub fn new(game: &str, kind: LabelKind, from: &str, name: &str) -> Result<Self, String> {
+        let l = Label { game: single_line(game), kind, from: from.trim().into(), name: single_line(name) };
+        l.check()?;
+        Ok(l)
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.game.is_empty() || self.name.is_empty() { return Err("Enter the game and the name of the season or version.".into()) }
+        if [&self.game, &self.name].iter().any(|t| t.contains('|') || t.chars().count() > 64) { return Err("Names can't contain | and are at most 64 characters.".into()) }
+        if !is_date(&self.from) { return Err("Enter the date it started as YYYY-MM-DD, such as 2026-09-01.".into()) }
+        Ok(())
+    }
+    fn parse(value: &str) -> Option<Self> {
+        let p: Vec<&str> = value.splitn(4, '|').collect();
+        let kind = match *p.first()? { "season" => LabelKind::Season, "version" => LabelKind::Version, _ => return None };
+        Label::new(p.get(1)?, kind, p.get(2)?, p.get(3)?).ok()
+    }
+    fn serialize(&self) -> String {
+        format!("{}|{}|{}|{}", match self.kind { LabelKind::Season => "season", LabelKind::Version => "version" }, self.game, self.from, self.name)
+    }
+    /// How it is listed in the settings.
+    pub fn text(&self) -> String {
+        format!("{} · {} from {} · {}", self.game, match self.kind { LabelKind::Season => "Season", LabelKind::Version => "Version" }, self.from, self.name)
+    }
+}
+
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && (1..=12).contains(&s[5..7].parse::<u32>().unwrap_or(0)) && (1..=31).contains(&s[8..10].parse::<u32>().unwrap_or(0))
+}
+
+// ---------- paths ----------
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PathKind { Unc, Drive, Root }
+
+/// \\server\share\…, X:\…, or a whole drive. None for anything relative or odd. Elsewhere than Windows, for the
+/// tests, an absolute path counts as a drive.
+pub fn path_kind(p: &str) -> Option<PathKind> {
+    let p = p.trim().replace('/', "\\");
+    if p.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) { return None }
+    if let Some(rest) = p.strip_prefix("\\\\") {
+        let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+        let (server, share) = (parts.next()?, parts.next()?);
+        if server == "." || server == "?" || share.contains(':') { return None }
+        return Some(PathKind::Unc)
+    }
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        if b.len() == 2 || (b.len() == 3 && b[2] == b'\\') { return Some(PathKind::Root) }
+        if b[2] == b'\\' && !p[2..].contains(':') { return Some(PathKind::Drive) }
+        return None
+    }
+    if !cfg!(windows) && p.starts_with('\\') && p.len() > 1 { return Some(PathKind::Drive) }
+    None
+}
+
+/// Lower case, backslashes, no trailing backslash: for comparing paths as Windows does.
+pub fn norm(p: &str) -> String { p.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase() }
+
+/// `a` is `b` or inside it.
+pub fn inside(a: &str, b: &str) -> bool { !b.is_empty() && (a == b || a.starts_with(&format!("{b}\\"))) }
+
+fn path_inside(a: &Path, b: &Path) -> bool { inside(&norm(&a.to_string_lossy()), &norm(&b.to_string_lossy())) }
+
+/// Recording files.
+pub const VIDEO: &[&str] = &["mp4", "mkv", "mov", "flv", "ts", "m4v", "webm", "avi"];
+/// A file being copied to the share, until it has been checked.
+pub const PARTIAL: &str = "playscope-partial";
+/// Left at the top of the share once something is archived, so a source that turns out to be the share is never read.
+pub const MARKER: &str = ".playscope-archive";
+
+pub fn is_video(p: &Path) -> bool {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    !name.starts_with('.') && !name.starts_with('~')
+        && p.extension().map(|e| e.to_string_lossy().to_lowercase()).is_some_and(|e| VIDEO.contains(&e.as_str()))
+}
+
+/// Where recording programs save by default, found on this PC: (program, folder). `home` is the user's folder,
+/// `appdata` their roaming application data, `relive` the folder AMD Software says ReLive saves to.
+/// OBS's own settings say where it records.
+pub fn common_sources(home: &Path, appdata: &Path, relive: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut add = |what: &str, p: PathBuf| {
+        if exists(&p) && !found.iter().any(|(_, f)| norm(&f.to_string_lossy()) == norm(&p.to_string_lossy())) { found.push((what.into(), p)) }
+    };
+    if let Some(p) = relive { add("Radeon ReLive", p) }
+    for videos in [home.join("Videos"), home.join("OneDrive").join("Videos")] {
+        add("Radeon ReLive", videos.join("Radeon ReLive"));
+        add("NVIDIA", videos.join("NVIDIA"));
+        add("Xbox Game Bar", videos.join("Captures"));
+        add("Discord", videos.join("Discord Clips"));
+    }
+    if let Ok(profiles) = std::fs::read_dir(appdata.join("obs-studio").join("basic").join("profiles")) {
+        for profile in profiles.flatten() {
+            if let Ok(text) = std::fs::read_to_string(profile.path().join("basic.ini")) {
+                for p in obs_folders(&text) { add("OBS", PathBuf::from(p)) }
+            }
+        }
+    }
+    found
+}
+
+/// The recording folders in an OBS profile's basic.ini.
+pub fn obs_folders(ini: &str) -> Vec<String> {
+    let mut section = "";
+    let mut out = vec![];
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') { section = line; continue }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if (section == "[SimpleOutput]" && k == "FilePath") || (section == "[AdvOut]" && k == "RecFilePath") {
+            let v = v.trim();
+            if !v.is_empty() && !out.iter().any(|o: &String| norm(o) == norm(v)) { out.push(v.replace('/', "\\")) }
+        }
+    }
+    out
+}
+
+// ---------- names ----------
+
+pub const VARIABLES: &[&str] = &["Game", "Season", "Version", "Build", "Date", "Time", "Map", "Mode", "Driver", "GPU", "PC", "FPS", "Original"];
+
+/// What a recording's name can be made of. Empty when it isn't known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meta {
+    pub game: String, pub season: String, pub version: String, pub build: String, pub date: String, pub time: String,
+    pub map: String, pub mode: String, pub driver: String, pub gpu: String, pub pc: String, pub fps: String, pub original: String,
+}
+
+impl Meta {
+    fn get(&self, var: &str) -> Option<&str> {
+        let v = VARIABLES.iter().find(|v| v.eq_ignore_ascii_case(var))?;
+        Some(match *v {
+            "Game" => &self.game, "Season" => &self.season, "Version" => &self.version, "Build" => &self.build, "Date" => &self.date,
+            "Time" => &self.time, "Map" => &self.map, "Mode" => &self.mode, "Driver" => &self.driver, "GPU" => &self.gpu, "PC" => &self.pc,
+            "FPS" => &self.fps, _ => &self.original,
+        })
+    }
+
+    /// The example the settings preview with when no recording has been found yet.
+    pub fn example(pc: &str) -> Meta {
+        Meta { game: "The Finals".into(), season: "Season 12".into(), version: "1.0.4".into(), build: "20311245".into(), date: "2026-12-09".into(),
+            time: "21-42-08".into(), map: "Monaco".into(), mode: "Ranked".into(), driver: "25.12.1".into(), gpu: "Radeon RX 9070 XT".into(),
+            pc: pc.into(), fps: "187".into(), original: "The Finals_replay_2026.12.09-21.42".into() }
+    }
+}
+
+pub fn check_template(t: &str) -> Result<(), String> {
+    if t.chars().any(char::is_control) { return Err("must be a single line".into()) }
+    if t.len() > 200 { return Err("is too long".into()) }
+    let mut rest = t;
+    while let Some(open) = rest.find('{') {
+        let close = rest[open..].find('}').ok_or("has a { without a }")? + open;
+        let var = &rest[open + 1..close];
+        if !VARIABLES.iter().any(|v| v.eq_ignore_ascii_case(var)) { return Err(format!("{{{var}}} isn't one of the names it can use")) }
+        rest = &rest[close + 1..];
+    }
+    if rest.contains('}') { return Err("has a } without a {".into()) }
+    Ok(())
+}
+
+/// A value without the characters Windows refuses in names.
+fn clean_text(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "(…)" or "[…]" with values in it that are all unknown is left out whole, so "{Date} [{FPS} fps]" is just the date.
+fn drop_empty_groups(part: &str, meta: &Meta) -> String {
+    let mut out = String::new();
+    let mut rest = part;
+    while let Some(open) = rest.find(['(', '[']) {
+        let close_char = if rest.as_bytes()[open] == b'(' { ')' } else { ']' };
+        let Some(close) = rest[open..].find(close_char).map(|c| c + open) else { break };
+        let inner = &rest[open + 1..close];
+        let mut vars = vec![];
+        let mut r = inner;
+        while let Some(o) = r.find('{') { let Some(c) = r[o..].find('}').map(|c| c + o) else { break }; vars.push(&r[o + 1..c]); r = &r[c + 1..] }
+        let empty = !vars.is_empty() && vars.iter().all(|v| meta.get(v).map_or(true, |x| clean_text(x).is_empty()));
+        out += if empty { rest[..open].trim_end() } else { &rest[..=close] };
+        rest = &rest[close + 1..];
+    }
+    out + rest
+}
+
+/// One part of a path, safe on Windows: no characters it refuses, no reserved name, not too long.
+pub fn clean_part(s: &str) -> String {
+    let mut s = clean_text(s);
+    s = s.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    if s.chars().count() > 100 { s = s.chars().take(100).collect::<String>().trim_end_matches(['.', ' ']).to_string() }
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+    if reserved { s.insert(0, '_') }
+    s
+}
+
+/// Fills in a template. What isn't known is left out, with the separators around it, so "{Date} - {Map} - {Time}"
+/// without a map is "2026-12-09 - 21-42-08". Folders are separated by / or \, and an empty folder is left out.
+pub fn render(template: &str, meta: &Meta) -> Vec<String> {
+    template.split(['/', '\\']).filter_map(|part| {
+        let part = drop_empty_groups(part, meta);
+        let part = part.as_str();
+        // Pieces of literal text and values, so a separator next to a missing value can be dropped.
+        let mut pieces: Vec<(bool, String)> = vec![]; // (is a value, text)
+        let mut rest = part;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}').map(|c| c + open) else { break };
+            pieces.push((false, rest[..open].to_string()));
+            pieces.push((true, meta.get(&rest[open + 1..close]).map(clean_text).unwrap_or_default()));
+            rest = &rest[close + 1..];
+        }
+        pieces.push((false, rest.to_string()));
+        let mut out = String::new();
+        let mut pending = String::new(); // literal text waiting for the next value to show it belongs
+        let mut any_value = false;
+        for (value, text) in pieces {
+            if !value { pending += &text; continue }
+            if text.is_empty() {
+                // A missing value takes the separator before it, unless that is the start.
+                if !any_value { pending = pending.trim_start_matches(is_separator).to_string() } else { pending.clear() }
+                continue
+            }
+            out += &pending;
+            out += &text;
+            pending.clear();
+            any_value = true;
+        }
+        // Literal text after the last value stays, unless it is only separators.
+        if !pending.trim_matches(is_separator).is_empty() { out += &pending }
+        let out = clean_part(out.trim_matches(is_separator));
+        (!out.is_empty()).then_some(out)
+    }).collect()
+}
+
+fn is_separator(c: char) -> bool { matches!(c, ' ' | '-' | '_' | '.' | ',' | '·' | '–') }
+
+/// Where a recording goes under the share: folders, then the name with the recording's own extension.
+pub fn relative_name(settings: &Settings, meta: &Meta, known: bool, extension: &str) -> PathBuf {
+    let (folders, file) = if known { (render(&settings.folders, meta), render(&settings.file, meta)) } else {
+        let mut all = render(&settings.fallback, meta);
+        let file = all.pop().map(|f| vec![f]).unwrap_or_default();
+        (all, file)
+    };
+    let mut path = PathBuf::new();
+    for f in folders { path.push(f) }
+    let name = file.join(" ");
+    let name = if name.is_empty() { clean_part(&meta.original) } else { name };
+    let name = if name.is_empty() { "Recording".to_string() } else { name };
+    path.push(format!("{name}.{}", extension.to_lowercase()));
+    path
+}
+
+// ---------- what was played when ----------
+
+/// A match or play session PlayScope recorded, from recording-context.csv.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub start: i64, pub end: i64, pub game: String, pub play: bool, pub steam_app: Option<u32>,
+    pub version: String, pub build: String, pub driver: String, pub gpu: String, pub fps: Option<f64>,
+}
+
+pub const CONTEXT_HEADER: &str = "start_unix,end_unix,game,kind,steam_app,game_version,steam_build,gpu_driver,gpu,fps_avg";
+
+impl Session {
+    pub fn row(&self) -> String {
+        let c = |s: &str| s.replace([',', '\r', '\n', '"'], " ");
+        format!("{},{},{},{},{},{},{},{},{},{}", self.start, self.end, c(&self.game), if self.play { "play" } else { "match" },
+            self.steam_app.map(|a| a.to_string()).unwrap_or_default(), c(&self.version), c(&self.build), c(&self.driver), c(&self.gpu),
+            self.fps.map(|f| format!("{f:.1}")).unwrap_or_default())
+    }
+    pub fn parse_all(csv: &str) -> Vec<Session> {
+        csv.lines().filter_map(|line| {
+            let f: Vec<&str> = line.split(',').collect();
+            if f.len() < 10 { return None }
+            Some(Session { start: f[0].parse().ok()?, end: f[1].parse().ok()?, game: f[2].into(), play: f[3] == "play",
+                steam_app: f[4].parse().ok(), version: f[5].into(), build: f[6].into(), driver: f[7].into(), gpu: f[8].into(), fps: f[9].parse().ok() })
+        }).collect()
+    }
+}
+
+/// The session a recording from `start` to `end` (unix seconds) was made in: the one most of it overlaps. A clip saved
+/// with instant replay has about the same start and end, so it belongs to the session that time falls in.
+pub fn associate(sessions: &[Session], start: i64, end: i64) -> Option<&Session> {
+    let (start, end) = (start.min(end), start.max(end));
+    let length = (end - start).max(1);
+    sessions.iter().filter_map(|s| {
+        // A little slack: a recording is often started just before the match is found, and saved just after.
+        let (from, to) = (s.start - 30, s.end + 60);
+        let overlap = (end.min(to) - start.max(from)).max(0);
+        let point = end - start < 5 && start >= from && start <= to;
+        (point || overlap * 2 >= length).then_some((overlap.max(point as i64), s))
+    }).max_by_key(|(overlap, s)| (*overlap, !s.play)).map(|(_, s)| s)
+}
+
+// ---------- when transfers may run ----------
+
+/// What is going on in games, from the recorder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Activity {
+    /// An online match is being played, or a game's traffic looks like one is starting.
+    pub match_active: bool,
+    /// When the last one ended.
+    pub match_ended: Option<Instant>,
+    /// A game is running.
+    pub game: Option<String>,
+    /// A game whose online matches PlayScope can't see is running.
+    pub undetected: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wait { Match, Cooldown(u64), Undetected(String), Game(String) }
+
+/// None: transfers may run.
+pub fn decide(a: &Activity, s: &Settings, now: Instant) -> Option<Wait> {
+    if a.match_active { return Some(Wait::Match) }
+    if let Some(g) = a.undetected.as_ref().filter(|_| s.undetected == Undetected::Wait) { return Some(Wait::Undetected(g.clone())) }
+    if let Some(g) = a.game.as_ref().filter(|_| s.pause_for_games) { return Some(Wait::Game(g.clone())) }
+    if let Some(ended) = a.match_ended {
+        let gone = now.saturating_duration_since(ended).as_secs();
+        if gone < s.cooldown_secs { return Some(Wait::Cooldown(s.cooldown_secs - gone)) }
+    }
+    None
+}
+
+impl Wait {
+    pub fn text(&self) -> String {
+        match self {
+            Wait::Match => "Waiting for online match to finish".into(),
+            Wait::Cooldown(s) => format!("Transfers resume in {}", if *s >= 60 { format!("{} min", (s + 59) / 60) } else { format!("{s} s") }),
+            Wait::Undetected(g) => format!("Waiting for {g} to close"),
+            Wait::Game(g) => format!("Waiting for {g} to close"),
+        }
+    }
+    pub fn detail(&self) -> &'static str {
+        match self {
+            Wait::Match => "Transfers pause during online matches so they can't affect ping or frame rate.",
+            Wait::Cooldown(_) => "A short pause after each match, in case another starts straight away.",
+            Wait::Undetected(_) => "PlayScope can't tell when this game is in an online match, so it waits until the game closes. This can be changed below.",
+            Wait::Game(_) => "Transfers wait while any game runs, as chosen below.",
+        }
+    }
+}
+
+/// Keeps transfers under a number of bytes a second.
+pub struct Limiter { per_sec: u64, since: Instant, sent: u64 }
+
+impl Limiter {
+    pub fn new(mbps: u32) -> Self { Limiter { per_sec: mbps as u64 * 1_000_000, since: Instant::now(), sent: 0 } }
+    /// How long to wait after sending `bytes` more.
+    pub fn after(&mut self, bytes: u64, now: Instant) -> Duration {
+        if self.per_sec == 0 { return Duration::ZERO }
+        if now.duration_since(self.since) > Duration::from_secs(2) { (self.since, self.sent) = (now, 0) }
+        self.sent += bytes;
+        let due = Duration::from_secs_f64(self.sent as f64 / self.per_sec as f64);
+        due.saturating_sub(now.duration_since(self.since))
+    }
+}
+
+// ---------- the queue ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Found, not copied yet.
+    Waiting,
+    /// Partly copied to its temporary file on the share.
+    Copying,
+    /// Copied, being compared with the original.
+    Verifying,
+    /// On the share, checked. The original is still on this PC.
+    Archived,
+    /// On the share, and deleted from this PC.
+    Deleted,
+    /// Gave up after several tries. Retry starts it again.
+    Failed,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self { Stage::Waiting => "waiting", Stage::Copying => "copying", Stage::Verifying => "verifying", Stage::Archived => "archived", Stage::Deleted => "deleted", Stage::Failed => "failed" }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s { "waiting" => Stage::Waiting, "copying" => Stage::Copying, "verifying" => Stage::Verifying, "archived" => Stage::Archived, "deleted" => Stage::Deleted, "failed" => Stage::Failed, _ => return None })
+    }
+    pub fn pending(self) -> bool { matches!(self, Stage::Waiting | Stage::Copying | Stage::Verifying) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub stage: Stage,
+    pub source: PathBuf,
+    pub size: u64,
+    /// Unix seconds: when the file was last written, and made.
+    pub modified: i64,
+    pub created: i64,
+    pub found: i64,
+    /// Where it goes under the share, decided once from what was known when it was made. Empty until then.
+    pub name: PathBuf,
+    /// Bytes in the temporary file when last saved.
+    pub copied: u64,
+    pub attempts: u32,
+    /// Not before this unix second.
+    pub retry_at: i64,
+    pub archived_at: i64,
+    pub error: String,
+}
+
+fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r") }
+fn unesc(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' { out.push(c); continue }
+        match chars.next() { Some('t') => out.push('\t'), Some('n') => out.push('\n'), Some('r') => out.push('\r'), Some(o) => out.push(o), None => {} }
+    }
+    out
+}
+
+impl Item {
+    pub fn new(source: PathBuf, size: u64, modified: i64, created: i64, now: i64) -> Self {
+        Item { stage: Stage::Waiting, source, size, modified, created, found: now, name: PathBuf::new(), copied: 0, attempts: 0, retry_at: 0, archived_at: 0, error: String::new() }
+    }
+    fn line(&self) -> String {
+        [self.stage.name().to_string(), esc(&self.source.to_string_lossy()), self.size.to_string(), self.modified.to_string(), self.created.to_string(),
+         self.found.to_string(), esc(&self.name.to_string_lossy()), self.copied.to_string(), self.attempts.to_string(), self.retry_at.to_string(),
+         self.archived_at.to_string(), esc(&self.error)].join("\t")
+    }
+    fn parse(line: &str) -> Option<Self> {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 12 { return None }
+        let n = |i: usize| f[i].parse::<i64>().ok();
+        Some(Item { stage: Stage::parse(f[0])?, source: PathBuf::from(unesc(f[1])), size: f[2].parse().ok()?, modified: n(3)?, created: n(4)?, found: n(5)?,
+            name: PathBuf::from(unesc(f[6])), copied: f[7].parse().ok()?, attempts: f[8].parse().ok()?, retry_at: n(9)?, archived_at: n(10)?, error: unesc(f[11]) })
+    }
+    /// The temporary file on the share, unique to this recording.
+    pub fn partial(&self, root: &Path) -> PathBuf {
+        let hash = self.source.to_string_lossy().to_lowercase().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let target = root.join(&self.name);
+        let file = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        target.with_file_name(format!("{file}.{hash:016x}.{PARTIAL}"))
+    }
+    /// The folder under its source it was saved in, which ReLive and ShadowPlay name after the game.
+    pub fn game_folder(&self, sources: &[String]) -> Option<String> {
+        let parent = self.source.parent()?;
+        let src = sources.iter().find(|s| path_inside(&self.source, Path::new(s)))?;
+        if norm(&parent.to_string_lossy()) == norm(src) { return None }
+        let rel = norm(&parent.to_string_lossy())[norm(src).len()..].trim_start_matches('\\').to_string();
+        let first = rel.split('\\').next()?;
+        // The real name, as it is spelled on disk.
+        let mut at = PathBuf::from(src);
+        for comp in parent.components().skip(Path::new(src).components().count()).take(1) { at.push(comp) }
+        let name = at.file_name()?.to_string_lossy().to_string();
+        let skip = ["desktop", "unknown", "replays", "screenshots", "clips", "recordings", "replay_cache", "thumb_cache"];
+        (!first.is_empty() && !skip.contains(&first)).then_some(name)
+    }
+}
+
+/// Every recording found, waiting, copied or deleted, saved after every change so a restart carries on.
+pub struct Queue { pub items: Vec<Item>, path: PathBuf }
+
+pub const QUEUE_HEADER: &str = "# PlayScope Recording Manager queue v1";
+
+impl Queue {
+    pub fn load(path: &Path) -> Queue {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        Queue { items: text.lines().filter(|l| !l.starts_with('#')).filter_map(Item::parse).collect(), path: path.to_path_buf() }
+    }
+    pub fn save(&self) -> std::io::Result<()> {
+        let temp = self.path.with_extension("tmp");
+        let mut f = std::fs::File::create(&temp)?;
+        let mut text = format!("{QUEUE_HEADER}\n");
+        for i in &self.items { text += &i.line(); text.push('\n') }
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&temp, &self.path)
+    }
+    pub fn pending(&self) -> (usize, u64) {
+        self.items.iter().filter(|i| i.stage.pending()).fold((0, 0), |(n, b), i| (n + 1, b + i.size - i.copied.min(i.size)))
+    }
+    pub fn reclaimed(&self) -> u64 { self.items.iter().filter(|i| i.stage == Stage::Deleted).map(|i| i.size).sum() }
+    /// Failed recordings start again.
+    pub fn retry_failed(&mut self) -> usize {
+        let mut n = 0;
+        for i in self.items.iter_mut().filter(|i| i.stage == Stage::Failed) { i.stage = Stage::Waiting; i.attempts = 0; i.retry_at = 0; i.error.clear(); n += 1 }
+        n
+    }
+    /// Forgets what is done with and can't come back: deleted recordings after 30 days, and archived ones whose
+    /// original is gone. Archived recordings still on this PC stay, so they aren't found again.
+    pub fn prune(&mut self, now: i64, exists: impl Fn(&Path) -> bool) {
+        self.items.retain(|i| match i.stage {
+            Stage::Deleted => now - i.archived_at < 30 * 86400,
+            Stage::Archived => exists(&i.source) || now - i.archived_at < 30 * 86400,
+            _ => true,
+        });
+    }
+}
+
+// ---------- the work ----------
+
+/// What a transfer needs from the rest of PlayScope.
+pub trait Host {
+    /// Transfers may go on. Asked between pieces of a file, so a match pauses one within a moment.
+    fn allowed(&mut self) -> bool;
+    /// What to name a recording by. None: not yet, as while finals.id hasn't got its round yet.
+    fn meta(&mut self, item: &Item) -> Option<(Meta, bool)>;
+    /// After each piece: sleeps to keep under a bandwidth limit, and shows progress.
+    fn sent(&mut self, item: &Item, done: u64, bytes: u64);
+    /// While its copy is compared with it: how much has been checked.
+    fn checking(&mut self, _item: &Item, _done: u64) {}
+    fn now(&self) -> i64;
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// Nothing to do now.
+    Idle,
+    /// Stopped for a match; carries on later from where it was.
+    Paused,
+    /// The share can't be reached. Nothing was lost.
+    NoShare(String),
+    /// One step done: copied, checked or archived. There may be more.
+    Progress,
+    /// Waits for what it is to be named by.
+    Later,
+}
+
+pub const PIECE: usize = 4 << 20;
+const TRIES: u32 = 5;
+
+pub fn unix(t: std::io::Result<SystemTime>) -> i64 { t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64) }
+
+/// Size, last written and made, of a file now.
+pub fn stat(p: &Path) -> Option<(u64, i64, i64)> {
+    let m = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
+    let modified = unix(m.modified());
+    let created = unix(m.created()).max(0);
+    Some((m.len(), modified, if created == 0 { modified } else { created.min(modified) }))
+}
+
+/// No program has the file open for writing. On Windows, asking for it without letting others write fails while a
+/// recorder still has it open. Elsewhere, only that it has stopped changing is known.
+pub fn not_in_use(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        return std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(p).is_ok();
+    }
+    #[allow(unreachable_code)]
+    std::fs::File::open(p).is_ok()
+}
+
+/// The share can be reached and written to. Says why not in words to show.
+pub fn test_share(destination: &str) -> Result<(), String> {
+    let root = Path::new(destination.trim());
+    match std::fs::metadata(root) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(format!("{} is a file, not a folder.", root.display())),
+        Err(e) => return Err(share_error(destination, &e)),
+    }
+    let probe = root.join(format!(".playscope-test-{}", std::process::id()));
+    let result = std::fs::write(&probe, b"PlayScope can write here").and_then(|_| std::fs::read(&probe)).map_err(|e| share_error(destination, &e));
+    let _ = std::fs::remove_file(&probe);
+    match result { Ok(b) if b == b"PlayScope can write here" => Ok(()), Ok(_) => Err("The share didn't give back what was written to it.".into()), Err(e) => Err(e) }
+}
+
+pub fn share_error(destination: &str, e: &std::io::Error) -> String {
+    let dest = destination.trim();
+    let drive = path_kind(dest) == Some(PathKind::Drive) && dest.as_bytes().get(1) == Some(&b':');
+    match (e.kind(), e.raw_os_error()) {
+        (std::io::ErrorKind::PermissionDenied, _) | (_, Some(5)) | (_, Some(1326)) =>
+            format!("Windows refused access to {dest}. Save the share's user name and password in Credential Manager under Windows Credentials, then test again."),
+        (std::io::ErrorKind::NotFound, _) | (_, Some(3)) | (_, Some(53)) | (_, Some(67)) if drive =>
+            format!("{dest} can't be found. PlayScope runs as administrator, and Windows doesn't show it drives mapped without. Use the share's network address instead, such as \\\\NAS\\Gameplay."),
+        (std::io::ErrorKind::NotFound, _) | (_, Some(3)) | (_, Some(53)) | (_, Some(67)) =>
+            format!("{dest} can't be found. Check that the NAS is on and the share's name is right."),
+        (_, Some(112)) | (_, Some(39)) | (_, Some(28)) => format!("{dest} is full."),
+        _ => format!("Can't use {dest}: {e}"),
+    }
+}
+
+fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
+    let (mut fa, mut fb) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if fa.metadata()?.len() != fb.metadata()?.len() { return Ok(Some(false)) }
+    let (mut ba, mut bb) = (vec![0u8; PIECE], vec![0u8; PIECE]);
+    let mut done = 0u64;
+    loop {
+        if !host.allowed() { return Ok(None) }
+        let n = read_full(&mut fa, &mut ba)?;
+        let m = read_full(&mut fb, &mut bb)?;
+        if n != m || ba[..n] != bb[..m] { return Ok(Some(false)) }
+        if n == 0 { return Ok(Some(true)) }
+        done += n as u64;
+        if let Some(i) = show { host.checking(i, done) }
+    }
+}
+
+fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) { Ok(0) => break, Ok(k) => n += k, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}, Err(e) => return Err(e) }
+    }
+    Ok(n)
+}
+
+/// Puts the checked file at `target`, or the next free name beside it, never over another file. A file already there
+/// with the same contents is this recording, archived before. Returns where it went.
+fn place(partial: &Path, target: &Path, host: &mut dyn Host) -> std::io::Result<Option<PathBuf>> {
+    let stem = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = target.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    for n in 1..1000 {
+        let candidate = if n == 1 { target.to_path_buf() } else { target.with_file_name(format!("{stem} ({n}).{ext}")) };
+        if candidate.exists() {
+            match same_contents(partial, &candidate, host, None)? {
+                None => return Ok(None),
+                Some(true) => { std::fs::remove_file(partial)?; return Ok(Some(candidate)) }
+                Some(false) => continue,
+            }
+        }
+        // Claims the name first, so nothing else lands there between looking and moving.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = std::fs::rename(partial, &candidate) { let _ = std::fs::remove_file(&candidate); return Err(e) }
+        return Ok(Some(candidate))
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "too many recordings with this name"))
+}
+
+pub struct Engine {
+    pub queue: Queue,
+    /// Files seen changing: size and last written, and since when they have stayed so.
+    seen: HashMap<PathBuf, (u64, i64, i64)>,
+}
+
+/// A file must stay the same this long, and be closed by its recorder, before it is copied.
+pub const SETTLE: i64 = 60;
+
+impl Engine {
+    pub fn new(queue: Queue) -> Self { Engine { queue, seen: HashMap::new() } }
+
+    /// Looks for new recordings in the sources. Cheap: it lists folders, and reads no files.
+    pub fn scan(&mut self, settings: &Settings, now: i64) {
+        let dest = norm(&settings.destination);
+        let mut found = vec![];
+        for src in &settings.sources {
+            if !dest.is_empty() && (inside(&norm(src), &dest) || inside(&dest, &norm(src))) { continue }
+            walk(Path::new(src), 0, &dest, &mut found);
+        }
+        let mut changed = false;
+        let mut still_there = std::collections::HashSet::new();
+        for path in found {
+            still_there.insert(path.clone());
+            let Some((size, modified, created)) = stat(&path) else { continue };
+            if let Some(item) = self.queue.items.iter_mut().find(|i| i.source == path) {
+                if item.size == size && item.modified == modified { continue }
+                // Recorded over, or added to, since it was found. It waits until it settles again.
+                if !matches!(item.stage, Stage::Waiting | Stage::Failed) || item.copied > 0 { continue }
+                self.queue.items.retain(|i| i.source != path);
+                changed = true;
+            }
+            let entry = self.seen.entry(path.clone()).or_insert((size, modified, now));
+            if (entry.0, entry.1) != (size, modified) { *entry = (size, modified, now); continue }
+            if now - entry.2 < SETTLE || now - modified < SETTLE / 2 || size == 0 || !not_in_use(&path) { continue }
+            self.seen.remove(&path);
+            self.queue.items.push(Item::new(path, size, modified, created, now));
+            changed = true;
+        }
+        self.seen.retain(|p, _| still_there.contains(p));
+        // Waiting recordings deleted from the PC before they were copied.
+        let before = self.queue.items.len();
+        self.queue.items.retain(|i| !(i.stage == Stage::Waiting && i.copied == 0 && !still_there.contains(&i.source) && !i.source.exists()));
+        if changed || before != self.queue.items.len() { let _ = self.queue.save(); }
+    }
+
+    /// The next recording to work on: one partly done first, then the oldest.
+    fn next(&self, now: i64, skip: &[PathBuf]) -> Option<usize> {
+        let ready = |i: &Item| i.stage.pending() && i.retry_at <= now && !skip.contains(&i.source);
+        self.queue.items.iter().position(|i| ready(i) && matches!(i.stage, Stage::Copying | Stage::Verifying))
+            .or_else(|| self.queue.items.iter().enumerate().filter(|(_, i)| ready(i)).min_by_key(|(_, i)| i.created).map(|(n, _)| n))
+    }
+
+    /// Does the next piece of work: copies, checks or archives one recording, or deletes originals that are due.
+    /// Returns as soon as the host says to stop.
+    pub fn step(&mut self, settings: &Settings, host: &mut dyn Host) -> Outcome {
+        let root = PathBuf::from(settings.destination.trim());
+        if settings.destination.trim().is_empty() { return Outcome::Idle }
+        if !host.allowed() { return Outcome::Paused }
+        if let Some(o) = self.delete_due(settings, &root, host) { return o }
+        let mut later = vec![];
+        loop {
+            let Some(n) = self.next(host.now(), &later) else { return if later.is_empty() { Outcome::Idle } else { Outcome::Later } };
+            match self.work(n, settings, &root, host) {
+                Outcome::Later => later.push(self.queue.items[n].source.clone()),
+                other => return other,
+            }
+        }
+    }
+
+    fn fail(&mut self, n: usize, error: String, now: i64) -> Outcome {
+        let item = &mut self.queue.items[n];
+        item.attempts += 1;
+        item.error = error;
+        if item.attempts >= TRIES { item.stage = Stage::Failed } else { item.retry_at = now + 60 * 5i64.pow(item.attempts.min(3) - 1) }
+        let _ = self.queue.save();
+        Outcome::Progress
+    }
+
+    fn work(&mut self, n: usize, settings: &Settings, root: &Path, host: &mut dyn Host) -> Outcome {
+        let now = host.now();
+        let item = self.queue.items[n].clone();
+        // The original must be just as it was found.
+        match stat(&item.source) {
+            None => {
+                if let Some(i) = self.queue.items.get(n) { if i.copied > 0 { let _ = std::fs::remove_file(i.partial(root)); } }
+                self.queue.items.remove(n);
+                let _ = self.queue.save();
+                return Outcome::Progress
+            }
+            Some((size, modified, _)) if size != item.size || modified != item.modified => {
+                if !item.name.as_os_str().is_empty() { let _ = std::fs::remove_file(item.partial(root)); }
+                self.queue.items.remove(n); // found again once it settles
+                let _ = self.queue.save();
+                return Outcome::Progress
+            }
+            _ => {}
+        }
+        if let Err(e) = std::fs::metadata(root).and_then(|m| if m.is_dir() { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder")) }) {
+            return Outcome::NoShare(share_error(&settings.destination, &e))
+        }
+        if root.join(MARKER).exists() && item.source.ancestors().any(|a| a.join(MARKER).exists()) {
+            return self.fail(n, "This recording is inside the archive, so it isn't copied again.".into(), now)
+        }
+        if item.name.as_os_str().is_empty() {
+            let Some((meta, known)) = host.meta(&item) else { return Outcome::Later };
+            let ext = item.source.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "mp4".into());
+            self.queue.items[n].name = relative_name(settings, &meta, known, &ext);
+            let _ = self.queue.save();
+        }
+        let item = self.queue.items[n].clone();
+        let partial = item.partial(root);
+        let io = |e: std::io::Error, this: &mut Engine| -> Outcome {
+            if std::fs::metadata(root).is_err() { return Outcome::NoShare(share_error(&settings.destination, &e)) }
+            this.fail(n, share_error(&settings.destination, &e), now)
+        };
+        if matches!(item.stage, Stage::Waiting | Stage::Copying) {
+            match copy_piecewise(&item, &partial, host, |copied| { self.queue.items[n].copied = copied; self.queue.items[n].stage = Stage::Copying; let _ = self.queue.save(); }) {
+                Ok(true) => {}
+                Ok(false) => return Outcome::Paused,
+                Err(e) => return io(e, self),
+            }
+            let it = &mut self.queue.items[n];
+            (it.stage, it.copied) = (Stage::Verifying, it.size);
+            let _ = self.queue.save();
+            return Outcome::Progress
+        }
+        // Verifying: every byte on the share is compared with the original before anything is called archived.
+        match same_contents(&item.source, &partial, host, Some(&item)) {
+            Ok(None) => return Outcome::Paused,
+            Ok(Some(false)) => {
+                let _ = std::fs::remove_file(&partial);
+                let it = &mut self.queue.items[n];
+                (it.stage, it.copied) = (Stage::Waiting, 0);
+                return self.fail(n, "The copy on the share didn't match the recording, so it is being copied again.".into(), now)
+            }
+            Ok(Some(true)) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::metadata(root).is_ok() => {
+                let it = &mut self.queue.items[n];
+                (it.stage, it.copied) = (Stage::Waiting, 0); // the temporary file went missing: start over
+                let _ = self.queue.save();
+                return Outcome::Progress
+            }
+            Err(e) => return io(e, self),
+        }
+        let target = root.join(&item.name);
+        match place(&partial, &target, host) {
+            Ok(None) => return Outcome::Paused,
+            Ok(Some(at)) => {
+                let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(MARKER));
+                let it = &mut self.queue.items[n];
+                it.name = at.strip_prefix(root).map(Path::to_path_buf).unwrap_or(at);
+                (it.stage, it.archived_at, it.error) = (Stage::Archived, now, String::new());
+                let _ = self.queue.save();
+            }
+            Err(e) => return io(e, self),
+        }
+        Outcome::Progress
+    }
+
+    /// Deletes originals from this PC once they are due, if deleting is chosen: only those archived and checked,
+    /// still unchanged, whose copy is still on the share at its full size.
+    fn delete_due(&mut self, settings: &Settings, root: &Path, host: &mut dyn Host) -> Option<Outcome> {
+        let days = settings.delete_after?;
+        let now = host.now();
+        let due = self.queue.items.iter().position(|i| i.stage == Stage::Archived && i.error.is_empty() && now - i.archived_at >= days as i64 * 86400)?;
+        let item = self.queue.items[due].clone();
+        let copy = std::fs::metadata(root.join(&item.name));
+        let it = &mut self.queue.items[due];
+        match (stat(&item.source), copy) {
+            (Some((size, modified, _)), Ok(c)) if size == item.size && modified == item.modified && c.len() == item.size => {
+                if let Err(e) = std::fs::remove_file(&item.source) { it.error = format!("Couldn't delete it from this PC: {e}") } else { it.stage = Stage::Deleted }
+            }
+            (None, _) => it.stage = Stage::Deleted, // deleted by someone else
+            (Some(_), _) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &std::io::Error::new(std::io::ErrorKind::NotFound, "")))),
+            (Some(_), Ok(_)) => it.error = "It changed after it was archived, so it was kept on this PC.".into(),
+            (Some(_), Err(_)) => it.error = "Its copy on the share is missing, so it was kept on this PC.".into(),
+        }
+        let _ = self.queue.save();
+        Some(Outcome::Progress)
+    }
+}
+
+/// Copies what isn't on the share yet into the temporary file, a piece at a time. Ok(false) if told to stop: what is
+/// copied stays, and the next time carries on from there. `save` hears how far it has got.
+fn copy_piecewise(item: &Item, partial: &Path, host: &mut dyn Host, mut save: impl FnMut(u64)) -> std::io::Result<bool> {
+    if let Some(dir) = partial.parent() { std::fs::create_dir_all(dir)? }
+    let mut out = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(partial)?;
+    // Only what was saved as copied counts: after a crash, more may be in the file without having reached the disk.
+    let mut have = out.metadata()?.len().min(item.copied);
+    if have > item.size { have = 0 }
+    out.set_len(have)?;
+    out.seek(SeekFrom::Start(have))?;
+    let mut src = open_source(&item.source)?;
+    src.seek(SeekFrom::Start(have))?;
+    let mut buf = vec![0u8; PIECE];
+    let mut since_save = 0u64;
+    while have < item.size {
+        if !host.allowed() { out.flush()?; out.sync_data()?; save(have); return Ok(false) }
+        let want = ((item.size - have) as usize).min(PIECE);
+        let n = read_full(&mut src, &mut buf[..want])?;
+        if n == 0 { return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the recording got shorter while it was copied")) }
+        out.write_all(&buf[..n])?;
+        have += n as u64;
+        since_save += n as u64;
+        host.sent(item, have, n as u64);
+        if since_save >= 256 << 20 { out.sync_data()?; save(have); since_save = 0 }
+    }
+    out.sync_all()?;
+    Ok(true)
+}
+
+fn open_source(p: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        return std::fs::OpenOptions::new().read(true).custom_flags(0x0800_0000 /* FILE_FLAG_SEQUENTIAL_SCAN */).open(p);
+    }
+    #[allow(unreachable_code)]
+    std::fs::File::open(p)
+}
+
+/// Folders recording programs keep for themselves: ReLive's instant replay buffer and its thumbnails.
+const CACHES: &[&str] = &["replay_cache", "thumb_cache"];
+
+/// The way a game is already spelled elsewhere, for a folder named after it: ReLive names folders
+/// "THE FINALS", and sometimes with two spaces in a row. The folder's own name when nothing matches.
+pub fn spelled_like(folder: &str, known: &[&str]) -> String {
+    let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wanted = squash(folder).to_lowercase();
+    known.iter().find(|k| squash(k).to_lowercase() == wanted).map(|k| k.trim().to_string()).unwrap_or_else(|| squash(folder))
+}
+
+/// Recordings under a source folder, a few folders deep. Never the share, never a temporary file,
+/// never a recording program's own cache.
+fn walk(dir: &Path, depth: u32, dest: &str, found: &mut Vec<PathBuf>) {
+    if depth > 4 || found.len() > 20_000 { return }
+    if !dest.is_empty() && inside(&norm(&dir.to_string_lossy()), dest) { return }
+    if dir.join(MARKER).exists() { return }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_symlink() { continue }
+        if t.is_dir() {
+            if !CACHES.contains(&e.file_name().to_string_lossy().to_lowercase().as_str()) { walk(&p, depth + 1, dest, found) }
+        } else if t.is_file() && is_video(&p) && !p.to_string_lossy().ends_with(PARTIAL) { found.push(p) }
+    }
+}
+
+/// "1.4 GB"
+pub fn size_text(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e12 { format!("{:.2} TB", b / 1e12) } else if b >= 1e9 { format!("{:.1} GB", b / 1e9) } else if b >= 1e6 { format!("{:.0} MB", b / 1e6) } else if bytes > 0 { format!("{:.0} KB", (b / 1e3).max(1.0)) } else { "0 MB".into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("playscope-rec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Lets through a number of pieces, then says stop, as a match starting would.
+    struct Test { pieces: Option<Cell<u32>>, now: i64, meta: Option<(Meta, bool)>, asked: u32 }
+    impl Test {
+        fn open() -> Self { Test { pieces: None, now: 1_000_000, meta: Some((Meta { game: "The Finals".into(), date: "2026-12-09".into(), time: "21-42-08".into(), original: "clip".into(), ..Default::default() }, true)), asked: 0 } }
+        fn stop_after(n: u32) -> Self { Test { pieces: Some(Cell::new(n)), ..Test::open() } }
+    }
+    impl Host for Test {
+        fn allowed(&mut self) -> bool {
+            match &self.pieces { None => true, Some(c) => { let n = c.get(); if n == 0 { false } else { c.set(n - 1); true } } }
+        }
+        fn meta(&mut self, _: &Item) -> Option<(Meta, bool)> { self.asked += 1; self.meta.clone() }
+        fn sent(&mut self, _: &Item, _: u64, _: u64) {}
+        fn now(&self) -> i64 { self.now }
+    }
+
+    fn recording(dir: &Path, name: &str, len: usize) -> (PathBuf, Vec<u8>) {
+        let p = dir.join(name);
+        let data: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        (p, data)
+    }
+
+    fn engine_with(dir: &Path, files: &[&PathBuf]) -> Engine {
+        let mut q = Queue::load(&dir.join("queue.tsv"));
+        for f in files { let (s, m, c) = stat(f).unwrap(); q.items.push(Item::new((*f).clone(), s, m, c, 0)) }
+        Engine::new(q)
+    }
+
+    fn settings(src: &Path, dest: &Path) -> Settings {
+        Settings { enabled: true, sources: vec![src.to_string_lossy().into()], destination: dest.to_string_lossy().into(), ..Default::default() }
+    }
+
+    fn run(e: &mut Engine, s: &Settings, host: &mut dyn Host) {
+        for _ in 0..100 { if matches!(e.step(s, host), Outcome::Idle) { return } }
+        panic!("never finished");
+    }
+
+    #[test]
+    fn copies_checks_and_names_a_recording_without_touching_the_original() {
+        let d = temp("copy");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (file, data) = recording(&src, "raw.MP4", 3 * PIECE + 123);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&file]);
+        run(&mut e, &s, &mut Test::open());
+        let out = dest.join("The Finals").join("2026-12-09 - 21-42-08.mp4");
+        assert_eq!(std::fs::read(&out).unwrap(), data);
+        assert!(file.exists(), "copy only, until deleting is chosen");
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        assert!(dest.join(MARKER).exists());
+        // No temporary files left behind.
+        assert!(std::fs::read_dir(dest.join("The Finals")).unwrap().all(|f| !f.unwrap().path().to_string_lossy().ends_with(PARTIAL)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_match_pauses_a_transfer_which_resumes_where_it_stopped_even_after_a_restart() {
+        let d = temp("resume");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (file, data) = recording(&src, "long.mkv", 5 * PIECE + 9);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&file]);
+        // Two pieces, then a match starts.
+        assert_eq!(e.step(&s, &mut Test::stop_after(3)), Outcome::Paused);
+        let copied = e.queue.items[0].copied;
+        assert_eq!(copied, 2 * PIECE as u64);
+        assert_eq!(e.queue.items[0].stage, Stage::Copying);
+        assert!(!dest.join("The Finals").join("2026-12-09 - 21-42-08.mkv").exists(), "nothing appears under its name until checked");
+        // PlayScope restarts: the queue is read back and the copy carries on from the same place.
+        let mut e = Engine::new(Queue::load(&d.join("queue.tsv")));
+        assert_eq!(e.queue.items[0].copied, copied);
+        struct Counting(Test, u64);
+        impl Host for Counting {
+            fn allowed(&mut self) -> bool { self.0.allowed() }
+            fn meta(&mut self, i: &Item) -> Option<(Meta, bool)> { self.0.meta(i) }
+            fn sent(&mut self, _: &Item, _: u64, b: u64) { self.1 += b }
+            fn now(&self) -> i64 { self.0.now }
+        }
+        let mut host = Counting(Test::open(), 0);
+        run(&mut e, &s, &mut host);
+        assert_eq!(host.1, data.len() as u64 - copied, "only the rest is sent");
+        assert_eq!(std::fs::read(dest.join("The Finals").join("2026-12-09 - 21-42-08.mkv")).unwrap(), data);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn after_a_crash_only_what_was_saved_as_copied_is_trusted() {
+        let d = temp("crash");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, data) = recording(&src, "a.mp4", 3 * PIECE);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        assert_eq!(e.step(&s, &mut Test::stop_after(2)), Outcome::Paused);
+        // The power went: the file has more in it than was saved, and not what it should be.
+        let partial = e.queue.items[0].partial(&dest);
+        std::fs::OpenOptions::new().append(true).open(&partial).unwrap().write_all(&vec![0u8; 1000]).unwrap();
+        run(&mut e, &s, &mut Test::open());
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        assert_eq!(e.queue.items[0].attempts, 0, "no bad copy to throw away");
+        assert_eq!(std::fs::read(dest.join(&e.queue.items[0].name)).unwrap(), data);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_bad_copy_is_never_archived_and_the_original_is_never_deleted_for_it() {
+        let d = temp("verify");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (file, data) = recording(&src, "a.mp4", PIECE + 5);
+        let s = Settings { delete_after: Some(0), ..settings(&src, &dest) };
+        let mut e = engine_with(&d, &[&file]);
+        let mut host = Test::open();
+        assert_eq!(e.step(&s, &mut host), Outcome::Progress); // copied
+        assert_eq!(e.queue.items[0].stage, Stage::Verifying);
+        // The share corrupts a byte.
+        let partial = e.queue.items[0].partial(&dest);
+        let mut bad = std::fs::read(&partial).unwrap();
+        bad[10] ^= 0xFF;
+        std::fs::write(&partial, bad).unwrap();
+        assert_eq!(e.step(&s, &mut host), Outcome::Progress);
+        assert_eq!(e.queue.items[0].stage, Stage::Waiting);
+        assert!(e.queue.items[0].error.contains("didn't match"));
+        assert!(file.exists() && !partial.exists());
+        // Tried again later, it works, and only then is the original deleted.
+        host.now += 3600;
+        run(&mut e, &s, &mut host);
+        assert_eq!(e.queue.items[0].stage, Stage::Deleted);
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(dest.join(&e.queue.items[0].name)).unwrap(), data);
+        assert_eq!(e.queue.reclaimed(), data.len() as u64);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn originals_are_kept_until_their_retention_is_over_and_only_if_their_copy_is_still_there() {
+        let d = temp("retain");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 1000);
+        let (b, _) = recording(&src, "b.mp4", 2000);
+        let s = Settings { delete_after: Some(7), ..settings(&src, &dest) };
+        let mut e = engine_with(&d, &[&a, &b]);
+        let mut host = Test::open();
+        host.meta = Some((Meta { original: "x".into(), ..Default::default() }, false));
+        run(&mut e, &s, &mut host);
+        assert!(a.exists() && b.exists(), "kept for 7 days");
+        // Someone tidies the share and removes b's copy.
+        std::fs::remove_file(dest.join(&e.queue.items[1].name)).unwrap();
+        host.now += 7 * 86400;
+        run(&mut e, &s, &mut host);
+        assert!(!a.exists() && b.exists());
+        assert_eq!(e.queue.items[0].stage, Stage::Deleted);
+        assert_eq!(e.queue.items[1].stage, Stage::Archived);
+        assert!(e.queue.items[1].error.contains("missing"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_name_already_taken_gets_a_number_and_nothing_is_overwritten() {
+        let d = temp("collide");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(dest.join("The Finals")).unwrap();
+        let existing = dest.join("The Finals").join("2026-12-09 - 21-42-08.mp4");
+        std::fs::write(&existing, b"someone else's video").unwrap();
+        let (a, da) = recording(&src, "a.mp4", 3000);
+        let (b, db) = recording(&src, "b.mp4", 4000);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a, &b]);
+        run(&mut e, &s, &mut Test::open());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"someone else's video");
+        assert_eq!(std::fs::read(dest.join("The Finals").join("2026-12-09 - 21-42-08 (2).mp4")).unwrap(), da);
+        assert_eq!(std::fs::read(dest.join("The Finals").join("2026-12-09 - 21-42-08 (3).mp4")).unwrap(), db);
+        // The same recording found again, as after its history is forgotten, isn't copied twice.
+        let mut again = engine_with(&d, &[&a]);
+        again.queue.items.truncate(0);
+        let (sz, m, c) = stat(&a).unwrap();
+        again.queue.items.push(Item::new(a.clone(), sz, m, c, 0));
+        run(&mut again, &s, &mut Test::open());
+        assert_eq!(again.queue.items[0].name, Path::new("The Finals").join("2026-12-09 - 21-42-08 (2).mp4"));
+        assert_eq!(std::fs::read_dir(dest.join("The Finals")).unwrap().count(), 3);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_unreachable_share_waits_and_loses_nothing() {
+        let d = temp("noshare");
+        let src = d.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 100);
+        let s = settings(&src, &d.join("not-there"));
+        let mut e = engine_with(&d, &[&a]);
+        assert!(matches!(e.step(&s, &mut Test::open()), Outcome::NoShare(_)));
+        assert_eq!(e.queue.items[0].stage, Stage::Waiting);
+        assert_eq!(e.queue.items[0].attempts, 0);
+        assert!(a.exists());
+        assert!(test_share(&d.join("not-there").to_string_lossy()).is_err());
+        assert!(test_share(&src.to_string_lossy()).is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_recording_changed_or_removed_before_it_is_copied_is_dropped_not_half_copied() {
+        let d = temp("changed");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 2 * PIECE);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        assert_eq!(e.step(&s, &mut Test::stop_after(2)), Outcome::Paused);
+        let partial = e.queue.items[0].partial(&dest);
+        assert!(partial.exists());
+        std::fs::OpenOptions::new().append(true).open(&a).unwrap().write_all(b"more").unwrap();
+        // Same size check fails: forgotten until it is found and settles again.
+        e.queue.items[0].modified -= 1;
+        assert_eq!(e.step(&s, &mut Test::open()), Outcome::Progress);
+        assert!(e.queue.items.is_empty() && !partial.exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn finds_recordings_only_once_they_settle_and_skips_the_share_and_temporary_files() {
+        let d = temp("scan");
+        let (src, dest) = (d.join("src"), d.join("src-share"));
+        std::fs::create_dir_all(src.join("The Finals")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        recording(&src.join("The Finals"), "clip.mp4", 10);
+        recording(&src, "notes.txt", 10);
+        recording(&src, ".hidden.mp4", 10);
+        recording(&src, "x.mp4.abc.playscope-partial", 10);
+        // ReLive's instant replay buffer is written all the time, and is never a recording to keep.
+        std::fs::create_dir_all(src.join("replay_cache")).unwrap();
+        recording(&src.join("replay_cache"), "replay_0.mp4", 10);
+        let s = settings(&src, &dest);
+        let mut e = Engine::new(Queue::load(&d.join("q.tsv")));
+        let t = unix(Ok(SystemTime::now()));
+        e.scan(&s, t);
+        assert!(e.queue.items.is_empty(), "not settled yet");
+        e.scan(&s, t + SETTLE);
+        assert_eq!(e.queue.items.len(), 1);
+        assert_eq!(e.queue.items[0].game_folder(&s.sources).as_deref(), Some("The Finals"));
+        e.scan(&s, t + 2 * SETTLE);
+        assert_eq!(e.queue.items.len(), 1, "not found twice");
+        // A source that is the archive is never read.
+        std::fs::write(src.join(MARKER), b"").unwrap();
+        let mut e2 = Engine::new(Queue::load(&d.join("q2.tsv")));
+        e2.scan(&s, t);
+        e2.scan(&s, t + SETTLE);
+        assert!(e2.queue.items.is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_queue_survives_a_restart_with_odd_names() {
+        let d = temp("queue");
+        let mut q = Queue::load(&d.join("q.tsv"));
+        let mut i = Item::new(PathBuf::from("C:\\Videos\\tab\there\\new\nline.mp4"), 5, 6, 7, 8);
+        (i.stage, i.copied, i.error, i.name) = (Stage::Copying, 3, "it\\failed\tthere".into(), PathBuf::from("The Finals\\a.mp4"));
+        q.items.push(i.clone());
+        q.save().unwrap();
+        assert_eq!(Queue::load(&d.join("q.tsv")).items, vec![i]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn transfers_wait_for_matches_a_cooldown_and_games_it_cant_see_into() {
+        let s = Settings::default();
+        let now = Instant::now();
+        assert_eq!(decide(&Activity::default(), &s, now), None);
+        // A game in its menus or lobby is fine.
+        assert_eq!(decide(&Activity { game: Some("The Finals".into()), ..Default::default() }, &s, now), None);
+        assert_eq!(decide(&Activity { match_active: true, game: Some("The Finals".into()), ..Default::default() }, &s, now), Some(Wait::Match));
+        let ended = Activity { match_ended: Some(now), ..Default::default() };
+        assert_eq!(decide(&ended, &s, now + Duration::from_secs(30)), Some(Wait::Cooldown(90)));
+        assert_eq!(decide(&ended, &s, now + Duration::from_secs(COOLDOWN)), None);
+        assert_eq!(decide(&ended, &Settings { cooldown_secs: 0, ..s.clone() }, now), None);
+        let unsure = Activity { undetected: Some("Elden Ring".into()), game: Some("Elden Ring".into()), ..Default::default() };
+        assert_eq!(decide(&unsure, &s, now), Some(Wait::Undetected("Elden Ring".into())));
+        assert_eq!(decide(&unsure, &Settings { undetected: Undetected::Transfer, ..s.clone() }, now), None);
+        assert_eq!(decide(&Activity { game: Some("Hades".into()), ..Default::default() }, &Settings { pause_for_games: true, ..s.clone() }, now), Some(Wait::Game("Hades".into())));
+        assert_eq!(Wait::Match.text(), "Waiting for online match to finish");
+        assert_eq!(Wait::Cooldown(90).text(), "Transfers resume in 2 min");
+    }
+
+    #[test]
+    fn hashing_and_checking_stop_during_a_match_too() {
+        let d = temp("verifypause");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 3 * PIECE);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        assert_eq!(e.step(&s, &mut Test::open()), Outcome::Progress);
+        assert_eq!(e.queue.items[0].stage, Stage::Verifying);
+        assert_eq!(e.step(&s, &mut Test::stop_after(2)), Outcome::Paused);
+        assert_eq!(e.queue.items[0].stage, Stage::Verifying);
+        // And nothing at all starts while one is on.
+        assert_eq!(e.step(&s, &mut Test::stop_after(0)), Outcome::Paused);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn waits_for_a_recordings_details_without_holding_up_the_others() {
+        let d = temp("later");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 10);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        let mut host = Test { meta: None, ..Test::open() };
+        assert_eq!(e.step(&s, &mut host), Outcome::Later);
+        assert_eq!(e.queue.items[0].stage, Stage::Waiting);
+        assert!(e.queue.items[0].name.as_os_str().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn limits_bandwidth() {
+        let t = Instant::now();
+        let mut l = Limiter::new(10);
+        assert_eq!(l.after(5_000_000, t).as_millis(), 500);
+        assert_eq!(l.after(5_000_000, t + Duration::from_millis(500)).as_millis(), 500);
+        assert_eq!(Limiter::new(0).after(u64::MAX / 2, t), Duration::ZERO);
+    }
+
+    fn meta() -> Meta {
+        Meta { game: "The Finals".into(), season: "Season 12".into(), date: "2026-12-09".into(), time: "21-42-08".into(), map: "Monaco".into(),
+            mode: "Ranked".into(), original: "Replay 2026.12.09".into(), pc: "LUMI".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn names_recordings_from_templates() {
+        let s = Settings::default();
+        assert_eq!(relative_name(&s, &meta(), true, "MP4"), Path::new("The Finals").join("Season 12").join("2026-12-09 - Monaco - Ranked - 21-42-08.mp4"));
+        // Missing details are left out with their separators, and an empty folder is skipped.
+        let less = Meta { season: String::new(), map: String::new(), ..meta() };
+        assert_eq!(relative_name(&s, &less, true, "mkv"), Path::new("The Finals").join("2026-12-09 - Ranked - 21-42-08.mkv"));
+        let none = Meta { season: String::new(), map: String::new(), mode: String::new(), ..meta() };
+        assert_eq!(relative_name(&s, &none, true, "mp4"), Path::new("The Finals").join("2026-12-09 - 21-42-08.mp4"));
+        let first_missing = Settings { file: "{Map} - {Mode} - {Date}".into(), ..s.clone() };
+        assert_eq!(relative_name(&first_missing, &less, true, "mp4"), Path::new("The Finals").join("Ranked - 2026-12-09.mp4"));
+        let brackets = Settings { file: "{Date} [{FPS} fps]".into(), ..s.clone() };
+        assert_eq!(relative_name(&brackets, &Meta { fps: "187".into(), ..meta() }, true, "mp4").file_name().unwrap(), "2026-12-09 [187 fps].mp4");
+        assert_eq!(render("{Date} [{FPS} fps]", &meta()), vec!["2026-12-09"]);
+        // Unknown game: the fallback, which keeps the original name.
+        assert_eq!(relative_name(&s, &meta(), false, "mp4"), Path::new("Other recordings").join("Replay 2026.12.09.mp4"));
+        // Lower or other case in the names works too.
+        assert_eq!(render("{game}/{SEASON}", &meta()), vec!["The Finals", "Season 12"]);
+    }
+
+    #[test]
+    fn names_are_safe_on_windows() {
+        let bad = Meta { game: "Halo: Reach / MCC?".into(), map: "CON".into(), mode: "a\\b|c*".into(), date: "2026-12-09".into(), ..Default::default() };
+        let s = Settings { file: "{Map} {Mode} {Date}".into(), ..Default::default() };
+        let p = relative_name(&s, &bad, true, "mp4");
+        assert_eq!(p, Path::new("Halo Reach MCC").join("CON a b c 2026-12-09.mp4"));
+        assert_eq!(relative_name(&Settings { file: "{Map}".into(), ..Default::default() }, &bad, true, "mp4"), Path::new("Halo Reach MCC").join("_CON.mp4"));
+        assert_eq!(clean_part("..trailing dots.. "), "trailing dots");
+        assert_eq!(clean_part("lpt1.txt"), "_lpt1.txt");
+        assert_eq!(clean_part(&"x".repeat(300)).len(), 100);
+        assert_eq!(relative_name(&Settings { folders: "../{Game}/..".into(), ..s }, &bad, true, "mp4").components().count(), 2);
+    }
+
+    #[test]
+    fn checks_templates() {
+        assert!(check_template(FOLDERS).is_ok() && check_template(FILE).is_ok() && check_template(FALLBACK).is_ok());
+        assert!(check_template("{Date} - {Gmae}").unwrap_err().contains("{Gmae}"));
+        assert!(check_template("{Date").is_err());
+        assert!(check_template("Date}").is_err());
+        assert!(Settings { file: "".into(), ..Default::default() }.check().is_err());
+    }
+
+    #[test]
+    fn refuses_paths_that_could_copy_recordings_into_themselves() {
+        let ok = Settings { enabled: true, sources: vec![r"C:\Users\me\Videos\Radeon ReLive".into(), r"D:\OBS".into()], destination: r"\\NAS\Gameplay".into(), ..Default::default() };
+        assert_eq!(ok.check(), Ok(()));
+        assert!(Settings { destination: r"Z:\Gameplay".into(), ..ok.clone() }.check().is_ok());
+        let err = |s: Settings| s.check().unwrap_err();
+        assert!(err(Settings { destination: r"C:\Users\me\Videos\Radeon ReLive\Archive".into(), ..ok.clone() }).contains("overlap"));
+        assert!(err(Settings { destination: r"c:/users/ME/videos".into(), ..ok.clone() }).contains("overlap"));
+        assert!(err(Settings { sources: vec![r"C:\Users\me\Videos".into(), r"C:\Users\me\Videos\NVIDIA".into()], ..ok.clone() }).contains("overlap"));
+        assert!(err(Settings { sources: vec![r"C:\".into()], ..ok.clone() }).contains("whole drive"));
+        assert!(err(Settings { destination: r"Z:".into(), ..ok.clone() }).contains("whole drive"));
+        assert!(err(Settings { destination: "Gameplay".into(), ..ok.clone() }).contains("network address"));
+        assert!(err(Settings { destination: r"\\NAS".into(), ..ok.clone() }).contains("network address"));
+        assert!(err(Settings { destination: r"\\?\C:\x".into(), ..ok.clone() }).contains("network address"));
+        assert!(err(Settings { sources: vec![], ..ok.clone() }).contains("Add a folder"));
+        assert!(err(Settings { destination: String::new(), ..ok.clone() }).contains("network share"));
+        // Off, it can be saved half filled in.
+        assert!(Settings { enabled: false, sources: vec![], destination: String::new(), ..ok }.check().is_ok());
+    }
+
+    #[test]
+    fn settings_are_off_and_copy_only_by_default_and_survive_a_save() {
+        let d = Settings::default();
+        assert!(!d.enabled && d.delete_after.is_none() && d.undetected == Undetected::Wait);
+        let s = Settings { enabled: true, sources: vec![r"C:\A".into(), r"D:\B".into()], destination: r"\\NAS\G".into(), delete_after: Some(14),
+            cooldown_secs: 300, undetected: Undetected::Transfer, pause_for_games: true, limit_mbps: 40, file: "{Date}".into(),
+            labels: vec![Label::new("The Finals", LabelKind::Season, "2026-09-01", "Season 12").unwrap()], ..Default::default() };
+        assert_eq!(Settings::parse(&s.serialize()), s);
+        assert_eq!(Settings::parse("delete_after=\n").delete_after, None);
+        assert_eq!(Settings::parse(""), Settings::default());
+        // A line break typed into a field can't add a setting.
+        let sneaky = Settings { destination: "\\\\NAS\\G\nenabled=true".into(), ..Default::default() };
+        assert!(!Settings::parse(&sneaky.serialize()).enabled);
+    }
+
+    #[test]
+    fn manual_seasons_and_versions_cover_the_dates_they_start_from() {
+        let s = Settings { labels: vec![
+            Label::new("The Finals", LabelKind::Season, "2026-06-11", "Season 11").unwrap(),
+            Label::new("The Finals", LabelKind::Season, "2026-09-10", "Season 12").unwrap(),
+            Label::new("The Finals", LabelKind::Version, "2026-09-10", "12.0").unwrap(),
+        ], ..Default::default() };
+        assert_eq!(s.label("the finals", LabelKind::Season, "2026-12-09"), Some("Season 12"));
+        assert_eq!(s.label("The Finals", LabelKind::Season, "2026-07-01"), Some("Season 11"));
+        assert_eq!(s.label("The Finals", LabelKind::Season, "2026-01-01"), None);
+        assert_eq!(s.label("ARC Raiders", LabelKind::Season, "2026-12-09"), None);
+        assert_eq!(s.label("The Finals", LabelKind::Version, "2026-12-09"), Some("12.0"));
+        for bad in [("", "2026-01-01", "x"), ("G", "2026-1-1", "x"), ("G", "2026-13-01", "x"), ("G", "2026-01-01", ""), ("G|H", "2026-01-01", "x")] {
+            assert!(Label::new(bad.0, LabelKind::Season, bad.1, bad.2).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn recordings_belong_to_the_session_they_were_made_in() {
+        let s = |start, end, game: &str, play| Session { start, end, game: game.into(), play, ..Default::default() };
+        let sessions = vec![s(1000, 2000, "The Finals", false), s(2100, 3000, "The Finals", false), s(5000, 9000, "Elden Ring", true)];
+        assert_eq!(associate(&sessions, 1100, 1900).unwrap().start, 1000);
+        // Started a little early, saved a little late.
+        assert_eq!(associate(&sessions, 980, 2040).unwrap().start, 1000);
+        // Mostly in the second.
+        assert_eq!(associate(&sessions, 1800, 2900).unwrap().start, 2100);
+        // A replay clip saved at one moment.
+        assert_eq!(associate(&sessions, 6000, 6001).unwrap().game, "Elden Ring");
+        // Long before anything was recorded: not known.
+        assert!(associate(&sessions, 100, 400).is_none());
+        // Only a little of it overlaps: not known either.
+        assert!(associate(&sessions, 3000, 4900).is_none());
+        let row = Session { start: 1, end: 2, game: "A, B".into(), play: true, steam_app: Some(7), version: "1.2".into(), build: "33".into(), driver: "25.1".into(), gpu: "RX".into(), fps: Some(144.04) };
+        let back = Session::parse_all(&format!("{CONTEXT_HEADER}\n{}\n", row.row()));
+        assert_eq!(back, vec![Session { game: "A  B".into(), fps: Some(144.0), ..row }]);
+    }
+
+    #[test]
+    fn finds_recording_folders_and_the_game_folder_a_recording_is_in() {
+        let d = temp("found");
+        let home = d.join("me");
+        std::fs::create_dir_all(home.join("Videos").join("Radeon ReLive")).unwrap();
+        let profile = d.join("appdata").join("obs-studio").join("basic").join("profiles").join("Untitled");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("basic.ini"), "[SimpleOutput]\nFilePath=D:/OBS\n[AdvOut]\nRecFilePath=D:\\OBS\n").unwrap();
+        let found = common_sources(&home, &d.join("appdata"), None, |p| p.exists() || p.to_string_lossy().starts_with("D:"));
+        assert_eq!(found.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["Radeon ReLive", "OBS"]);
+        assert_eq!(found[1].1, PathBuf::from("D:\\OBS"));
+        // Where AMD Software says ReLive saves comes first, and the default folder isn't listed twice.
+        let moved = d.join("E").join("Clips");
+        std::fs::create_dir_all(&moved).unwrap();
+        let found = common_sources(&home, &d.join("appdata"), Some(moved.clone()), |p| p.exists());
+        assert_eq!(found.iter().map(|f| f.1.clone()).collect::<Vec<_>>(), [moved, home.join("Videos").join("Radeon ReLive")]);
+        assert_eq!(common_sources(&home, &d.join("appdata"), Some(home.join("Videos").join("Radeon ReLive")), |p| p.exists()).len(), 1);
+        let item = |p: &str| Item::new(PathBuf::from(p), 1, 1, 1, 1);
+        let sources = vec!["/v/Radeon ReLive".to_string()];
+        assert_eq!(item("/v/Radeon ReLive/THE FINALS/a.mp4").game_folder(&sources).as_deref(), Some("THE FINALS"));
+        assert_eq!(item("/v/Radeon ReLive/a.mp4").game_folder(&sources), None);
+        assert_eq!(item("/v/Radeon ReLive/Desktop/a.mp4").game_folder(&sources), None);
+        assert_eq!(item("/v/Radeon ReLive/replay_cache/a.mp4").game_folder(&sources), None);
+        // ReLive's spelling of a game gives way to the one PlayScope already knows.
+        let known = ["The Finals", "Call of Duty Black Ops 7 Warzone 2.0"];
+        assert_eq!(spelled_like("THE FINALS", &known), "The Finals");
+        assert_eq!(spelled_like("Call of Duty Black Ops 7  Warzone 2.0", &known), "Call of Duty Black Ops 7 Warzone 2.0");
+        assert_eq!(spelled_like("ARC  Raiders", &known), "ARC Raiders");
+        assert!(is_video(Path::new("a.MKV")) && !is_video(Path::new("a.png")) && !is_video(Path::new("~a.mp4")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn says_sizes() {
+        assert_eq!(size_text(1_400_000_000), "1.4 GB");
+        assert_eq!(size_text(52_000_000), "52 MB");
+        assert_eq!(size_text(0), "0 MB");
+    }
+}

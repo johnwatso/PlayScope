@@ -1094,6 +1094,18 @@ def finals_rounds(p) -> dict:
     return {**choices, **info, "rounds": rows, "matches": used}
 
 
+def recording_details(p) -> dict:
+    """What the Windows app's Recording Manager names a recording of THE FINALS by: its round's arena, mode and season.
+    Only times are asked about; the videos themselves never come here."""
+    info = FINALS.info()
+    start, end = number(p, "start", "0", 0, 4102444800), number(p, "end", "0", 0, 4102444800)
+    if not info["on"] or not start:
+        return {"on": info["on"], "details": None, "synced": info.get("synced")}
+    if not info["syncing"] and (info.get("synced") or 0) < end + 300:
+        FINALS.refresh_soon()
+    return {"on": True, "details": finals.recording_details(FINALS.matches(), start, max(start, end)), "synced": info.get("synced")}
+
+
 def check_for_updates() -> None:
     """Asks GitHub once a day. It is sent nothing but the request, and nothing is installed."""
     while True:
@@ -1267,6 +1279,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(FINALS.info())
             elif u.path == "/api/finals":
                 self.json(finals_rounds(p))
+            elif u.path == "/api/recording-details":
+                self.json(recording_details(p))
             elif u.path == "/api/connect":
                 self.json(connect_info())
             elif u.path == "/api/overview":

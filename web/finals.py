@@ -90,6 +90,30 @@ def slim(m: dict) -> dict | None:
             "server": {k: text(server.get(k)) for k in ("city", "region", "datacenter") if text(server.get(k))}}
 
 
+def season_name(season: str | None) -> str | None:
+    """"s12" -> "Season 12", as finals.id names the season a match was read from."""
+    number = re.fullmatch(r"s(\d+)", season or "")
+    return f"Season {int(number[1])}" if number else text(season, 20)
+
+
+def with_season(found: list[dict], season: str | None) -> list[dict]:
+    for m in found:
+        m["season"] = season_name(season)
+    return found
+
+
+def recording_details(matches: list[dict], start: int, end: int) -> dict | None:
+    """The arena, mode and season of the round a recording made from `start` to `end` covers, for the Windows app's
+    Recording Manager to name it by. None unless one round clearly matches, as on the page."""
+    row = pair([{"start": start, "end": max(end, start + 1)}], matches)[0]
+    r, m = row.get("round"), row.get("match")
+    if not r or not r["map"]:
+        return None
+    mode = r["mode"] or m["mode"]
+    kind = "Ranked" if (m.get("kind") or "").lower() == "ranked" else None
+    return {"map": r["map"], "mode": kind or ROUND_MODES.get(mode or "", mode), "season": m.get("season")}
+
+
 def pair(recordings: list[dict], matches: list[dict]) -> list[dict]:
     """Each recording with the finals.id round it covers. The Windows app starts a new recording for each game server,
     which is one round. A recording is labelled only when one round covers most of it, or it covers most of the round."""
@@ -313,10 +337,10 @@ class Finals:
             found += [m for m in map(slim, (r for r in results if isinstance(r, dict))) if m]
             cursor = text(page.get("nextCursor"), 400)
             if not cursor or not results:
-                return name, found, True
+                return name, with_season(found, name), True
             if since and min((unix(r.get("startedAt")) or 0) for r in results if isinstance(r, dict)) < since:
-                return name, found, False
-        return name, found, False
+                return name, with_season(found, name), False
+        return name, with_season(found, name), False
 
     def sync(self) -> None:
         with self.lock:

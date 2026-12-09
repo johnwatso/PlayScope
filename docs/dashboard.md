@@ -107,6 +107,8 @@ Each recording is paired with the finals.id round it covers. The Windows app sta
 - Placings, scores and the other players in a match are not read or kept.
 - The dashboard holds one key, so the page follows one player. If other people play THE FINALS on your other PCs, choose your PC in the sidebar: their recordings would otherwise show as unclear.
 
+The Windows app's [Recording Manager](windows-app.md#recording-manager) can name archived videos after their arena and mode. It asks the dashboard for the round a recording covers, by its start and end time only, and gets back the arena, mode and season. No video is sent.
+
 The key is saved in the dashboard's data folder (the `web-cache` volume), readable only by the dashboard, and never sent back to a browser. **Remove the key** deletes it and the matches read from finals.id; recordings are not touched. Anyone who can open the dashboard can save or remove the key, but can't read it.
 
 Arena pictures come from [THE FINALS Wiki](https://www.thefinals.wiki) and are cached like [game artwork](#game-artwork), so they follow the same setting. Match data is from finals.id under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). PlayScope is not affiliated with Embark Studios or finals.id.

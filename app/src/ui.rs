@@ -1,4 +1,4 @@
-//! The window: a sidebar, three pages (Overview, Activity, Settings) and a status bar, and how a View is shown on them.
+//! The window: a sidebar, four pages (Overview, Activity, Recordings, Settings) and a status bar, and how a View is shown on them.
 //! It knows nothing about capturing, so that scripts/preview-ui.sh can draw it on any computer.
 use raven::*;
 use crate::appearance::{Look, Tone};
@@ -22,11 +22,11 @@ pub const SIZE: (i32, i32) = (900, 640);
 const MIN_SIZE: (i32, i32) = (720, 540);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Overview, Activity, Settings }
+pub enum Page { Overview, Activity, Recordings, Settings }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Overview, Page::Activity, Page::Settings];
-    fn key(self) -> &'static str { match self { Page::Overview => "overview", Page::Activity => "activity", Page::Settings => "settings" } }
+    pub const ALL: [Page; 4] = [Page::Overview, Page::Activity, Page::Recordings, Page::Settings];
+    fn key(self) -> &'static str { match self { Page::Overview => "overview", Page::Activity => "activity", Page::Recordings => "recordings", Page::Settings => "settings" } }
     pub fn action(self) -> String { format!("nav.{}", self.key()) }
 }
 
@@ -77,6 +77,27 @@ pub struct Live {
 #[derive(Clone, PartialEq)]
 pub struct Row { pub day: String, pub game: String, pub when: String, pub fps: String, pub network: String, pub network_color: Tone, pub art: Option<PathBuf> }
 
+/// The Recordings page: what Recording Manager is doing, and what it has done.
+#[derive(Clone, PartialEq, Default)]
+pub struct Recordings {
+    pub on: bool,
+    pub tone: Tone,
+    pub title: String,
+    pub detail: String,
+    /// The recording being copied or checked, how far (0 to 1), and "1.2 GB of 3.4 GB · 85 MB/s".
+    pub transfer: Option<(String, f32, String)>,
+    pub pending: String,
+    pub pending_label: String,
+    pub archived: String,
+    pub reclaimed: String,
+    /// Newest first, a line each.
+    pub history: Vec<String>,
+    /// Recordings it gave up on, which Retry starts again.
+    pub failed: usize,
+    /// Something to fix, in words that say how.
+    pub problem: Option<String>,
+}
+
 /// The latest session.
 #[derive(Clone, PartialEq)]
 pub struct Recap { pub when: String, pub fps: Option<f64>, pub spikes: u64, pub count: usize, pub count_label: String, pub network: bool } // network: it had online matches
@@ -121,6 +142,8 @@ const ICONS: &[(&str, &str)] = &[
     ("cloud", r#"<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>"#),
     ("arrow", r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#),
     ("open", r#"<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#),
+    // Lucide 1.8.0 hard-drive-upload.
+    ("recordings", r#"<path d="m16 6-4-4-4 4"/><path d="M12 2v8"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 18h.01"/><path d="M10 18h.01"/>"#),
 ];
 
 /// Makes `icons/NAME.svg` available to the window. Once, before it is made.
@@ -413,6 +436,150 @@ fn group(title: &str, rows: &str, bold: &str) -> String {
       </VBox>"##)
 }
 
+/// A label over the control it names, for the forms on the Recordings page.
+fn field(label: &str, control: &str) -> String {
+    format!(r##"<VBox Spacing="4" Slot.Fill="1"><Label Text="{label}" TextSize="12"/>{control}</VBox>"##)
+}
+
+fn recordings_xml(bold: &str) -> String {
+    let status = format!(r##"
+      <Border Name="rec.hero" Class="card" CornerRadius="8" Padding="20,18">
+        <VBox Spacing="14">
+          <HBox Spacing="18">
+            {icon}
+            <VBox Spacing="3" Slot.Fill="1" Slot.VAlign="Center">
+              <Label Name="rec.title" Text="" TextSize="20" {bold}/>
+              <Label Name="rec.detail" Text="" TextSize="13" Class="muted" Wrap="true"/>
+            </VBox>
+            <Border Name="rec.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
+          </HBox>
+          <VBox Name="rec.transfer" Spacing="6" Visibility="Collapsed">
+            <HBox Spacing="12"><Label Name="rec.current" Text="" TextSize="13" Slot.Fill="1"/><Label Name="rec.speed" Text="" TextSize="13" Class="muted"/></HBox>
+            <ProgressBar Name="rec.bar" Value="0"/>
+          </VBox>
+        </VBox>
+      </Border>
+      <HBox Name="rec.stats" Spacing="12">{pending}{archived}{reclaimed}</HBox>
+      <Border Name="rec.problem" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed">
+        <HBox Spacing="12">
+          <Image Source="icons/warning.svg" Width="20" Height="20" Name="rec.problem.icon" Slot.VAlign="Center"/>
+          <Label Name="rec.problem.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+        </HBox>
+      </Border>
+      <VBox Name="rec.history.box" Spacing="8">
+        <HBox Spacing="8">
+          <Label Text="Recent transfers" TextSize="16" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
+          <Button Name="rec.retry" Text="Retry failed" OnClicked="rec.retry" Slot.VAlign="Center"/>
+          <Button Text="Open share" OnClicked="rec.open" Slot.VAlign="Center"/>
+        </HBox>
+        <ListView Name="rec.history" Height="150"/>
+        <Label Name="rec.history.none" Text="Nothing has been archived yet." TextSize="12" Class="muted"/>
+      </VBox>"##,
+        icon = icon("recordings", 44, r#"Name="rec.icon""#),
+        pending = stat("rec.pending", "time", "Waiting", bold), archived = stat("rec.archived", "recordings", "Archived", bold),
+        reclaimed = stat("rec.reclaimed", "bolt", "Space freed on this PC", bold));
+    let manager = setting("Archive recordings to a network share",
+        "Off until you turn it on. Recordings go straight from this PC to the share, never to the dashboard, and are copied, not moved, unless you choose otherwise below.",
+        r#"<Checkbox Name="rec.enabled" Style="Switch" OnChanged="rec.enabled" Slot.VAlign="Center"/>"#);
+    let folders = r##"
+        <Border Class="card" CornerRadius="6" Padding="16,12">
+          <VBox Spacing="8">
+            <Label Text="Where your recordings are saved" TextSize="14"/>
+            <Label Text="Radeon ReLive, NVIDIA, OBS or any folder. Folders inside it are included. A recording is copied once its program has finished writing it." TextSize="12" Class="muted" Wrap="true"/>
+            <ListView Name="rec.sources" Height="72"/>
+            <HBox Spacing="8">
+              <TextInput Name="rec.source" Placeholder="C:\Users\you\Videos\Radeon ReLive" MaxLength="260" Height="34" Slot.Fill="1"/>
+              <Button Text="Browse…" OnClicked="rec.source.browse"/>
+              <Button Text="Add" OnClicked="rec.source.add"/>
+              <Button Name="rec.source.remove" Text="Remove" OnClicked="rec.source.remove"/>
+            </HBox>
+            <HBox Name="rec.found.row" Spacing="8">
+              <ComboBox Name="rec.found" Selected="-1" Slot.Fill="1"/>
+              <Button Text="Add found folder" OnClicked="rec.found.add"/>
+            </HBox>
+          </VBox>
+        </Border>
+        <Border Class="card" CornerRadius="6" Padding="16,12">
+          <VBox Spacing="8">
+            <Label Text="Network share" TextSize="14"/>
+            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope runs as administrator, which may not see drives mapped without it: use the address if a drive letter isn't found." TextSize="12" Class="muted" Wrap="true"/>
+            <HBox Spacing="8">
+              <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1"/>
+              <Button Text="Browse…" OnClicked="rec.dest.browse"/>
+              <Button Name="rec.test" Text="Test" OnClicked="rec.test"/>
+            </HBox>
+          </VBox>
+        </Border>"##;
+    let names = format!(r##"
+        <Border Class="card" CornerRadius="6" Padding="16,12">
+          <VBox Spacing="8">
+            <Label Text="Folders and file names" TextSize="14"/>
+            <Label Text="Names in braces are filled in from what PlayScope recorded while the recording was made: {{Game}} {{Season}} {{Version}} {{Build}} {{Date}} {{Time}} {{Map}} {{Mode}} {{Driver}} {{GPU}} {{PC}} {{FPS}} {{Original}}. Anything not known is left out. Map and mode come from finals.id through your dashboard, for THE FINALS only." TextSize="12" Class="muted" Wrap="true"/>
+            <HBox Spacing="8">{folders}{file}</HBox>
+            {fallback}
+            <Border Class="raised" CornerRadius="6" Padding="12,8">
+              <VBox Spacing="2">
+                <Label Text="Preview" TextSize="12" Class="muted"/>
+                <Label Name="rec.preview" Text="" TextSize="13" Wrap="true"/>
+                <Label Name="rec.preview.unknown" Text="" TextSize="12" Class="muted" Wrap="true"/>
+              </VBox>
+            </Border>
+          </VBox>
+        </Border>
+        <Expander Name="rec.labels.box" Title="Seasons and versions" Expanded="false">
+          <VBox Spacing="8" Slot.Padding="8,8,8,8">
+            <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="12" Class="muted" Wrap="true"/>
+            <HBox Spacing="8">
+              {lgame}{lkind}{lfrom}{lname}
+              <Button Text="Add" OnClicked="rec.label.add" Slot.VAlign="Bottom"/>
+            </HBox>
+            <ListView Name="rec.labels" Height="72"/>
+            <HBox Spacing="8"><Label Name="rec.labels.none" Text="None entered." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/><Button Name="rec.label.remove" Text="Remove" OnClicked="rec.label.remove"/></HBox>
+          </VBox>
+        </Expander>"##,
+        folders = field("Folders", r#"<TextInput Name="rec.folders" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
+        file = field("File name", r#"<TextInput Name="rec.file" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
+        fallback = field("When the game isn't known, as for recordings made before PlayScope was installed", r#"<TextInput Name="rec.fallback" MaxLength="200" Height="34" OnChanged="rec.preview"/>"#),
+        lgame = field("Game", r#"<TextInput Name="rec.label.game" Placeholder="The Finals" MaxLength="64" Height="34"/>"#),
+        lkind = field("Kind", r#"<ComboBox Name="rec.label.kind" Items="Season|Version" Selected="0" Width="110"/>"#),
+        lfrom = field("From", r#"<TextInput Name="rec.label.from" Placeholder="2026-09-10" MaxLength="10" Height="34" Width="120"/>"#),
+        lname = field("Name", r#"<TextInput Name="rec.label.name" Placeholder="Season 12" MaxLength="64" Height="34"/>"#));
+    let after = [
+        setting("After a recording is archived", "It is only deleted once its copy on the share has been compared with it byte for byte, and only while that copy is still there.",
+            r#"<ComboBox Name="rec.after" Items="Keep it on this PC|Delete it from this PC" Selected="0" OnChanged="rec.after" Width="220" Slot.VAlign="Center"/>"#),
+        format!(r#"<VBox Name="rec.days.row" Spacing="0">{}</VBox>"#, setting("Keep it on this PC for", "Days after it is archived, before it is deleted. 0 deletes it straight away.",
+            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.days" Decimals="0" Min="0" Max="3650" Value="7" Step="1" Width="110"/><Label Text="days" TextSize="13" Slot.VAlign="Center"/></HBox>"#)),
+    ].concat();
+    let when = [
+        setting("Wait after an online match", "Transfers pause as soon as a match starts and carry on from where they stopped. In menus and lobbies they run.",
+            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.cooldown" Decimals="0" Min="0" Max="60" Value="2" Step="1" Width="110"/><Label Text="minutes" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+        setting("Games whose matches PlayScope can't see", "Games added by their program, and Steam games set to play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.",
+            r#"<ComboBox Name="rec.undetected" Items="Wait until they close|Transfer anyway" Selected="0" Width="220" Slot.VAlign="Center"/>"#),
+        setting("Wait while any game is running", "Also in single-player games and menus.", r#"<Checkbox Name="rec.games" Style="Switch" Slot.VAlign="Center"/>"#),
+        setting("Speed limit", "Megabytes a second. 0 for none.",
+            r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+    ].concat();
+    let save = setting("Save these settings", "Folders, names and choices are used once saved. The switch at the top applies at once.",
+        r#"<Button Text="Save" Style="Primary" OnClicked="rec.save" Slot.VAlign="Center"/>"#);
+    format!(r##"
+    <VBox Name="page.recordings" Spacing="0">
+     <ScrollBox Slot.Fill="1">
+      <VBox Spacing="14" Slot.Padding="28,24,28,28">
+       {heading}
+       {status}
+       {manager}{folders}{names}{after}{when}
+       {save}
+      </VBox>
+     </ScrollBox>
+     <Border Name="rec.message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
+       <Label Name="rec.message" Text="" Wrap="true" TextSize="13"/>
+     </Border>
+    </VBox>"##,
+        heading = heading("Recordings", "Archives your gameplay recordings to a network share, sorted by game, and only outside online matches.", bold),
+        manager = group("Recording Manager", &manager, bold), folders = group("Folders", folders, bold), names = group("Names", &names, bold),
+        after = group("After copying", &after, bold), when = group("When to transfer", &when, bold))
+}
+
 fn settings_xml(bold: &str) -> String {
     let dashboard = [
         setting("Send matches to my dashboard", "It keeps every match, and compares drivers, tuning and PCs.",
@@ -523,7 +690,8 @@ fn main_xml(size: (i32, i32)) -> String {
 <Window Title="PlayScope" Width="{width}" Height="{height}" MinWidth="{min_w}" MinHeight="{min_h}" Theme="PlayScope">
   <Shortcut Keys="Ctrl+1" Action="nav.overview"/>
   <Shortcut Keys="Ctrl+2" Action="nav.activity"/>
-  <Shortcut Keys="Ctrl+3" Action="nav.settings"/>
+  <Shortcut Keys="Ctrl+3" Action="nav.recordings"/>
+  <Shortcut Keys="Ctrl+4" Action="nav.settings"/>
   <HBox Name="root" Spacing="0">
     <Border Name="sidebar" Class="sidebar" Padding="10,16,10,14">
       <VBox Spacing="4">
@@ -531,7 +699,7 @@ fn main_xml(size: (i32, i32)) -> String {
           {logo}
           <Label Name="brand.name" Text="PlayScope" TextSize="17" Slot.VAlign="Center" {bold}/>
         </HBox>
-        {overview}{activity}{settings}
+        {overview}{activity}{recordings}{settings}
         <Spacer Slot.Fill="1"/>
         <HBox Name="this-pc" Spacing="12" Slot.Padding="10,0,8,0">
           {monitor}
@@ -548,6 +716,7 @@ fn main_xml(size: (i32, i32)) -> String {
       <Switcher Name="pages" Index="0" Slot.Fill="1">
         {overview_page}
         {activity_page}
+        {recordings_page}
         {settings_page}
       </Switcher>
       <Separator/>
@@ -567,8 +736,9 @@ fn main_xml(size: (i32, i32)) -> String {
 </Window>"##, width = size.0, height = size.1, min_w = MIN_SIZE.0, min_h = MIN_SIZE.1,
         logo = icon("logo", 26, r#"Name="brand.logo""#), monitor = icon("monitor", 20, r#"Name="this-pc.icon""#),
         cloud = icon("cloud", 18, r#"Name="link.icon""#), open = icon("open", 16, ""),
-        overview = nav(Page::Overview, "Overview"), activity = nav(Page::Activity, "Activity"), settings = nav(Page::Settings, "Settings"),
-        overview_page = overview_xml(bold), activity_page = activity_xml(bold), settings_page = settings_xml(bold))
+        overview = nav(Page::Overview, "Overview"), activity = nav(Page::Activity, "Activity"), recordings = nav(Page::Recordings, "Recordings"),
+        settings = nav(Page::Settings, "Settings"),
+        overview_page = overview_xml(bold), activity_page = activity_xml(bold), recordings_page = recordings_xml(bold), settings_page = settings_xml(bold))
 }
 
 // ---------- helpers ----------
@@ -682,6 +852,45 @@ pub fn show_details(window: Rid, open: bool) {
     }
 }
 
+/// The Recordings page's own lists: the folders looked in, folders found on this PC, and the seasons and versions entered.
+pub fn show_recording_lists(window: Rid, sources: &[String], found: &[String], labels: &[String]) {
+    unsafe {
+        let list = widget_find(window, "rec.sources");
+        Rlist_view_clear_items(list);
+        for s in sources { Rlist_view_add_item(list, cstr(s).as_ptr()); }
+        show(list, !sources.is_empty());
+        show(widget_find(window, "rec.source.remove"), !sources.is_empty());
+        let combo = widget_find(window, "rec.found");
+        Rcombo_box_clear_items(combo);
+        for f in found { Rcombo_box_add_item(combo, cstr(f).as_ptr()); }
+        Rcombo_box_set_selected(combo, if found.is_empty() { -1 } else { 0 });
+        show(widget_find(window, "rec.found.row"), !found.is_empty());
+        let list = widget_find(window, "rec.labels");
+        Rlist_view_clear_items(list);
+        for l in labels { Rlist_view_add_item(list, cstr(l).as_ptr()); }
+        show(list, !labels.is_empty());
+        show(widget_find(window, "rec.label.remove"), !labels.is_empty());
+        show(widget_find(window, "rec.labels.none"), labels.is_empty());
+    }
+}
+
+/// The days to keep a recording only matter when it is deleted after.
+pub fn show_recording_days(window: Rid, shown: bool) { unsafe { show(widget_find(window, "rec.days.row"), shown) } }
+
+/// Where a recording would go with the names typed, and where one of a game that isn't known would.
+pub fn show_recording_preview(window: Rid, known: &str, unknown: &str) {
+    set_label(widget_find(window, "rec.preview"), known);
+    set_label(widget_find(window, "rec.preview.unknown"), unknown);
+}
+
+/// Under the Recordings page, like the settings' message. Empty hides it.
+pub fn set_recordings_message(window: Rid, message: &str) {
+    unsafe {
+        set_label(widget_find(window, "rec.message"), message);
+        show(widget_find(window, "rec.message.box"), !message.is_empty());
+    }
+}
+
 /// Under the settings, where it can be read wherever the page is scrolled to. Empty hides it.
 pub fn set_message(window: Rid, message: &str) {
     unsafe {
@@ -692,7 +901,7 @@ pub fn set_message(window: Rid, message: &str) {
 
 // ---------- the window ----------
 
-pub struct Main { pub window: Rid, look: Look, page: Page, compact: bool, shown: Option<View>, art: std::collections::HashMap<PathBuf, Rid> }
+pub struct Main { pub window: Rid, look: Look, page: Page, compact: bool, shown: Option<View>, recordings: Option<Recordings>, art: std::collections::HashMap<PathBuf, Rid> }
 
 impl Main {
     pub fn create(look: Look, version: &str, size: (i32, i32)) -> Self {
@@ -723,7 +932,7 @@ impl Main {
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
         }
-        let mut main = Main { window, look, page: Page::Overview, compact: false, shown: None, art: Default::default() };
+        let mut main = Main { window, look, page: Page::Overview, compact: false, shown: None, recordings: None, art: Default::default() };
         main.paint();
         main.go(Page::Overview);
         main.adapt();
@@ -753,7 +962,7 @@ impl Main {
         if compact == self.compact { return }
         self.compact = compact;
         unsafe {
-            for name in ["brand.name", "this-pc.text", "version", "sidebar.width", "nav.overview.label", "nav.activity.label", "nav.settings.label"] {
+            for name in ["brand.name", "this-pc.text", "version", "sidebar.width", "nav.overview.label", "nav.activity.label", "nav.recordings.label", "nav.settings.label"] {
                 show(widget_find(self.window, name), !compact);
             }
         }
@@ -767,8 +976,9 @@ impl Main {
             let fill = |name: &str, color: u32| { let (r, g, b) = rgb(color); Rborder_set_background(widget_find(self.window, name), r, g, b, 1.0) };
             tint("brand.logo", look.accent());
             for p in Page::ALL { fill(&format!("nav.{}.bar", p.key()), look.accent()) }
-            for name in ["last.fps.icon", "total.fps.icon", "total.count.icon", "total.time.icon", "last.count.icon", "gpu.icon", "cpu.icon", "activity.arrow"] { tint(name, look.accent()) }
-            for name in ["notice.icon", "outdated.icon"] { tint(name, look.tone(Tone::Warn)) }
+            for name in ["last.fps.icon", "total.fps.icon", "total.count.icon", "total.time.icon", "last.count.icon", "gpu.icon", "cpu.icon", "activity.arrow",
+                "rec.pending.icon", "rec.archived.icon", "rec.reclaimed.icon"] { tint(name, look.accent()) }
+            for name in ["notice.icon", "outdated.icon", "rec.problem.icon"] { tint(name, look.tone(Tone::Warn)) }
             for name in ["this-pc.icon", "link.icon"] { tint(name, look.muted()) }
             // The quiet outline of every card. The theme can't give a Border one.
             fn outline(widget: Rid, (r, g, b): Rgb) {
@@ -789,6 +999,46 @@ impl Main {
         unsafe { load_theme(look) }
         self.paint();
         if let Some(view) = self.shown.take() { self.update(view) }
+        if let Some(r) = self.recordings.take() { self.update_recordings(r) }
+    }
+
+    /// The Recordings page's status, numbers and history. Changes nothing that is already shown.
+    pub fn update_recordings(&mut self, r: Recordings) {
+        if self.recordings.as_ref() == Some(&r) { return }
+        let (look, window) = (self.look, self.window);
+        let old = self.recordings.take();
+        let find = |name: &str| widget_find(window, name);
+        unsafe {
+            set_label(find("rec.title"), &r.title);
+            set_label(find("rec.detail"), &r.detail);
+            show(find("rec.detail"), !r.detail.is_empty());
+            let (cr, cg, cb) = rgb(look.tone(r.tone));
+            Rborder_set_background(find("rec.dot"), cr, cg, cb, 1.0);
+            let (ir, ig, ib) = rgb(if matches!(r.tone, Tone::Bad | Tone::Warn) { look.tone(r.tone) } else if r.on { look.accent() } else { look.muted() });
+            Rimage_set_tint_color(find("rec.icon"), ir, ig, ib, 1.0);
+            show(find("rec.transfer"), r.transfer.is_some());
+            if let Some((file, done, speed)) = &r.transfer {
+                set_label(find("rec.current"), &shorten(file, 70));
+                set_label(find("rec.speed"), speed);
+                Rprogress_bar_set_value(find("rec.bar"), done.clamp(0.0, 1.0));
+            }
+            show(find("rec.stats"), r.on || !r.history.is_empty());
+            set_label(find("rec.pending"), &r.pending);
+            set_label(find("rec.pending.label"), &r.pending_label);
+            set_label(find("rec.archived"), &r.archived);
+            set_label(find("rec.reclaimed"), &r.reclaimed);
+            show(find("rec.problem"), r.problem.is_some());
+            if let Some(p) = &r.problem { set_label(find("rec.problem.text"), p) }
+            show(find("rec.retry"), r.failed > 0);
+            show(find("rec.history"), !r.history.is_empty());
+            show(find("rec.history.none"), r.history.is_empty());
+            if old.as_ref().map_or(true, |o| o.history != r.history) {
+                let list = find("rec.history");
+                Rlist_view_clear_items(list);
+                for line in &r.history { Rlist_view_add_item(list, cstr(line).as_ptr()); }
+            }
+        }
+        self.recordings = Some(r);
     }
 
     unsafe fn picture(&mut self, name: &str, game: &str, art: &Option<PathBuf>) {

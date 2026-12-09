@@ -11,6 +11,7 @@ Implemented on `main`, not yet in a published release.
 - ~~**Single-player games:** opt-in play sessions for Steam and explicitly added games from other stores, with performance data and no network ratings.~~
 - ~~**Game thumbnails:** Steam artwork cached by the server for recordings, sessions, Games and Live, with a setting to disable it and initials as a fallback.~~
 - ~~**A better-looking Windows app:** one resizable window with Overview, Activity and Settings pages, which remembers its size and position.~~
+- ~~**Recording Manager:** copies gameplay recordings to a network share outside online matches, checks each copy, names them from templates and can delete them from the PC afterwards.~~
 
 ## Planned
 
@@ -60,6 +61,16 @@ Find games from Xbox and Game Pass, Epic, GOG, EA and Battle.net by themselves, 
 - Read the stores' own install records too: Epic's manifests, GOG's registry entries and the Xbox game folders. Nothing is looked up online.
 - These stores don't say whether a game is single-player, so record their games like Steam games that have both: online matches as usual, and a play session after 3 minutes without one.
 - Read the games added to Steam from elsewhere, such as emulators, with their names and artwork.
+
+### More for the Recording Manager
+
+The Windows app's [Recording Manager](docs/windows-app.md#recording-manager) archives recordings to a network share. Next:
+
+- **Game details from more places:** seasons and versions for more games found automatically, instead of entered by hand, from sources like finals.id is for THE FINALS.
+- **Recordings tied to their matches:** a small `.playscope.json` file next to each archived video, with the match it covers and its readings, so the dashboard can link a match to its video and the video can be matched up again after it is moved.
+- **Performance overlays on videos:** a copy of a recording with FPS, frame times and temperatures drawn over it, made with FFmpeg when you ask, never during a match. The original is always kept.
+- **Benchmark video comparisons:** two recordings of the same test side by side, with their readings, for comparing drivers or tuning.
+- **Archive status in the dashboard:** whether each PC's recordings are archived, and how much is waiting.
 
 ### Linux
 

@@ -38,7 +38,7 @@ The dashboard's pages are plain scripts in `web/static/js/`, with no build step.
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
 
 ```sh
-for module in appearance week overlay autostart display perf push regions ping steam version agent; do
+for module in appearance benchmarks week overlay autostart display perf push regions ping steam version agent winhttp recordings; do
   rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module" && "/tmp/test-$module"
 done
 rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings

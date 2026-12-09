@@ -118,6 +118,42 @@ fn main() {
         for _ in 0..40 { Rwait_frame(0.02); }
         assert!(Rcheckbox_is_checked(widget_find(window, "overlay")) != 0, "accepting the warning turns the overlay on");
         set_message(window, "");
+        // Recordings: idle, transferring, waiting for a match, and with a problem.
+        main.go(Page::Recordings);
+        show_recording_lists(window, &[r"C:\Users\John\Videos\Radeon ReLive".into(), r"D:\OBS".into()], &[r"NVIDIA · C:\Users\John\Videos\NVIDIA".into()],
+            &["The Finals · Season from 2026-09-10 · Season 12".into()]);
+        for (name, value) in [("rec.dest", r"\\NAS\Gameplay"), ("rec.folders", "{Game}/{Season}"), ("rec.file", "{Date} - {Map} - {Mode} - {Time}"), ("rec.fallback", "Other recordings/{Original}")] {
+            Rtext_input_set_text(widget_find(window, name), cstr(value).as_ptr());
+        }
+        Rcheckbox_set_checked(widget_find(window, "rec.enabled"), 1);
+        show_recording_preview(window, r"A Ranked match of The Finals on Monaco: \\NAS\Gameplay\The Finals\Season 12\2026-12-09 - Monaco - Ranked - 21-42-08.mp4",
+            r"A recording whose game isn't known: \\NAS\Gameplay\Other recordings\The Finals_replay_2026.12.09-21.42.mp4");
+        let history = vec!["Today 21:58 · The Finals\\Season 12\\2026-12-09 - Monaco - Ranked - 21-42-08.mp4 · 1.4 GB".to_string(),
+            "Today 21:31 · The Finals\\Season 12\\2026-12-09 - Kyoto - Quick Cash - 21-12-40.mp4 · 980 MB · deleted from this PC".into(),
+            "Yesterday 23:05 · Other recordings\\Replay 2026-12-08 22-50-01.mp4 · 2.1 GB".into()];
+        let rec = Recordings { on: true, tone: Tone::Good, title: "Transferring recordings".into(), detail: r"To \\NAS\Gameplay. Transfers pause as soon as an online match starts.".into(),
+            transfer: Some((r"The Finals\Season 12\2026-12-09 - Monaco - Ranked - 21-42-08.mp4".into(), 0.42, "1.2 GB of 2.9 GB · 86 MB/s".into())),
+            pending: "3".into(), pending_label: "Waiting · 4.2 GB".into(), archived: "128".into(), reclaimed: "96.4 GB".into(), history: history.clone(), ..Default::default() };
+        main.update_recordings(rec.clone());
+        save(window, &format!("{dir}/recordings-transferring.tga"));
+        main.update_recordings(Recordings { tone: Tone::Warn, title: "Waiting for online match to finish".into(), detail: "Transfers pause during online matches so they can't affect ping or frame rate.".into(), transfer: None, ..rec.clone() });
+        save(window, &format!("{dir}/recordings-match.tga"));
+        main.update_recordings(Recordings { tone: Tone::Bad, title: "Waiting for network share".into(), transfer: None, failed: 1,
+            detail: r"\\NAS\Gameplay can't be found. Check that the NAS is on and the share's name is right. PlayScope tries again every minute. Nothing is lost meanwhile.".into(),
+            problem: Some("1 recording couldn't be archived. Windows refused access to \\\\NAS\\Gameplay. Retry failed tries it again.".into()), ..rec.clone() });
+        save(window, &format!("{dir}/recordings-problem.tga"));
+        main.update_recordings(Recordings { on: false, tone: Tone::Quiet, title: "Recording Manager is off".into(), detail: "Turn it on below to archive your recordings to a network share. Until then nothing is copied or deleted.".into(),
+            transfer: None, history: vec![], pending: "0".into(), pending_label: "Waiting".into(), archived: "0".into(), reclaimed: "0 MB".into(), ..rec.clone() });
+        Rcheckbox_set_checked(widget_find(window, "rec.enabled"), 0);
+        save(window, &format!("{dir}/recordings-off.tga"));
+        main.update_recordings(rec.clone());
+        Rexpander_set_expanded(widget_find(window, "rec.labels.box"), 1);
+        Rwidget_scroll_into_view(widget_find(window, "rec.labels"));
+        save(window, &format!("{dir}/recordings-names.tga"));
+        Rwidget_scroll_into_view(widget_find(window, "rec.limit"));
+        set_recordings_message(window, "Saved.");
+        save(window, &format!("{dir}/recordings-bottom.tga"));
+        set_recordings_message(window, "");
         // Narrow: the sidebar keeps only its icons.
         main.go(Page::Overview);
         Rwindow_set_size(window, 740, 600);
@@ -131,7 +167,7 @@ fn main() {
                 LIGHT.store(!dark, std::sync::atomic::Ordering::Relaxed);
                 main.set_look(Look { dark, accent });
                 let look = format!("{}-{name}", if dark { "dark" } else { "light" });
-                for (page, at, view) in [("idle", Page::Overview, &idle), ("playing", Page::Overview, &playing), ("activity", Page::Activity, &idle), ("settings", Page::Settings, &idle)] {
+                for (page, at, view) in [("idle", Page::Overview, &idle), ("playing", Page::Overview, &playing), ("activity", Page::Activity, &idle), ("recordings", Page::Recordings, &idle), ("settings", Page::Settings, &idle)] {
                     main.go(at);
                     main.update(view.clone());
                     save(window, &format!("{dir}/{look}-{page}.tga"));
