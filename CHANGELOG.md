@@ -8,7 +8,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 🎨 Icons
 
-- The dashboard's settings button in the header now uses Lucide's standard settings icon instead of a hand-drawn gear.
+- Every icon in the dashboard, in the menu, on the headline numbers, the settings button and the Compare page, now comes from the Lucide icon set instead of being drawn for PlayScope. The menu and close buttons use Lucide icons too, instead of the ☰ and × characters.
 
 ## 0.13.0 - 2026-12-09
 

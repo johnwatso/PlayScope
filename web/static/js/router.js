@@ -104,6 +104,7 @@ async function start() {
   const toggle = document.getElementById("nav-toggle"), shell = document.querySelector(".top"), scrim = document.getElementById("nav-scrim");
   toggle.innerHTML = icon("menu");
   document.querySelector(".settings-link").innerHTML = icon("settings");
+  document.querySelector("#appearance-panel .icon-btn").innerHTML = icon("close");
   const setContentInert = (open) => {
     document.getElementById("app").inert = open;
     document.querySelector("footer").inert = open;
