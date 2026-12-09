@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-09
+
+PlayScope 0.13.0 adds a page for THE FINALS with each match's arena and mode from finals.id, a Benchmarks page for 3DMark results, a redesigned Compare page that compares like-for-like, and tuning labels set by the Windows app itself.
+
 ### 🏆 The Finals
 
 - The dashboard can show which arena and mode each match of THE FINALS was played in. Save a personal [finals.id](https://finals.id) API key on the **Settings** page and a **The Finals** page appears at the bottom of the menu.
