@@ -64,8 +64,10 @@ class PairingTests(unittest.TestCase):
 
     def test_only_what_the_page_shows_is_kept(self):
         kept = json.dumps(self.match)
-        for left_out in ("placedAt", "kills", "roster", "rsDelta", "Someone", "partyMembers"):
+        for left_out in ("roster", "rsDelta", "Someone", "partyMembers"):
             self.assertNotIn(left_out, kept)
+        self.assertEqual(self.match["placed"], 1)
+        self.assertEqual(self.match["kills"], 9)
         self.assertEqual(self.match["rounds"][1]["map"], "SYS$HORIZON")
         self.assertEqual(self.match["rounds"][0]["twists"], ["Moving Platforms"])
         self.assertEqual(self.match["server"]["city"], "Sydney")

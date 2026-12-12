@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📊 Dashboard
+
+- Renamed the **Network** page to **Servers** (keeping `#/network` working as an alias) and replaced **Insufficient history** in server advice with **Too few matches**.
+- Cleaned up game version labels: strips Unreal Engine metadata and trailing `.0` padding, and shows `Build <id>` directly when a game's `.exe` version stays static across Steam patches (such as THE FINALS).
+- Added **Ping vs performance** insights on the **Servers** page (comparing connection stability, lag spikes, and PC latency across ping tiers) and **Performance by ping** on **The Finals** page (comparing your win rate and eliminations on low-ping vs high-ping servers).
+
 ## 0.14.0 - 2026-12-12
 
 PlayScope 0.14.0 adds the Recording Manager to the Windows app, proxied uploads with per-PC tokens and optional dashboard sign-in, smoother mobile-friendly line charts, match ping and recalibrated lag spike detection, fan curve insights, and a customisable in-game overlay. `compose.yaml` and `.env.example` changed (adding `DASHBOARD_PASSWORD`, `DASHBOARD_PASSWORD_FILE`, and the optional Cloudflare Tunnel `tunnel` profile), so download the updated files if you want those settings.

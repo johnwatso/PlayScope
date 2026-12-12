@@ -267,7 +267,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
     document.getElementById("hardware-metric").value = key;
     draw();
   };
-  return { title, page: group === "network" ? "network" : group,
+  return { title, page: group === "network" ? "servers" : group,
     html: `${pageHead(`${group === "network" ? "" : `<span class="page-icon">${icon(group)}</span>`}${title}`, devices.map(esc).join(" · ") || "All recorded metrics for the selected PC and games", source ? "" : filters(d.games))}
       ${headlines.length ? `<dl class="stats of${headlines.length} hardware-headlines" id="hardware-headlines">${headlineCards()}</dl>` : ""}
       <section class="panel hardware-panel"><div class="section-head"><h2 id="hardware-title">${esc(metric?.label || "Metrics")}${metric?.unit ? ` (${esc(metric.unit)})` : ""}</h2><div class="controls"><div class="seg" id="hardware-marks" role="group" aria-label="Points on the graph"${series ? " hidden" : ""}>${[["icons", "Game icons"], ["line", "Line only"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameMarks === v}">${l}</button>`).join("")}</div><button type="button" class="btn" id="hardware-reset" hidden>Reset zoom</button></div></div>
@@ -276,7 +276,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
       <div class="chart" id="hardware-chart" role="img" aria-label="${esc(metric?.label || title)} over time"></div><p class="empty" id="hardware-empty" hidden></p></section>
       ${!series ? fanCurveAnalysis(group, selectedRows) : ""}
       ${rest.length ? `<h2 class="hardware-heading">${headlines.length ? "More" : "All"} ${group === "network" ? "connection" : title} metrics</h2><p class="muted small">${series ? "Averages and peaks within the chart’s time window." : "Averages are weighted by recorded play time; peaks are the highest recorded value; stutter counts are totals."} Choose one to see its graph.</p>
-      <div id="hardware-readings">${restCards()}</div>` : ""}${group === "network" ? '<p><a href="#/network">Connection analysis →</a></p>' : ""}`,
+      <div id="hardware-readings">${restCards()}</div>` : ""}${group === "network" ? '<p><a href="#/servers">Servers &amp; regions →</a></p>' : ""}`,
     mount() {
       bindFilters(); draw();
       document.getElementById("app").onclick = (e) => {

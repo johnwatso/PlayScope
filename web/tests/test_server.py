@@ -69,6 +69,11 @@ class ComparisonTests(unittest.TestCase):
               {**match(6000), "game_version": "2.3", "steam_build": 13}, {**match(7000), "game": "Other", "game_version": "2.3", "steam_build": 14}]
         server.label_versions(ms)
         self.assertEqual([m["version"] for m in ms], ["Not recorded", "Build 10", "2.21", "2.21", "2.3 (build 12)", "2.3 (build 13)", "2.3"])
+        # Static Unreal Engine file versions (e.g. 5.3.2.0 across multiple Steam builds) simplify to Build <id>.
+        ue = [{**match(1000), "game_version": "5.3.2.0", "steam_build": 100}, {**match(2000), "game_version": "5.3.2-999+++UE5", "steam_build": 200},
+              {**match(3000), "game": "Other", "game_version": "0.0.0.0", "steam_build": 300}]
+        server.label_versions(ue)
+        self.assertEqual([m["version"] for m in ue], ["Build 100", "Build 200", "Build 300"])
         rows = server.comparison_data(ms, "version", {})["rows"]
         self.assertEqual({r["name"]: r["count"] for r in rows if r["game"] == "The Finals"}["2.21"], 2)
         self.assertEqual({g["game"]: g["versions"] for g in server.grouped(ms, "game")}, {"The Finals": 4, "Other": 1})

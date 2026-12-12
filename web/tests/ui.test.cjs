@@ -524,3 +524,11 @@ test('Session highlights detect best/lowest FPS, thermal drift, and rough matche
   const summary = run('discordSummary({ game: "The Finals", arena: "Seoul", mode: "Ranked", minutes: 15, fps_avg: 198, fps_1pct_low: 145, ping_samples: 10, ping_sum_ms: 240, ping_estimated: false })');
   assert.ok(summary.includes('Seoul') && summary.includes('24 ms'));
 });
+
+test('Ping vs performance insights work on Servers and The Finals pages', () => {
+  const tiers = '[{tier:"low",label:"Low ping (< 35 ms)",count:10,ping_ms:18,rough:0,rated:10,spikes_per_hour:4,pc_latency_ms:16},{tier:"high",label:"High ping (> 75 ms)",count:5,ping_ms:95,rough:3,rated:5,spikes_per_hour:40,pc_latency_ms:21}]';
+  const net = run(`pingTierPanel(${tiers})`);
+  assert.ok(net.includes('Ping vs performance') && net.includes('60%') && net.includes('10.0×'));
+  const fin = run('finalsPingInsights([{ping:18,info:{placed:1,kills:10}},{ping:20,info:{placed:1,kills:8}},{ping:90,info:{placed:3,kills:5}},{ping:95,info:{placed:4,kills:5}}])');
+  assert.ok(fin.includes('Performance by ping') && fin.includes('100%') && fin.includes('0%') && fin.includes('9.0'));
+});

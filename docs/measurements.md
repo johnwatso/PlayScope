@@ -139,7 +139,7 @@ PlayScope never blocks anything. Each piece of advice shows its evidence, for th
 
 | Advice | Needs |
 | --- | --- |
-| Insufficient history | Fewer than 3 matches of 3 minutes or more with loss measured, 15 minutes in total, or 2 sessions |
+| Too few matches | Fewer than 3 matches of 3 minutes or more with loss measured, 15 minutes in total, or 2 sessions |
 | No repeated issues | Enough history, and no repeated loss |
 | Watch | Repeated loss, but not enough to suggest blocking |
 | Consider blocking | All of the conditions below |

@@ -2,7 +2,7 @@
 // Turns the address into a page, and starts everything once the page has loaded.
 
 // ---------- router ----------
-const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp, finals: viewFinals };
+const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, servers: viewNetwork, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp, finals: viewFinals };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });

@@ -68,8 +68,12 @@ def unix(value) -> int | None:
         return None
 
 
+def _opt_int(value, minimum: int = 0) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= minimum else None
+
+
 def slim(m: dict) -> dict | None:
-    """The parts of a finals.id match the dashboard shows: no placings, scores or other players."""
+    """The parts of a finals.id match the dashboard shows: arena, mode, and the player's own result (no other players)."""
     start, end, mid = unix(m.get("startedAt")), unix(m.get("endedAt")), text(m.get("matchId"), 40)
     if not mid or not start:
         return None
@@ -81,13 +85,19 @@ def slim(m: dict) -> dict | None:
         if not rs or not re_ or re_ <= rs:
             continue
         twists = [text(t.get("name")) for t in r.get("twists") or [] if isinstance(t, dict)]
+        r_placed = _opt_int(r.get("placedAt"), 1)
         rounds.append({"id": text(r.get("roundId"), 40), "map": text(r.get("map")), "mode": text(r.get("gameMode"), 40),
-                       "start": rs, "end": re_, "twists": [t for t in twists if t][:4]})
+                       "start": rs, "end": re_, "twists": [t for t in twists if t][:4],
+                       **({"placed": r_placed} if r_placed is not None else {})})
     rounds.sort(key=lambda r: r["start"])
     server = m.get("server") if isinstance(m.get("server"), dict) else {}
+    placed, kills, deaths = _opt_int(m.get("placedAt"), 1), _opt_int(m.get("kills"), 0), _opt_int(m.get("deaths"), 0)
     return {"id": mid, "kind": text(m.get("mode"), 20), "mode": text(m.get("gameMode"), 40) or (rounds[0]["mode"] if rounds else None),
             "start": start, "end": end, "rounds": rounds,
-            "server": {k: text(server.get(k)) for k in ("city", "region", "datacenter") if text(server.get(k))}}
+            "server": {k: text(server.get(k)) for k in ("city", "region", "datacenter") if text(server.get(k))},
+            **({"placed": placed} if placed is not None else {}),
+            **({"kills": kills} if kills is not None else {}),
+            **({"deaths": deaths} if deaths is not None else {})}
 
 
 def season_name(season: str | None) -> str | None:

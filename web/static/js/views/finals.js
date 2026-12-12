@@ -47,9 +47,39 @@ function finalsMatches(rows, info) {
     rounds.sort((a, b) => a.start - b.start);
     const hot = rounds.map((r) => r.hotspot).filter(isNum);
     return { id, info: info[id] || null, rounds, start: rounds[0].start, minutes: finalsSum(rounds, "minutes"), fps: finalsAvg(rounds, "fps"), low: finalsAvg(rounds, "low"),
-      latency: finalsAvg(rounds, "latency"), hotspot: hot.length ? Math.max(...hot) : null, spikes: finalsSum(rounds, "spikes"), lost: finalsSum(rounds, "lost"),
+      latency: finalsAvg(rounds, "latency"), ping: finalsAvg(rounds, "ping"), hotspot: hot.length ? Math.max(...hot) : null, spikes: finalsSum(rounds, "spikes"), lost: finalsSum(rounds, "lost"),
       connection: rounds.some((r) => r.connection === "rough") ? "rough" : rounds.some((r) => r.connection === "some") ? "some" : rounds.some((r) => r.connection === "smooth") ? "smooth" : null };
   }).sort((a, b) => b.start - a.start);
+}
+
+/** Compares win rate and eliminations on low-ping (< 35 ms) vs higher-ping (>= 60 ms) THE FINALS matches. */
+function finalsPingInsights(matches) {
+  const low = matches.filter((m) => isNum(m.ping) && m.ping < 35 && m.info);
+  const high = matches.filter((m) => isNum(m.ping) && m.ping >= 60 && m.info);
+  if (low.length < 2 || high.length < 2) return "";
+  const notes = [];
+  const winRate = (list) => {
+    const p = list.filter((m) => isNum(m.info.placed));
+    return p.length >= 2 ? { pct: (p.filter((m) => m.info.placed === 1).length / p.length) * 100, n: p.length } : null;
+  };
+  const avgKills = (list) => {
+    const k = list.filter((m) => isNum(m.info.kills));
+    return k.length >= 2 ? { avg: k.reduce((a, m) => a + m.info.kills, 0) / k.length, n: k.length } : null;
+  };
+  const wLo = winRate(low), wHi = winRate(high);
+  if (wLo && wHi) {
+    const diff = wLo.pct - wHi.pct;
+    const tone = diff >= 15 ? "warn" : diff <= -15 ? "info" : "good";
+    notes.push([tone, `Win rate: ${f0(wLo.pct)}% on low-ping servers (< 35 ms, ${plural(wLo.n, "match", "matches")}) vs ${f0(wHi.pct)}% on high-ping servers (≥ 60 ms, ${plural(wHi.n, "match", "matches")}).`]);
+  }
+  const kLo = avgKills(low), kHi = avgKills(high);
+  if (kLo && kHi) {
+    const diff = kLo.avg - kHi.avg;
+    const tone = diff >= 2 ? "warn" : "info";
+    notes.push([tone, `Average eliminations: ${f1(kLo.avg)} per match on < 35 ms vs ${f1(kHi.avg)} on ≥ 60 ms.`]);
+  }
+  return notes.length ? `<section class="panel section insights"><h2>Performance by ping</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
+    <p class="muted small">Combines your own finals.id match results with PlayScope’s recorded ping.</p></section>` : "";
 }
 function arenaCell(m) {
   const named = m.rounds.filter((r) => r.map);
@@ -126,6 +156,7 @@ function drawFinals(el, data) {
       <div class="f-stat"><dt>Hardest arena</dt><dd class="f-name">${worst && worst !== best ? esc(worst.name) : "–"}</dd><span class="sub">${worst && worst !== best && avg ? `${f0(worst.fps)} fps, ${Math.round((1 - worst.fps / avg) * 100)}% below average` : "Needs two arenas with 3 rounds"}</span></div>
       <div class="f-stat"><dt>Matches</dt><dd>${f0(finalsMatches(matched, data.matches).length)}<small>${plural(matched.length, "round")}</small></dd><span class="sub">${hidden ? `${plural(hidden, "unclear recording")} hidden` : unclear ? `${plural(unclear, "recording")} without a clear finals.id round` : "Every recording matched"}</span></div>
     </dl>
+    ${finalsPingInsights(games)}
 
     <div class="f-head"><h2>Arenas</h2><p>Fastest first. Choose an arena to see its matches.</p></div>
     <div class="arenas">${arenas.map((a, i) => {

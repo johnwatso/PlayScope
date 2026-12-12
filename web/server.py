@@ -345,17 +345,42 @@ def recorded(days: float | None = None) -> list[dict]:
 NO_VERSION = "Not recorded"
 
 
+_DUMMY_VERSIONS = {"0", "0.0", "0.0.0", "0.0.0.0", "1.0.0.0"}
+
+
+def _clean_version(raw: str) -> str:
+    """Strips Unreal/build suffixes, redundant .0 padding, and placeholder 0.0.0.0/1.0.0.0 values."""
+    v = re.sub(r"[-+].*$", "", raw.strip()).strip()
+    if not v or v in _DUMMY_VERSIONS:
+        return ""
+    if re.fullmatch(r"\d+(?:\.\d+)+", v):
+        parts = v.split(".")
+        while len(parts) > 2 and parts[-1] == "0":
+            parts.pop()
+        v = ".".join(parts)
+        if v in _DUMMY_VERSIONS:
+            return ""
+    return v
+
+
 def label_versions(ms: list[dict]) -> None:
-    """Each recording's game version as shown: the one in the game's program file. Steam's build number is added when
-    that version stayed the same across Steam updates, and stands in for it when the file has none."""
+    """Each recording's game version as shown: the cleaned version from the game's program file.
+    When an engine's file version never changes across Steam patches (e.g. Unreal Engine's 5.3.2.0),
+    show the Steam build directly instead of repeating the static engine version."""
+    game_versions: dict[str, set[str]] = {}
     builds: dict[tuple, set] = {}
     for m in ms:
-        if m.get("game_version") and m.get("steam_build"):
-            builds.setdefault((m.get("game"), str(m["game_version"])), set()).add(m["steam_build"])
+        v = _clean_version(str(m.get("game_version") or ""))
+        if v:
+            game_versions.setdefault(m.get("game") or "", set()).add(v)
+            if m.get("steam_build"):
+                builds.setdefault((m.get("game"), v), set()).add(m["steam_build"])
     for m in ms:
-        version, build = str(m.get("game_version") or "").strip(), m.get("steam_build")
+        version, build = _clean_version(str(m.get("game_version") or "")), m.get("steam_build")
         if version:
-            m["version"] = f"{version} (build {build})" if build and len(builds.get((m.get("game"), version), ())) > 1 else version
+            multi_build = bool(build) and len(builds.get((m.get("game"), version), ())) > 1
+            static_exe = multi_build and len(game_versions.get(m.get("game") or "", ())) == 1
+            m["version"] = f"Build {build}" if static_exe else (f"{version} (build {build})" if multi_build else version)
         else:
             m["version"] = f"Build {build}" if build else NO_VERSION
 
@@ -943,7 +968,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
             conflicting_sessions.add(sid)
     # If peer observations conflict within a session, that session is not clean contrast evidence.
     better_sessions -= conflicting_sessions
-    result = {"status":"insufficient", "label":"Insufficient history", "priority":1, "version":1,
+    result = {"status":"insufficient", "label":"Too few matches", "priority":1, "version":1,
               "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
               "loss_matches":len(percent), "high_loss_matches":len(bad), "high_loss_sessions":bad_sessions,
               "compared_sessions":len(compared_sessions), "better_peer_sessions":len(better_sessions),
@@ -983,6 +1008,32 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     if not compared_sessions and bad:
         result["reasons"].append("No comparable other-server measurements in the same sessions; a server-specific issue is not established.")
     return result
+
+
+def ping_tiers(ms: list[dict]) -> list[dict]:
+    """Groups online matches with measured ping into Low (<35 ms), Mid (35–75 ms), and High (>75 ms) buckets."""
+    buckets: dict[str, list[dict]] = {"low": [], "mid": [], "high": []}
+    for m in ms:
+        if recordings.is_play(m) or not measured(m, ("ping_samples", "ping_sum_ms")) or m["ping_samples"] <= 0:
+            continue
+        avg = m["ping_sum_ms"] / m["ping_samples"]
+        key = "low" if avg < 35 else "mid" if avg <= 75 else "high"
+        buckets[key].append(m)
+    labels = {"low": "Low ping (< 35 ms)", "mid": "Mid ping (35–75 ms)", "high": "High ping (> 75 ms)"}
+    out = []
+    for key in ("low", "mid", "high"):
+        rows = buckets[key]
+        if not rows:
+            continue
+        s = summary(rows)
+        rated = [m for m in rows if m.get("connection")]
+        rough = sum(m["connection"] == "rough" for m in rated)
+        out.append({"tier": key, "label": labels[key], "count": len(rows), "minutes": s["minutes"],
+                    "ping_ms": s["network_metrics"]["ping_ms"], "ping_estimated": s["network_metrics"]["ping_estimated"],
+                    "fps_avg": s["fps_avg"], "fps_1pct_low": s["fps_1pct_low"], "pc_latency_ms": s["pc_latency_ms"],
+                    "spikes_per_hour": s["spikes_per_hour"], "loss_pct": s["network_metrics"]["loss_pct"],
+                    "rough": rough, "rated": len(rated)})
+    return out
 
 
 def server_networks(ms: list[dict], minimum=3, spike_limit=ROUGH_SPIKES, loss_limit=60.0) -> list[dict]:
@@ -1219,12 +1270,17 @@ def finals_rounds(p) -> dict:
                "fps": m.get("fps_avg"), "low": m.get("fps_1pct_low"), "latency": m.get("pm_pc_latency_ms_avg"),
                "hotspot": m.get("gpu_hotspot_max"), "spikes": m.get("spikes"), "lost": m.get("lost_packets"),
                "connection": m.get("connection"), "region": m.get("region"), "driver": m.get("gpu_driver"), "profile": m.get("profile"),
+               "ping": round(m["ping_sum_ms"] / m["ping_samples"], 1) if measured(m, ("ping_samples", "ping_sum_ms")) and m["ping_samples"] > 0 else None,
+               "ping_estimated": bool(m.get("ping_estimated")),
                "res": f"{d['width']}×{d['height']}" if d.get("width") and d.get("height") else None}
         r, fm = row.get("round"), row.get("match")
         if r and r["map"]:
             out.update(match=fm["id"], map=r["map"], arena=finals.slug(r["map"]), art=ARENAS.url(r["map"]), mode=r["mode"] or fm["mode"],
                        twist=(r["twists"] or [None])[0], round_no=row["number"])
-            used[fm["id"]] = {"kind": fm["kind"], "mode": fm["mode"], "rounds": len(fm["rounds"]), "server": fm["server"]}
+            used[fm["id"]] = {"kind": fm["kind"], "mode": fm["mode"], "rounds": len(fm["rounds"]), "server": fm["server"],
+                              **({"placed": fm["placed"]} if "placed" in fm else {}),
+                              **({"kills": fm["kills"]} if "kills" in fm else {}),
+                              **({"deaths": fm["deaths"]} if "deaths" in fm else {})}
         else:
             out["unclear"] = row.get("unclear") or "finals.id has no arena for this round"
         rows.append(out)
@@ -1614,6 +1670,7 @@ class Handler(BaseHTTPRequestHandler):
                 loss = number(p, "loss", "60", 1.0, 1000000.0, float)
                 ms, choices = selection({**p, "kind": ["match"]})
                 self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, spikes, loss),
+                           "ping_tiers": ping_tiers(ms),
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
