@@ -166,17 +166,18 @@ async function viewHardware(group, [wanted, source = ""] = []) {
     const days = ordered.map((r) => day(r.start));
     // The game's icon marks where play switches to another game, so it is clear which game each stretch of the line came from.
     const icons = !series && state.gameMarks === "icons", changes = icons ? gameChanges(ordered, values) : [];
-    const size = markerSize(changes.length, el.clientWidth), marked = new Set(changes);
+    const narrow = (el.clientWidth || 800) < 520;
+    const size = narrow ? Math.round(Math.max(12, Math.min(18, (el.clientWidth || 320) / Math.max(1, changes.length)))) : markerSize(changes.length, el.clientWidth), marked = new Set(changes);
     const data = icons ? values.map((v, i) => marked.has(i) ? { value: v, ...gameMarker(ordered[i], size) } : { value: v, symbol: "none" }) : values;
     const toggle = document.getElementById("hardware-marks");
     if (toggle) toggle.hidden = !!series;
-    plot = chart("hardware-chart", [{ name: metric.label, type: "line", data, showAllSymbol: icons ? true : "auto", smooth: 0.25, smoothMonotone: "x", connectNulls: false, showSymbol: icons, symbol: "circle", symbolSize: 7,
-      sampling: series ? "lttb" : undefined, lineStyle: { width: 2.2, color }, itemStyle: { color, borderColor: INK.raised, borderWidth: 2 },
+    plot = chart("hardware-chart", [{ name: metric.label, type: "line", data, showAllSymbol: icons ? true : "auto", smooth: 0.4, smoothMonotone: "x", connectNulls: false, showSymbol: icons, symbol: "circle", symbolSize: narrow ? 5 : 7,
+      sampling: series ? "average" : undefined, lineStyle: { width: narrow ? 1.75 : 2.2, cap: "round", join: "round", color }, itemStyle: { color, borderColor: INK.panel, borderWidth: 2 },
       areaStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: fade(color, .28) }, { offset: 1, color: fade(color, 0) }] } },
       markLine: mark }], {
-      digits: metric.digits, grid: { left: 4, right: 12, top: 24, bottom: 4, containLabel: true }, // room for the dashed line's label
+      digits: metric.digits, grid: { left: narrow ? 2 : 4, right: narrow ? 8 : 12, top: 24, bottom: 4, containLabel: true }, // room for the dashed line's label
       // Recordings sit side by side, as in the cards, so days without play don't stretch the line. Each day is named once.
-      x: series ? {} : { type: "category", data: days, boundaryGap: false, axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true, margin: 10, interval: 0, formatter: (v, i) => (i && days[i - 1] === v ? "" : v) } },
+      x: series ? {} : { type: "category", data: days, boundaryGap: false, axisLabel: { color: INK.muted, fontSize: narrow ? 11 : 12, hideOverlap: true, margin: narrow ? 6 : 10, interval: 0, formatter: (v, i) => (i && days[i - 1] === v ? "" : v) } },
       tooltip: { formatter: (points) => {
         const p = (Array.isArray(points) ? points : [points])[0];
         if (!p) return "";

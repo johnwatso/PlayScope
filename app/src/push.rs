@@ -35,16 +35,26 @@ fn due(since_last: Duration, every: Duration, pending: usize) -> bool { pending 
 fn wait_for(since_last: Duration, every: Duration) -> Duration { every.saturating_sub(since_last).min(Duration::from_secs(1)) }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub host: String, pub port: u16, pub org: String, pub bucket: String, pub token: String, pub pc: String }
+pub struct Config { pub secure: bool, pub host: String, pub port: u16, pub path: String, pub org: String, pub bucket: String, pub token: String, pub pc: String }
 
 pub fn parse_config(text: &str) -> Option<Config> {
     let get = |k: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string());
     if get("enabled").is_some_and(|v| v == "false" || v == "0") { return None }
     let url = get("url")?;
-    let hp = url.strip_prefix("http://")?.trim_end_matches('/');
-    let (host, port) = match hp.rsplit_once(':') { Some((h, p)) => (h.to_string(), p.parse().ok()?), None => (hp.to_string(), 80) };
+    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") { (true, r) }
+        else if let Some(r) = url.strip_prefix("http://") { (false, r) }
+        else { return None };
+    let (hp, raw_path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "") };
+    let path = raw_path.trim_end_matches('/').to_string();
+    let default_port = if secure { 443 } else { 80 };
+    let (host, port) = match hp.rsplit_once(':') { Some((h, p)) => (h.to_string(), p.parse().ok().filter(|p| *p > 0)?), None => (hp.to_string(), default_port) };
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) { return None }
     let token = get("token").filter(|t| !t.is_empty())?;
-    Some(Config { host, port, org: get("org")?, bucket: get("bucket")?, token,
+    let org = get("org").unwrap_or_default();
+    let bucket = get("bucket").unwrap_or_default();
+    // Direct InfluxDB URLs (no path) require org and bucket; proxied /api/ingest URLs don't need them.
+    if path.is_empty() && (org.is_empty() || bucket.is_empty()) { return None }
+    Some(Config { secure, host, port, path, org, bucket, token,
         pc: get("pc").filter(|p| !p.is_empty()).unwrap_or_else(computer_name) })
 }
 
@@ -81,26 +91,52 @@ pub fn line(measurement: &str, tags: &[(&str, &str)], fields: &[(&str, Option<F>
 
 // ---------- sending ----------
 
+fn write_target(c: &Config) -> String {
+    let q = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    if c.path.is_empty() {
+        format!("/api/v2/write?org={}&bucket={}&precision=s", q(&c.org), q(&c.bucket))
+    } else {
+        format!("{}?precision=s", c.path)
+    }
+}
+
+fn classify_status(code: u16, detail: &str) -> Result<(), (bool, String)> {
+    match code {
+        200..=299 => Ok(()),
+        // 400 = bad rows, 401/403 = wrong token, 404 = no such bucket: resending won't help, so drop them.
+        400..=499 if code != 408 && code != 429 => Err((false, format!("HTTP {code}: {detail}"))),
+        _ => Err((true, if code == 0 { "no response".into() } else { format!("HTTP {code}") })),
+    }
+}
+
 fn post(c: &Config, body: &str) -> Result<(), (bool, String)> { // Err((retry later?, why))
+    let target = write_target(c);
+    if c.secure {
+        #[cfg(all(windows, not(test)))]
+        {
+            let url = format!("https://{}:{}{target}", c.host, c.port);
+            let headers = format!("Authorization: Token {}\r\nContent-Type: text/plain; charset=utf-8\r\n", c.token);
+            let resp = crate::winhttp::post(&url, &headers, body.as_bytes(), Duration::from_secs(10))
+                .ok_or((true, "no response".to_string()))?;
+            let text = String::from_utf8_lossy(&resp.body);
+            return classify_status(resp.status, text.lines().last().unwrap_or(""));
+        }
+        #[cfg(not(all(windows, not(test))))]
+        return Err((true, "HTTPS upload requires Windows WinHTTP".to_string()));
+    }
     let addr = (c.host.as_str(), c.port).to_socket_addrs().map_err(|e| (true, e.to_string()))?
         .next().ok_or((true, "no address".to_string()))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| (true, e.to_string()))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
-    let q = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
-    let req = format!("POST /api/v2/write?org={}&bucket={}&precision=s HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Token {}\r\n\
+    let req = format!("POST {target} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Token {}\r\n\
         Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        q(&c.org), q(&c.bucket), c.host, c.port, c.token, body.len());
+        c.host, c.port, c.token, body.len());
     s.write_all(req.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(|e| (true, e.to_string()))?;
     let mut resp = String::new();
     let _ = s.take(4096).read_to_string(&mut resp);
     let code: u16 = resp.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    match code {
-        200..=299 => Ok(()),
-        // 400 = bad rows, 401/403 = wrong token, 404 = no such bucket: resending won't help, so drop them.
-        400..=499 if code != 408 && code != 429 => Err((false, format!("HTTP {code}: {}", resp.lines().last().unwrap_or("")))),
-        _ => Err((true, if code == 0 { "no response".into() } else { format!("HTTP {code}") })),
-    }
+    classify_status(code, resp.lines().last().unwrap_or(""))
 }
 
 /// Tests the same write endpoint used for uploads with a separate diagnostic point.
@@ -241,9 +277,13 @@ mod tests {
     #[test]
     fn config() {
         let c = parse_config("url=http://192.168.1.10:8086/\norg=home\nbucket=hopwatch\ntoken=abc==\n").unwrap();
-        assert_eq!((c.host.as_str(), c.port, c.token.as_str()), ("192.168.1.10", 8086, "abc=="));
+        assert_eq!((c.secure, c.host.as_str(), c.port, c.path.as_str(), c.token.as_str()), (false, "192.168.1.10", 8086, "", "abc=="));
+        assert_eq!(write_target(&c), "/api/v2/write?org=home&bucket=hopwatch&precision=s");
+        let p = parse_config("url=https://playscope.example.com/api/ingest\ntoken=ps_abc\n").unwrap();
+        assert_eq!((p.secure, p.host.as_str(), p.port, p.path.as_str()), (true, "playscope.example.com", 443, "/api/ingest"));
+        assert_eq!(write_target(&p), "/api/ingest?precision=s");
         assert!(parse_config("url=http://x:1\norg=a\nbucket=b\ntoken=t\nenabled=false").is_none());
-        assert!(parse_config("url=https://x:1\norg=a\nbucket=b\ntoken=t").is_none()); // https not supported
+        assert!(parse_config("url=ftp://x:1\norg=a\nbucket=b\ntoken=t").is_none());
         assert!(parse_config("org=a").is_none());
     }
 

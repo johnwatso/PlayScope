@@ -30,7 +30,7 @@ jobs:
         run: python3 scripts/changelog.py check "$BASE"
       - name: Test collector logic
         run: |
-          for module in appearance benchmarks week overlay autostart display perf push regions ping steam version agent winhttp recordings; do
+          for module in appearance benchmarks week overlay autostart display perf push regions ping steam stores version agent winhttp recordings; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done

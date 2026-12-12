@@ -78,6 +78,9 @@ services:
     image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope-dashboard:latest}
     build: .
     restart: unless-stopped
+    labels:
+      dev.orbstack.icon: https://raw.githubusercontent.com/johnwatso/PlayScope/main/web/static/icon-180.png
+      dev.orbstack.compose-icon: https://raw.githubusercontent.com/johnwatso/PlayScope/main/web/static/icon-180.png
     ports:
       - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-3060}:8080"
     environment:
@@ -93,6 +96,8 @@ services:
       UPDATE_CHECK: ${UPDATE_CHECK:-true}
       GAME_ARTWORK: ${GAME_ARTWORK:-true}
       ALLOW_PUBLIC: ${ALLOW_PUBLIC:-false}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_PASSWORD_FILE: ${DASHBOARD_PASSWORD_FILE:-}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
       LIVE_WINDOW_S: ${LIVE_WINDOW_S:-60}
       DEFAULT_PC_NAME: ${DEFAULT_PC_NAME:-}

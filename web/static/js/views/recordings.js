@@ -2,20 +2,30 @@
 // Matches and Play sessions lists, and the page for one recording.
 
 /** What the Matches and Play sessions tables show, so the list downloads only those. */
-const LIST_FIELDS = "start,end,pc,game,session_kind,region,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,profile,gpu_driver,icon_url";
+const LIST_FIELDS = "start,end,pc,game,session_kind,region,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,profile,gpu_driver,icon_url,tags,note,hidden";
+let activeTag = "";
+let showHiddenRecordings = false;
 /** Online matches, or play sessions: everything played without one. */
 async function viewRecordings(kind) {
-  const d = await api(`/api/matches?${query({ game: state.game, kind, fields: LIST_FIELDS })}`), play = kind === "play";
+  const params = { game: state.game, kind, fields: LIST_FIELDS, ...(activeTag ? { tag: activeTag } : {}), ...(showHiddenRecordings ? { hidden: "1" } : {}) };
+  const d = await api(`/api/matches?${query(params)}`), play = kind === "play";
   const title = play ? "Play sessions" : "Matches", count = play ? plural(d.matches.length, "play session") : plural(d.matches.length, "match", "matches");
   const empty = play
     ? "No play sessions in this range. The Windows app records Steam games that Steam lists as single-player, and time in other games outside online matches. Choose other games in its settings."
     : "No online matches in this range.";
   const minutes = d.matches.reduce((sum, m) => sum + (m.minutes || 0), 0);
+  const exportQuery = query({ game: state.game, kind, ...(activeTag ? { tag: activeTag } : {}), ...(showHiddenRecordings ? { hidden: "1" } : {}) });
+  const tagSelect = d.tags?.length ? `<select id="f-tag" aria-label="Tag"><option value="">All tags</option>${d.tags.map((t) => `<option value="${esc(t)}"${activeTag === t ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>` : "";
+  const extraControls = `<div class="controls" style="margin-top:8px">${tagSelect}<label class="check small"><input type="checkbox" id="f-hidden"${showHiddenRecordings ? " checked" : ""}> Show hidden</label><a class="btn" href="/api/export?format=csv&${exportQuery}" download>Export CSV</a><a class="btn" href="/api/export?format=json&${exportQuery}" download>Export JSON</a></div>`;
   return {
     title, page: play ? "play" : "matches",
-    html: `${pageHead(title, d.matches.length ? `${count} · ${dur(minutes)} played` : "", filters(d.games, false, false))}${d.matches.length ? `<div id="matches"></div>` : nothing(empty)}`,
+    html: `${pageHead(title, d.matches.length ? `${count} · ${dur(minutes)} played` : "", `${filters(d.games, false, false)}${extraControls}`)}${d.matches.length ? `<div id="matches"></div>` : nothing(empty)}`,
     mount() {
       bindFilters();
+      const tagEl = document.getElementById("f-tag");
+      if (tagEl) tagEl.onchange = () => { activeTag = tagEl.value; refresh(); };
+      const hidEl = document.getElementById("f-hidden");
+      if (hidEl) hidEl.onchange = () => { showHiddenRecordings = hidEl.checked; refresh(); };
       if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(kind), limit: innerWidth <= 1100 ? 15 : 100 });
     },
   };
@@ -190,7 +200,7 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
     ["Lag spikes (ms)", `Each bar is a moment the game server went quiet. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
       anySpikes || froze ? [bar("Server quiet for", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
     ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
-    ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", lines([["Longest frame", "max_frametime_ms", 0]]), { digits: 1, fromZero: true }],
+    ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", has("max_frametime_ms") ? [line("Longest frame", col("max_frametime_ms"), 0, { sampling: "max", smooth: 0.2 })] : [], { digits: 1, fromZero: true }],
     ["Frame stutters each second", "Each unusually slow frame counts once; possible causes use busy-time changes in the same frame.",
       has("stutter_count") ? [["Likely GPU", "stutter_gpu", 0], ["Likely CPU / game", "stutter_cpu", 1], ["Cause unclear", "stutter_unclear", 3]]
         .filter(([, k]) => has(k)).map(([name, k, slot]) => bar(name, col(k), slot, { stack: "stutters" })) : [], { fromZero: true }],
@@ -211,6 +221,24 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
 }
 const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
 
+function discordSummary(m) {
+  const parts = [`**${m.game}** (${dur(m.minutes)})`];
+  if (isNum(m.fps_avg)) parts.push(`FPS: ${f0(m.fps_avg)} avg / ${f0(m.fps_1pct_low)} 1% low`);
+  if (isNum(m.pm_pc_latency_ms_avg)) parts.push(`PC latency: ${f1(m.pm_pc_latency_ms_avg)} ms`);
+  if (isNum(m.gpu_hotspot_max)) parts.push(`GPU hotspot: ${f0(m.gpu_hotspot_max)}°C`);
+  if (!isPlay(m) && m.connection) parts.push(`Connection: ${m.connection}${isNum(m.loss_pct) ? ` (${f2(m.loss_pct)}% loss)` : ""}`);
+  if (m.gpu_driver && m.gpu_driver !== "unknown") parts.push(`Driver ${m.gpu_driver}${m.profile && m.profile !== "unlabelled" ? ` · ${m.profile}` : ""}`);
+  return parts.join(" · ");
+}
+function matchMetaPanel(m) {
+  const tags = (m.tags || []).join(", ");
+  return `<section class="panel section"><h2>Notes and tags</h2>
+    <form id="meta-form" style="display:grid;gap:10px;max-width:640px">
+      <label class="small">Tags <span class="muted">(comma-separated, e.g. DLSS Quality, -30mV UV)</span><input type="text" id="meta-tags" value="${esc(tags)}" placeholder="DLSS Quality, new router" style="display:block;width:100%;margin-top:4px"></label>
+      <label class="small">Note<textarea id="meta-note" rows="2" placeholder="What changed for this recording?" style="display:block;width:100%;margin-top:4px">${esc(m.note || "")}</textarea></label>
+      <div class="controls"><button type="submit" class="btn">Save</button><button type="button" class="btn" id="meta-hide">${m.hidden ? "Restore recording" : "Hide recording"}</button><button type="button" class="btn" id="copy-summary">Copy Discord summary</button><span id="meta-status" class="small muted" role="status"></span></div>
+    </form></section>`;
+}
 async function viewMatch([id]) {
   const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
   const panels = timePanels(s, { play: isPlay(m), anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
@@ -224,6 +252,7 @@ async function viewMatch([id]) {
         ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
       ${insightsPanel(m)}
+      ${matchMetaPanel(m)}
       ${displayPanel(m)}
       ${stutterPanel(m)}
       ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small zoom-hint">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
@@ -235,6 +264,28 @@ async function viewMatch([id]) {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
       if (list.length) linkZoom(list, document.getElementById("zoom-reset"));
+      const metaStatus = document.getElementById("meta-status");
+      const saveMeta = async (payload) => {
+        metaStatus.textContent = "Saving…";
+        try {
+          const r = await fetch(`/api/match/${encodeURIComponent(m.id)}/meta`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          m.note = j.note; m.tags = j.tags; m.hidden = j.hidden;
+          document.getElementById("meta-hide").textContent = m.hidden ? "Restore recording" : "Hide recording";
+          metaStatus.textContent = "Saved.";
+        } catch (e) { metaStatus.textContent = e.message || "Couldn’t save."; }
+      };
+      document.getElementById("meta-form").onsubmit = (e) => {
+        e.preventDefault();
+        const tags = document.getElementById("meta-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+        saveMeta({ note: document.getElementById("meta-note").value, tags });
+      };
+      document.getElementById("meta-hide").onclick = () => saveMeta({ hidden: !m.hidden });
+      document.getElementById("copy-summary").onclick = async () => {
+        try { await navigator.clipboard.writeText(discordSummary(m)); metaStatus.textContent = "Copied summary."; }
+        catch { metaStatus.textContent = "Couldn’t copy to clipboard."; }
+      };
       dataTable(document.getElementById("raw"), { rows: rawMetrics(s), key: "name", asc: true, empty: "No PresentMon data for this match. PresentMon.exe was not installed, or the game showed no frames.", cols: [
         { k: "name", label: "Metric", l: true }, { k: "mean", label: "Mean", html: (r) => r.text ? esc(r.text) : f2(r.mean) }, { k: "min", label: "Lowest second", html: (r) => f2(r.min) }, { k: "max", label: "Highest", html: (r) => f2(r.max) }, { k: "unit", label: "Unit", l: true }] });
     },

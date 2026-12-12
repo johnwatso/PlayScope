@@ -147,7 +147,7 @@ def flux(query: str) -> list[dict]:
 
 
 server.flux = flux
-http = server.ThreadingHTTPServer(("127.0.0.1", 0 if sys.argv[1:] else 3070), server.Handler)
+http = server.ThreadingHTTPServer(("127.0.0.1", 0 if sys.argv[1:] else int(os.environ.get("PREVIEW_PORT", "3070"))), server.Handler)
 address = f"http://127.0.0.1:{http.server_port}"
 if not sys.argv[1:]:
     print(address, flush=True)

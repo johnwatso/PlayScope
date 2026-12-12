@@ -439,6 +439,9 @@ h1 .game-label { vertical-align: middle; }
   .stats > div:has(.sparkline) .metric-value { padding-right: 0; }
   .stats .metric-spike .metric-value { font-size: 20px; white-space: normal; }
   .latest .chart { height: 220px; }
+  .chart { height: 190px; }
+  .hardware-panel .chart { height: 240px; }
+  .panel { padding: 14px 12px; }
   .stats dd { font-size: 26px; }
   .stats > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .playing { grid-template-columns: minmax(0, 1fr); }

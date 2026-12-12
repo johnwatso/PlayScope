@@ -745,20 +745,71 @@ pub fn share_error(destination: &str, e: &std::io::Error) -> String {
     }
 }
 
+/// Whether `b`, the copy, holds the same bytes as `a`. The copy is read back from the share itself: on Windows it is
+/// opened past Windows' file cache, which would otherwise answer from what this PC wrote.
 fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
-    let (mut fa, mut fb) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let mut fa = std::fs::File::open(a)?;
+    let (mut fb, uncached) = open_uncached(b)?;
     if fa.metadata()?.len() != fb.metadata()?.len() { return Ok(Some(false)) }
-    let (mut ba, mut bb) = (vec![0u8; PIECE], vec![0u8; PIECE]);
+    let mut ba = vec![0u8; PIECE];
+    let mut aligned = Aligned::new(PIECE);
     let mut done = 0u64;
     loop {
         if !host.allowed() { return Ok(None) }
         let n = read_full(&mut fa, &mut ba)?;
-        let m = read_full(&mut fb, &mut bb)?;
+        let bb = aligned.slice();
+        let m = if uncached { read_uncached(&mut fb, bb)? } else { read_full(&mut fb, bb)? };
         if n != m || ba[..n] != bb[..m] { return Ok(Some(false)) }
-        if n == 0 { return Ok(Some(true)) }
+        // A piece shorter than asked for is the end: nothing more is read from where an uncached read can't start.
+        if n < PIECE { return Ok(Some(true)) }
         done += n as u64;
         if let Some(i) = show { host.checking(i, done) }
     }
+}
+
+/// Unbuffered reads go into memory, and come in sizes, that are whole blocks of the disk.
+const BLOCK: usize = 4096;
+
+/// A buffer whose start is a whole number of blocks into memory.
+struct Aligned { bytes: Vec<u8>, start: usize, len: usize }
+
+impl Aligned {
+    fn new(len: usize) -> Aligned {
+        let bytes = vec![0u8; len + BLOCK];
+        let start = (BLOCK - bytes.as_ptr() as usize % BLOCK) % BLOCK;
+        Aligned { bytes, start, len }
+    }
+    fn slice(&mut self) -> &mut [u8] { &mut self.bytes[self.start..self.start + self.len] }
+}
+
+/// Opens a copy so reads come from where it is stored, not from memory. Says whether that worked: a file system
+/// that refuses it is read the ordinary way.
+fn open_uncached(p: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN).open(p) {
+            return Ok((f, true));
+        }
+    }
+    Ok((std::fs::File::open(p)?, false))
+}
+
+/// Fills `buf` from a file opened without the cache. Every read asks for whole blocks; a read that ends partway
+/// through a block has reached the end of the file, and nothing is asked for after it.
+fn read_uncached(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => { n += k; if k % BLOCK != 0 { break } }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
 }
 
 fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1561,6 +1612,35 @@ mod tests {
         assert_eq!(spelled_like("Call of Duty Black Ops 7  Warzone 2.0", &known), "Call of Duty Black Ops 7 Warzone 2.0");
         assert_eq!(spelled_like("ARC  Raiders", &known), "ARC Raiders");
         assert!(is_video(Path::new("a.MKV")) && !is_video(Path::new("a.png")) && !is_video(Path::new("~a.mp4")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reads_a_copy_back_in_whole_blocks_into_aligned_memory() {
+        let d = temp("uncached");
+        let mut aligned = Aligned::new(3 * BLOCK);
+        assert_eq!(aligned.slice().as_ptr() as usize % BLOCK, 0);
+        assert_eq!(aligned.slice().len(), 3 * BLOCK);
+        // Ends partway through a block: the first read fills the buffer, the second stops at the end.
+        let (p, data) = recording(&d, "a.mp4", 4 * BLOCK + 100);
+        let (mut f, _) = open_uncached(&p).unwrap();
+        assert_eq!(read_uncached(&mut f, aligned.slice()).unwrap(), 3 * BLOCK);
+        assert_eq!(aligned.slice()[..], data[..3 * BLOCK]);
+        assert_eq!(read_uncached(&mut f, aligned.slice()).unwrap(), BLOCK + 100);
+        assert_eq!(aligned.slice()[..BLOCK + 100], data[3 * BLOCK..]);
+        // Copies of every shape compare as the same, and a difference in the last bytes is found.
+        for len in [0, 100, BLOCK, PIECE, PIECE + 1, 2 * PIECE + 5 * BLOCK] {
+            let (a, data) = recording(&d, "x.mp4", len);
+            let b = d.join("y.mp4");
+            std::fs::write(&b, &data).unwrap();
+            assert_eq!(same_contents(&a, &b, &mut Test::open(), None).unwrap(), Some(true), "{len}");
+            if len > 0 {
+                let mut changed = data.clone();
+                *changed.last_mut().unwrap() ^= 1;
+                std::fs::write(&b, &changed).unwrap();
+                assert_eq!(same_contents(&a, &b, &mut Test::open(), None).unwrap(), Some(false), "{len}");
+            }
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

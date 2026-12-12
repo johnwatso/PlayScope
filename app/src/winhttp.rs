@@ -104,6 +104,46 @@ pub fn get(url: &str, how: &Get) -> Option<Response> {
     }
 }
 
+/// One POST with custom headers (CRLF-separated) and a raw body. Used for HTTPS proxied ingest.
+#[cfg(windows)]
+pub fn post(url: &str, headers: &str, body: &[u8], timeout: Duration) -> Option<Response> {
+    use ffi::*;
+    use std::ptr::null;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (secure, host, port, path) = split(url)?;
+    let path = if path.starts_with('?') { format!("/{path}") } else { path.to_string() };
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    unsafe {
+        let session = Handle::new(WinHttpOpen(wide("PlayScope").as_ptr(), ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))
+            .or_else(|| Handle::new(WinHttpOpen(wide("PlayScope").as_ptr(), ACCESS_TYPE_DEFAULT_PROXY, null(), null(), 0)))?;
+        WinHttpSetTimeouts(session.0, ms, ms, ms, ms);
+        let connect = Handle::new(WinHttpConnect(session.0, wide(host).as_ptr(), port, 0))?;
+        let request = Handle::new(WinHttpOpenRequest(connect.0, wide("POST").as_ptr(), wide(&path).as_ptr(), null(), null(),
+            null(), if secure { FLAG_SECURE } else { 0 }))?;
+        let never = REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(request.0, OPTION_REDIRECT_POLICY, &never as *const u32 as *const _, 4);
+        let hdrs = wide(headers);
+        let hdrs_len = (hdrs.len().saturating_sub(1)) as u32;
+        let body_len = body.len() as u32;
+        if WinHttpSendRequest(request.0, if hdrs_len > 0 { hdrs.as_ptr() } else { null() }, hdrs_len,
+            if body_len > 0 { body.as_ptr() as *const _ } else { null() }, body_len, body_len, 0) == 0 { return None }
+        if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 { return None }
+        let (mut status, mut len) = (0u32, 4u32);
+        if WinHttpQueryHeaders(request.0, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(), &mut status as *mut u32 as *mut _, &mut len,
+            std::ptr::null_mut()) == 0 { return None }
+        let mut resp = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while resp.len() < 4096 {
+            let mut read = 0u32;
+            if WinHttpReadData(request.0, buffer.as_mut_ptr() as *mut _, buffer.len() as u32, &mut read) == 0 { return None }
+            if read == 0 { break }
+            resp.extend_from_slice(&buffer[..read as usize]);
+        }
+        resp.truncate(4096);
+        Some(Response { status: status as u16, body: resp })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

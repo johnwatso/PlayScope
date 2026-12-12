@@ -36,7 +36,7 @@ mod connection_tests {
             }
             write!(stream,"HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
-        (push::Config { host:"127.0.0.1".into(),port,org:"test org".into(),bucket:"hopwatch".into(),token:"test-token".into(),pc:"Test PC".into() },thread)
+        (push::Config { secure: false, host:"127.0.0.1".into(),port,path:String::new(),org:"test org".into(),bucket:"hopwatch".into(),token:"test-token".into(),pc:"Test PC".into() },thread)
     }
     #[test]
     fn confirms_write_access_using_real_http_request() {

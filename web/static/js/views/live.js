@@ -10,6 +10,30 @@ function appendSeries(held, newer, from) {
 const LIVE_SPANS = [["2", "2 min"], ["10", "10 min"], ["30", "30 min"]];
 const liveSeries = (name, since = 0) => api(`/api/live/series?${new URLSearchParams({ pc: name, minutes: state.liveSpan, since })}`);
 let feed = null; // what the Live page is showing; mount() replaces it
+let liveStream = null;
+function closeLiveStream() {
+  if (liveStream) { try { liveStream.close(); } catch {} liveStream = null; }
+}
+function applyLiveData(f, d) {
+  const held = f.series.t || [], fresh = d.series.t || [];
+  if (fresh.length) {
+    if (held.length && (!sameRecording(f, d) || fresh[0] - held.at(-1) > 60)) return refresh(); // a new match
+    Object.assign(f, { server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: appendSeries(f.series, d.series, fresh.at(-1) - state.liveSpan * 60), arrived: Date.now() });
+  }
+  drawFeed(fresh.length > 0);
+}
+function openLiveStream(f) {
+  closeLiveStream();
+  if (typeof EventSource !== "function") return;
+  const since = (f.series.t || []).at(-1) || 0;
+  const es = new EventSource(`/api/live/stream?${new URLSearchParams({ pc: f.name, minutes: state.liveSpan, since })}`);
+  liveStream = es;
+  es.addEventListener("series", (e) => {
+    if (f !== feed || !f.el.isConnected) { closeLiveStream(); return; }
+    try { applyLiveData(f, JSON.parse(e.data)); } catch {}
+  });
+  es.onerror = () => { if (f !== feed || !f.el.isConnected) closeLiveStream(); };
+}
 async function viewLive([name]) {
   await loadLive();
   drawHeader();
@@ -28,8 +52,9 @@ async function viewLive([name]) {
     mount() {
       feed = next;
       feed.el = document.getElementById("live-body");
-      document.querySelectorAll("#live-span button").forEach((b) => { b.onclick = () => { state.liveSpan = b.dataset.v; store("liveSpan", b.dataset.v); refresh(); }; });
+      document.querySelectorAll("#live-span button").forEach((b) => { b.onclick = () => { state.liveSpan = b.dataset.v; store("liveSpan", b.dataset.v); closeLiveStream(); refresh(); }; });
       drawFeed();
+      openLiveStream(feed);
     },
   };
 }
@@ -37,15 +62,11 @@ const sameRecording = (held, fresh) => held.server === fresh.server && held.kind
 /** Fetches only the seconds that are new. Runs on every poll while the Live page is open. */
 async function feedLive() {
   const f = feed;
-  if (!f?.el.isConnected) return;
+  if (!f?.el.isConnected) { closeLiveStream(); return; }
+  if (liveStream && liveStream.readyState === 1) { drawFeed(false); return; } // SSE is active
   const held = f.series.t || [], d = await liveSeries(f.name, held.at(-1) || 0);
   if (f !== feed || !f.el.isConnected) return; // moved on while this was loading
-  const fresh = d.series.t || [];
-  if (fresh.length) {
-    if (held.length && (!sameRecording(f, d) || fresh[0] - held.at(-1) > 60)) return refresh(); // a new match
-    Object.assign(f, { server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: appendSeries(f.series, d.series, fresh.at(-1) - state.liveSpan * 60), arrived: Date.now() });
-  }
-  drawFeed(fresh.length > 0);
+  applyLiveData(f, d);
 }
 function liveStats(s, play = false) {
   const list = (k) => (s[k] || []).filter(isNum), sum = (k) => list(k).reduce((a, b) => a + b, 0), now = (k) => list(k).at(-1);
@@ -67,7 +88,7 @@ function drawFeed(changed = true) {
   }
   document.getElementById("live-stats").innerHTML = liveStats(s, f.kind === "play");
   const end = (s.t?.at(-1) || 0) * 1000, x = { min: Math.max((s.t?.[0] || 0) * 1000, end - state.liveSpan * 60000), max: end };
-  f.charts.forEach((c, i) => c.setOption({ xAxis: x, series: panels[i][2] }));
+  f.charts.forEach((c, i) => updateChartSeries(c, panels[i][2], { xAxis: x }));
 }
 /** All PresentMon columns, straight from the data (whatever this PresentMon version reports). */
 function rawMetrics(s) {

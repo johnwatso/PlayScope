@@ -17,6 +17,11 @@ function sessionBadges(s) {
 function recentSessionsPreview(sessions) {
   return `<section class="panel recent-preview"><div class="section-head"><h2>Recent sessions</h2><button type="button" class="text-btn" id="view-history">View all →</button></div><div class="recent-table"><table><thead><tr><th scope="col" class="l"><span class="sr">Session</span></th><th scope="col"><span class="sr">Games</span></th><th scope="col">Played</th><th scope="col"><span class="label-wide">Recordings</span><abbr class="label-short" title="Recordings">Rec.</abbr></th><th scope="col" class="l">FPS</th></tr></thead><tbody>${sessions.slice(0, 4).map((r) => `<tr data-href="${href("session", r.id)}"><td class="l"><a href="${href("session", r.id)}" aria-label="${esc(when(r.start))} · ${esc(r.games.join(", "))} · ${esc(dur(r.minutes))}" title="${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}"><span class="session-date">${day(r.start)}</span><span class="session-time">${clock(r.start)}</span></a></td><td class="l">${sessionBadges(r)}</td><td>${dur(r.minutes)}</td><td>${f0(r.count)}</td><td class="l">${sparkBars(r.matches)}</td></tr>`).join("")}</tbody></table></div></section>`;
 }
+function overviewInsights(list) {
+  if (!list || !list.length) return "";
+  const tone = (s) => (s === "bad" || s === "warn" ? "warn" : s === "good" ? "good" : "info");
+  return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}</li>`).join("")}</ul></section>`;
+}
 async function viewOverview() {
   const [d, games] = await Promise.all([api(`/api/overview?${query({ game: state.game })}`), api(`/api/games?${query({ game: state.game })}`)]), s = d.summary;
   const recordings = d.sessions.flatMap((session) => session.matches).sort((a, b) => a.start - b.start).slice(-40);
@@ -24,6 +29,7 @@ async function viewOverview() {
     title: "Overview",
     html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
       ${s.count ? summaryStats(s, null, recordings, true) : nothing("No recordings in this range.")}
+      ${overviewInsights(d.insights)}
       ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
       ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.session_total > d.sessions.length ? `Latest ${d.sessions.length} of ${d.session_total} sessions. ` : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.session_total > d.sessions.length ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
     mount() {

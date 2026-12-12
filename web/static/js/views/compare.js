@@ -354,10 +354,10 @@ function drawBars(by, sel, base, rows) {
 }
 /** One point per recording, on the dates they were played: never joined into one long session. */
 function recordingChart(id, sel, base) {
-  const dots = { showSymbol: true, symbolSize: 6 };
+  const dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
   const points = (r, i) => r.trend.map((t, n) => [t[0] * 1000, t[i], n]);
   const series = [line("Average FPS", points(sel, 1), 0, dots), line("1% low", points(sel, 2), 1, dots)];
-  if (base) series.push(line(`${base.name}, average`, points(base, 1), 9, { ...dots, symbolSize: 5, lineStyle: { width: 1.5, type: "dashed", color: INK.muted }, itemStyle: { color: INK.muted } }));
+  if (base) series.push(line(`${base.name}, average`, points(base, 1), 9, { ...dots, symbolSize: 5, lineStyle: { width: 1.5, type: "dashed", color: INK.muted }, itemStyle: { color: INK.muted, borderColor: INK.panel, borderWidth: 1.5 } }));
   const sources = [sel, sel, base];
   chart(id, series, { fromZero: true, tooltip: { trigger: "item", formatter: (p) => {
     const r = sources[p.seriesIndex], t = r.trend[p.value[2]];

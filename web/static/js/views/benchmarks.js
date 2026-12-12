@@ -50,7 +50,7 @@ function benchmarkSection(t, i) {
     ${showSetups(t) ? `<div class="panel" style="margin-top:12px"><h3>By driver and tuning</h3><div id="b-setups-${i}"></div></div>` : ""}</section>`;
 }
 function benchmarkChart(id, t) {
-  const rows = t.trend, dots = { showSymbol: true, symbolSize: 7 };
+  const rows = t.trend, dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
   // Time Spy and others have separate graphics and CPU scores; Steel Nomad and Port Royal score the graphics card only.
   // With several PCs, each gets its own line, since their cards score differently.
   const pcs = [...new Set(rows.map((r) => r[6]))];

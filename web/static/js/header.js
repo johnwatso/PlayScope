@@ -99,6 +99,6 @@ function drawLive() {
       .filter(([, v]) => v && v !== "–").map(([k, v]) => `<span>${k} <b>${k === "Server" ? regionLabel(v) : esc(v)}</b></span>`).join("");
     const series = [line("FPS", p.history.map((r) => [r[0] * 1000, r[1]]), 0)];
     const c = charts.find((c) => c.getDom().id === `live-${i}`);
-    if (c) c.setOption({ series }); else chart(`live-${i}`, series, { ticks: 1 });
+    if (c) updateChartSeries(c, series); else chart(`live-${i}`, series, { ticks: 1 });
   });
 }

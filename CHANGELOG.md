@@ -6,6 +6,25 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🔌 Proxied uploads and access
+
+- The dashboard now accepts telemetry uploads at `/api/ingest`, so gaming PCs can upload through the dashboard instead of connecting straight to InfluxDB.
+- The dashboard's **Settings** page lets you create and revoke per-PC or friend upload tokens, optionally pinned to one PC name.
+- The Windows app now supports `https://` upload addresses and `/api/ingest` paths in addition to direct InfluxDB URLs.
+- The dashboard supports optional password sign-in via `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE`.
+
+### 🔍 Insights, notes and export
+
+- The dashboard's **Overview** page now highlights notable driver, tuning or game-version FPS/stutter changes, thermal peaks and repeated rough connections under **What changed**.
+- Match pages now let you save notes and tags, hide or restore recordings, and copy a Discord-friendly summary.
+- The **Matches** and **Play sessions** pages now support filtering by tag, toggling hidden recordings, and exporting CSV or JSON.
+- The dashboard persists its computed match quality cache in SQLite, pools InfluxDB HTTP connections, caches recent match queries across concurrent requests, and streams **Live** updates over Server-Sent Events (SSE).
+- Added local store metadata discovery for Epic Games Launcher, GOG and Xbox/Game Pass in the Windows collector.
+
+### 📊 Dashboard
+
+- Line charts across the dashboard now use smoother curves, soft gradient fills on single-series graphs, solid dark-ringed point markers, and cleaner gridlines, and adapt their height, stroke width, axis spacing and point density to stay readable on phones.
+
 ### 📼 Recording Manager
 
 - The Windows app has a new **Recordings** page that copies the videos saved by Radeon ReLive, NVIDIA, OBS or any folder to a network share, straight from the PC. It is off until you turn it on, and only copies until you choose to delete recordings from the PC.

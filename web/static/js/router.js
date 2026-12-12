@@ -27,6 +27,7 @@ async function route({ keepScroll = false } = {}) {
   document.querySelectorAll("#nav a").forEach((a) => { if (a.dataset.page === (view.page || page)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   app.dataset.page = view.page || page;
   hardwareFeed = null;
+  if (typeof closeLiveStream === "function") closeLiveStream();
   app.onclick = null;
   app.innerHTML = view.html;
   app.removeAttribute("aria-busy");

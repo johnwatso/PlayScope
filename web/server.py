@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import gzip
 import hashlib
+import hmac
 import io
 import re
 import ipaddress
@@ -33,6 +34,11 @@ import recordings
 import artwork
 import display
 import finals
+import influx
+import store as store_mod
+import auth as auth_mod
+import insights as insights_mod
+import enrichment as enrichment_mod
 
 
 def secret(name: str) -> str:
@@ -64,17 +70,56 @@ ICONS = artwork.Cache(DATA / "artwork" / "icons", enabled=ARTWORK_ALLOWED, downl
 # THE FINALS page: matches from finals.id once a key is saved on the Settings page, and arena pictures when artwork is on.
 FINALS = finals.Finals(DATA / "finals")
 ARENAS = finals.ArenaArt(DATA / "artwork" / "arenas", enabled=lambda: ARTWORK.enabled)
+ENRICHMENT = enrichment_mod.Registry()
+ENRICHMENT.register(enrichment_mod.Provider(
+    slug="the-finals",
+    name="THE FINALS",
+    matcher=finals.is_finals,
+    info_fn=FINALS.info,
+    recording_details_fn=lambda start, end: _finals_recording_details(start, end),
+))
+AUTH = auth_mod.Auth(secret("DASHBOARD_PASSWORD"), DATA)
 COMPRESSIBLE = ("application/json", "text/", "image/svg+xml")
 GZIPPED: dict[tuple[str, float], bytes] = {}  # static files, compressed once
+CACHE_LOCK = threading.RLock()
+RECORDED_CACHE: dict[object, tuple[float, list[dict]]] = {}
+RECORDED_CACHE_TTL = float(os.environ.get("RECORDED_CACHE_TTL", "5"))
+LIVE_COND = threading.Condition()
+_LIVE_SEQ = 0
+_STORE: store_mod.Store | None = None
+_STORE_DIR: Path | None = None
+
+
+def get_store() -> store_mod.Store:
+    """Returns the SQLite store for the current DATA directory, reopening if DATA changed (e.g. in tests)."""
+    global _STORE, _STORE_DIR
+    with CACHE_LOCK:
+        if _STORE is None or _STORE_DIR != DATA:
+            if _STORE is not None:
+                _STORE.close()
+            _STORE = store_mod.Store(DATA / "playscope.sqlite3")
+            _STORE_DIR = DATA
+        return _STORE
+
+
+def invalidate_caches(live_updated: bool = False) -> None:
+    global _LIVE_SEQ
+    with CACHE_LOCK:
+        RECORDED_CACHE.clear()
+    if live_updated:
+        with LIVE_COND:
+            _LIVE_SEQ += 1
+            LIVE_COND.notify_all()
 
 
 def gzipped_file(path: Path, body: bytes) -> bytes:
     key = (str(path), path.stat().st_mtime)
-    if key not in GZIPPED:
-        if len(GZIPPED) > 64:
-            GZIPPED.clear()
-        GZIPPED[key] = gzip.compress(body, 9, mtime=0)
-    return GZIPPED[key]
+    with CACHE_LOCK:
+        if key not in GZIPPED:
+            if len(GZIPPED) > 64:
+                GZIPPED.clear()
+            GZIPPED[key] = gzip.compress(body, 9, mtime=0)
+        return GZIPPED[key]
 
 
 # Only this dashboard's own files run in its pages, and no other site can show them in a frame. Inline style attributes are
@@ -88,11 +133,12 @@ STATIC_INFO: dict[tuple[str, float], str] = {}  # file -> content hash
 def file_hash(path: Path) -> str:
     """A short hash of a static file, as its ETag and in versioned links to it."""
     key = (str(path), path.stat().st_mtime)
-    if key not in STATIC_INFO:
-        if len(STATIC_INFO) > 256:
-            STATIC_INFO.clear()
-        STATIC_INFO[key] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-    return STATIC_INFO[key]
+    with CACHE_LOCK:
+        if key not in STATIC_INFO:
+            if len(STATIC_INFO) > 256:
+                STATIC_INFO.clear()
+            STATIC_INFO[key] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        return STATIC_INFO[key]
 
 
 def versioned_page(body: bytes) -> bytes:
@@ -118,52 +164,16 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 
 # ---------- InfluxDB ----------
 
-def flux(query: str) -> list[dict]:
-    """Runs a Flux query, returns rows as dicts with numbers converted."""
-    body = json.dumps({"query": query, "type": "flux",
-                       "dialect": {"header": True, "annotations": [], "delimiter": ","}}).encode()
-    req = urllib.request.Request(f"{INFLUX}/api/v2/query?org={ORG}", body, {
-        "Authorization": f"Token {TOKEN}", "Content-Type": "application/json", "Accept": "application/csv"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        text = r.read().decode()
-    rows = []
-    for block in text.replace("\r\n", "\n").split("\n\n"):  # each table has its own header
-        if not block.strip():
-            continue
-        for row in csv.DictReader(io.StringIO(block)):
-            out = {}
-            for k, v in row.items():
-                if k in ("", "result", "table", "_start", "_stop", "_measurement") or v == "" or k is None:
-                    continue
-                out[k] = v if k in TEXT else num(v)
-            rows.append(out)
-    return rows
+def _default_flux(query: str) -> list[dict]:
+    """Runs a Flux query via the keep-alive pool, returns rows as dicts with numbers converted."""
+    return influx.query_flux(INFLUX, ORG, TOKEN, query)
 
 
-# Names that can look like numbers: a PC called 007, or NVIDIA driver 566.30.
-TEXT = {"pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu", "collector_version", "game_version",
-        "display_key", "display_name", "test", "run_id", "benchmark_version", "display_source", "display_capture_status", "freesync_status",
-        "freesync_source", "vrr_range_source", "vrr_active_status"}
-
-
-def num(v: str):
-    try:
-        f = float(v)
-        if not math.isfinite(f):
-            return v
-        return int(f) if f.is_integer() and "." not in v and "e" not in v.lower() else f
-    except ValueError:
-        return v
-
-
-def q(s: str) -> str:
-    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def to_unix(t) -> int:
-    # Influx RFC3339 -> unix seconds
-    from datetime import datetime
-    return int(datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp())
+flux = _default_flux
+TEXT = influx.TEXT
+num = influx.num
+q = influx.q
+to_unix = influx.to_unix
 
 
 # ---------- PCs ----------
@@ -273,22 +283,48 @@ GAME_APPS: dict[str, tuple[int, int]] = {}
 
 
 def learn_apps(ms: list[dict]) -> None:
-    for m in ms:
-        if m.get("steam_appid") and m.get("game") and m["start"] >= GAME_APPS.get(m["game"], (0, 0))[0]:
-            GAME_APPS[m["game"]] = (m["start"], m["steam_appid"])
+    with CACHE_LOCK:
+        for m in ms:
+            if m.get("steam_appid") and m.get("game") and m["start"] >= GAME_APPS.get(m["game"], (0, 0))[0]:
+                GAME_APPS[m["game"]] = (m["start"], m["steam_appid"])
 
 
 def borrow_artwork(m: dict) -> None:
     """Resolve display images for legacy recordings without changing their recorded Steam ID."""
-    if not m.get("artwork_url") and not m.get("steam_appid") and m.get("game") in GAME_APPS:
-        m["artwork_url"] = ARTWORK.url(GAME_APPS[m["game"]][1])
+    with CACHE_LOCK:
+        known = GAME_APPS.get(m.get("game"))
+    if not m.get("artwork_url") and not m.get("steam_appid") and known:
+        m["artwork_url"] = ARTWORK.url(known[1])
     if not m.get("icon_url") and not m.get("steam_appid"):
         # Only presentation metadata is backfilled; the original recording keeps its missing ID.
-        app = GAME_APPS.get(m.get("game"), (0, None))[1] or artwork.LEGACY_ICON_APPS.get(m.get("game"))
+        app = (known[1] if known else None) or artwork.LEGACY_ICON_APPS.get(m.get("game"))
         m["icon_url"] = ICONS.url(app)
 
 
+def _attach_meta(ms: list[dict]) -> None:
+    meta = get_store().all_meta()
+    if not meta:
+        return
+    for m in ms:
+        info = meta.get(str(m["id"]))
+        if info:
+            if info["note"]:
+                m["note"] = info["note"]
+            if info["tags"]:
+                m["tags"] = info["tags"]
+            if info["hidden"]:
+                m["hidden"] = True
+
+
 def recorded(days: float | None = None) -> list[dict]:
+    use_cache = flux is _default_flux and RECORDED_CACHE_TTL > 0
+    if use_cache:
+        with CACHE_LOCK:
+            hit = RECORDED_CACHE.get(days)
+            if hit and time.monotonic() - hit[0] < RECORDED_CACHE_TTL:
+                ms = [dict(m) for m in hit[1]]
+                _attach_meta(ms)
+                return ms
     rng = f"-{int(days * 86400)}s" if days else "0"
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
       |> filter(fn: (r) => r._measurement == "hopwatch_match")
@@ -299,6 +335,10 @@ def recorded(days: float | None = None) -> list[dict]:
     learn_apps(ms)
     for m in ms:
         borrow_artwork(m)
+    if use_cache:
+        with CACHE_LOCK:
+            RECORDED_CACHE[days] = (time.monotonic(), [dict(m) for m in ms])
+    _attach_meta(ms)
     return ms
 
 
@@ -377,14 +417,27 @@ def quality(m: dict, secs: list[dict]) -> dict:
 QUALITY: dict = {}  # match id -> quality(), for matches that can no longer change
 
 
+def load_persisted_quality() -> None:
+    """Loads previously computed match quality from SQLite so restarts don't re-scan InfluxDB."""
+    saved = get_store().load_quality()
+    if saved:
+        with CACHE_LOCK:
+            for mid, payload in saved.items():
+                key = int(mid) if mid.isdigit() else mid
+                QUALITY.setdefault(key, payload)
+
+
 def with_quality(ms: list[dict]) -> list[dict]:
     """Adds quality() and the rating. Per-second rows are read once per match, a play session at a time."""
-    todo, spans = [m for m in ms if not recordings.is_play(m) and m["id"] not in QUALITY], []
+    with CACHE_LOCK:
+        todo = [m for m in ms if not recordings.is_play(m) and m["id"] not in QUALITY]
+    spans = []
     for m in sorted(todo, key=lambda m: m["start"]):
         if spans and m["start"] - spans[-1][-1]["end"] < 3600:
             spans[-1].append(m)
         else:
             spans.append([m])
+    to_persist: dict[str, tuple[int, dict]] = {}
     for span in spans:
         rows: dict[tuple, list] = {}
         for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {span[0]["start"] - 5}, stop: {max(m["end"] for m in span) + 5})
@@ -393,18 +446,24 @@ def with_quality(ms: list[dict]) -> list[dict]:
           |> group() |> sort(columns: ["_time"])'''):
             r["t"] = to_unix(r.pop("_time"))
             rows.setdefault((pc_name(r.get("pc")), r.get("server")), []).append(r)
-        for m in span:
-            seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5 and r.get("game", m["game"]) == m["game"]]
-            found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds)}
-            if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
-                QUALITY[m["id"]] = found
-            m.update(found)
-    for m in ms:
-        m.update(QUALITY.get(m["id"], {}))
-        if "stutter_version" in m:
-            m["stutters"] = stutters.measured(m)
-        m["connection"] = connection(m)
-        recordings.clean(m)
+        with CACHE_LOCK:
+            for m in span:
+                seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5 and r.get("game", m["game"]) == m["game"]]
+                found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds)}
+                if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
+                    QUALITY[m["id"]] = found
+                    if flux is _default_flux:
+                        to_persist[str(m["id"])] = (m["end"], found)
+                m.update(found)
+    if to_persist:
+        get_store().save_quality(to_persist)
+    with CACHE_LOCK:
+        for m in ms:
+            m.update(QUALITY.get(m["id"], {}))
+            if "stutter_version" in m:
+                m["stutters"] = stutters.measured(m)
+            m["connection"] = connection(m)
+            recordings.clean(m)
     return ms
 
 
@@ -633,6 +692,10 @@ def match_detail(mid: str) -> dict | None:
     m.update(quality(m, secs))
     m["stutters"] = stutters.for_match(m, secs)
     m["connection"] = connection(m)
+    meta = get_store().get_meta(str(m["id"]))
+    m["note"] = meta["note"]
+    m["tags"] = meta["tags"]
+    m["hidden"] = meta["hidden"]
     recordings.clean(m)
     return {"match": m, "series": columns(stutters.timeline(secs))}
 
@@ -894,14 +957,22 @@ def days_param(p) -> float | None:
 def selection(p) -> tuple[list[dict], dict]:
     """Matches for the selected range, PC and game, with the choices that stay available whatever is selected."""
     ms = matches(days_param(p))
+    show_hidden = p.get("hidden", ["0"])[0] in ("1", "true", "yes")
+    if not show_hidden:
+        ms = [m for m in ms if not m.get("hidden")]
     pc, game = p.get("pc", [""])[0], p.get("game", [""])[0]
     if pc:
         ms = [m for m in ms if m.get("pc", DEFAULT_PC) == pc]
     games = sorted({m["game"] for m in ms})
+    tags = sorted({t for m in ms for t in (m.get("tags") or [])})
     kind = p.get("kind", [""])[0]
     if kind in ("match", "play"):
         ms = [m for m in ms if ("play" if recordings.is_play(m) else "match") == kind]
-    return [m for m in ms if not game or m["game"] == game], {"games": games, "session_gap_min": SESSION_GAP // 60}
+    tag = p.get("tag", [""])[0].strip()
+    if tag:
+        low = tag.casefold()
+        ms = [m for m in ms if any(t.casefold() == low for t in (m.get("tags") or []))]
+    return [m for m in ms if not game or m["game"] == game], {"games": games, "tags": tags, "session_gap_min": SESSION_GAP // 60}
 
 
 # ---------- 3DMark ----------
@@ -1094,16 +1165,21 @@ def finals_rounds(p) -> dict:
     return {**choices, **info, "rounds": rows, "matches": used}
 
 
-def recording_details(p) -> dict:
-    """What the Windows app's Recording Manager names a recording of THE FINALS by: its round's arena, mode and season.
-    Only times are asked about; the videos themselves never come here."""
+def _finals_recording_details(start: int, end: int) -> dict:
     info = FINALS.info()
-    start, end = number(p, "start", "0", 0, 4102444800), number(p, "end", "0", 0, 4102444800)
     if not info["on"] or not start:
         return {"on": info["on"], "details": None, "synced": info.get("synced")}
     if not info["syncing"] and (info.get("synced") or 0) < end + 300:
         FINALS.refresh_soon()
     return {"on": True, "details": finals.recording_details(FINALS.matches(), start, max(start, end)), "synced": info.get("synced")}
+
+
+def recording_details(p) -> dict:
+    """What the Windows app's Recording Manager names a recording by (arena, mode, season).
+    Only times are asked about; the videos themselves never come here."""
+    start, end = number(p, "start", "0", 0, 4102444800), number(p, "end", "0", 0, 4102444800)
+    game_slug = p.get("game", [""])[0].strip()
+    return ENRICHMENT.recording_details(start, max(start, end), game_slug=game_slug)
 
 
 def check_for_updates() -> None:
@@ -1122,6 +1198,76 @@ def check_for_updates() -> None:
 def connect_info() -> dict:
     """What the Windows app needs to upload here. The token can only add data."""
     return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if WRITE_TOKEN else {}
+
+
+MAX_INGEST_BYTES = 16 << 20  # 16 MB per batch
+ALLOWED_MEASUREMENTS = ("hopwatch_match", "hopwatch_second", "hopwatch_benchmark", "playscope_connection_check")
+
+
+def _extract_bearer(header: str) -> str:
+    h = (header or "").strip()
+    for prefix in ("Token ", "Bearer "):
+        if h.startswith(prefix):
+            return h[len(prefix):].strip()
+    return ""
+
+
+def _esc_lp_tag(s: str) -> str:
+    return s.replace("\\", "\\\\").replace(",", "\\,").replace("=", "\\=").replace(" ", "\\ ")
+
+
+def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
+    """Validates InfluxDB line protocol measurements and optionally pins the pc tag for per-PC/friend tokens."""
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise BadRequest("Ingest body must be UTF-8") from None
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        head = line.split(" ", 1)[0]
+        measurement = head.split(",", 1)[0]
+        if measurement not in ALLOWED_MEASUREMENTS:
+            raise BadRequest(f"Unsupported measurement: {measurement}")
+        if locked_pc:
+            tag_part, sep, rest = line.partition(" ")
+            if not sep:
+                raise BadRequest("Malformed line protocol")
+            parts = tag_part.split(",")
+            kept = [parts[0]] + [t for t in parts[1:] if not t.startswith("pc=")]
+            kept.append(f"pc={_esc_lp_tag(locked_pc)}")
+            line = ",".join(kept) + " " + rest
+        out.append(line)
+    if not out:
+        raise BadRequest("Empty ingest payload")
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
+def authenticate_ingest(auth_header: str) -> dict | None:
+    """Authenticates an ingest request via the server write token or a revocable per-PC/friend token."""
+    tok = _extract_bearer(auth_header)
+    if not tok:
+        return None
+    if WRITE_TOKEN and hmac.compare_digest(tok, WRITE_TOKEN):
+        return {"id": "server", "label": "Server write token", "pc": ""}
+    return get_store().verify_token(tok)
+
+
+def export_csv(ms: list[dict]) -> bytes:
+    cols = ["id", "pc", "game", "session_kind", "start", "end", "minutes", "region", "server", "gpu_driver",
+            "profile", "version", "fps_avg", "fps_1pct_low", "fps_01pct_low", "pm_pc_latency_ms_avg",
+            "gpu_hotspot_max", "cpu_temp_max", "spikes", "lost_packets", "connection", "tags", "note"]
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    w.writeheader()
+    for m in ms:
+        row = {c: m.get(c, "") for c in cols}
+        if isinstance(row.get("tags"), list):
+            row["tags"] = "; ".join(row["tags"])
+        w.writerow(row)
+    return buf.getvalue().encode("utf-8")
 
 
 def is_stranger(address: str) -> bool:
@@ -1149,7 +1295,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quiet; errors are printed below
         pass
 
-    def send(self, code, body: bytes, ctype: str, cache: str = "no-store", static: Path | None = None, etag: str = ""):
+    def send(self, code, body: bytes, ctype: str, cache: str = "no-store", static: Path | None = None, etag: str = "", extra_headers: dict[str, str] | None = None):
         if etag and etag in [t.strip() for t in self.headers.get("If-None-Match", "").split(",")]:
             self.send_response(304)
             self.send_header("ETag", etag)
@@ -1175,29 +1321,153 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/html"):
             self.send_header("Content-Security-Policy", CSP)
             self.send_header("X-Frame-Options", "DENY")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
         self.end_headers()
         self.wfile.write(body)
 
-    def json(self, obj, code=200):
-        self.send(code, json.dumps(obj, default=str).encode(), "application/json")
+    def json(self, obj, code=200, extra_headers: dict[str, str] | None = None):
+        self.send(code, json.dumps(obj, default=str).encode(), "application/json", extra_headers=extra_headers)
 
-    def do_POST(self):
-        """Dashboard settings and short-lived interest in live recordings."""
+    def _require_auth(self, api: bool = True) -> bool:
+        if AUTH.is_authenticated(self.headers.get("Cookie", "")):
+            return True
+        if api:
+            self.json({"error": "Authentication required"}, 401)
+        else:
+            self.send_response(302)
+            self.send_header("Location", "/login")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        return False
+
+    def _handle_ingest(self):
+        """Proxies InfluxDB line protocol from gaming PCs after verifying a server or revocable per-PC token."""
+        if not WRITE_TOKEN:
+            return self.json({"error": "Ingestion is not configured on this server."}, 503)
+        ident = authenticate_ingest(self.headers.get("Authorization", ""))
+        if not ident:
+            return self.json({"error": "Invalid or revoked upload token."}, 401)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.json({"error": "Invalid Content-Length"}, 400)
+        if length <= 0 or length > MAX_INGEST_BYTES:
+            return self.json({"error": "Payload empty or too large"}, 400 if length <= 0 else 413)
+        raw = self.rfile.read(length)
+        try:
+            payload = _validate_and_scope_lines(raw, locked_pc=ident.get("pc", ""))
+        except BadRequest as e:
+            return self.json({"error": str(e)}, 400)
+        p = parse_qs(urlparse(self.path).query)
+        precision = p.get("precision", ["s"])[0]
+        if precision not in ("s", "ms", "us", "ns"):
+            precision = "s"
+        try:
+            status = influx.write_lines(INFLUX, ORG, BUCKET, WRITE_TOKEN, payload, precision=precision)
+        except urllib.error.HTTPError as e:
+            return self.json({"error": f"InfluxDB rejected batch ({e.code})"}, 400 if 400 <= e.code < 500 else 502)
+        except urllib.error.URLError as e:
+            print("ingest error:", e, flush=True)
+            return self.json({"error": "Could not reach InfluxDB"}, 502)
+        invalidate_caches(live_updated=True)
+        self.send(204 if status == 204 else 200, b"", "text/plain")
+
+    def _stream_live(self, pc: str, minutes: int, since: int):
+        """Server-Sent Events stream for a PC's live telemetry."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        last_t = since
+        last_seq = _LIVE_SEQ
+        try:
+            for _ in range(180):  # ~6 minutes max per connection; EventSource reconnects seamlessly
+                live_interest(pc, renew=True)
+                data = live_series(pc, minutes, last_t)
+                ts = data.get("series", {}).get("t") or []
+                if ts:
+                    last_t = ts[-1]
+                    msg = f"event: series\ndata: {json.dumps(data, default=str)}\n\n".encode("utf-8")
+                else:
+                    msg = b": keepalive\n\n"
+                self.wfile.write(msg)
+                self.wfile.flush()
+                with LIVE_COND:
+                    if _LIVE_SEQ == last_seq:
+                        LIVE_COND.wait(timeout=2.0)
+                    last_seq = _LIVE_SEQ
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def do_DELETE(self):
         if is_stranger(self.client_address[0]):
             return self.json({"error": "This dashboard only answers its own network."}, 403)
+        if not self._require_auth(api=True):
+            return
         path = urlparse(self.path).path
-        if path not in ("/api/updates", "/api/artwork", "/api/live/watch", "/api/finals"):
+        if path.startswith("/api/tokens/"):
+            tid = unquote(path.removeprefix("/api/tokens/")).strip()
+            if not tid or not get_store().revoke_token(tid):
+                return self.json({"error": "Token not found"}, 404)
+            return self.json({"revoked": True, "id": tid})
+        return self.json({"error": "The dashboard is read-only."}, 405)
+
+    def do_POST(self):
+        """Dashboard settings, proxied ingest, auth, tokens, and match metadata."""
+        path = urlparse(self.path).path
+        # Proxied ingest uses its own token auth so remote friends can upload even when LAN-only.
+        if path == "/api/ingest":
+            return self._handle_ingest()
+        if is_stranger(self.client_address[0]):
+            return self.json({"error": "This dashboard only answers its own network."}, 403)
+        is_meta = path.startswith("/api/match/") and path.endswith("/meta")
+        allowed = ("/api/updates", "/api/artwork", "/api/live/watch", "/api/finals", "/api/auth/login", "/api/auth/logout", "/api/tokens")
+        if path not in allowed and not is_meta:
             return self.json({"error": "The dashboard is read-only."}, 405)
+        if path not in ("/api/auth/login", "/api/auth/logout") and not self._require_auth(api=True):
+            return
         # Other websites can't send this type without asking first, and they are never told yes.
         if self.headers.get("Content-Type", "").partition(";")[0].strip() != "application/json":
             return self.json({"error": "Send JSON"}, 415)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            wanted = json.loads(self.rfile.read(length)) if 0 < length <= 1000 else None
+            wanted = json.loads(self.rfile.read(length)) if 0 < length <= 4096 else None
         except ValueError:
             wanted = None
         if not isinstance(wanted, dict):
             return self.json({"error": "Not a valid request"}, 400)
+        if path == "/api/auth/login":
+            if not AUTH.enabled:
+                return self.json({"enabled": False, "authenticated": True})
+            if not AUTH.check_password(wanted.get("password", "")):
+                return self.json({"error": "Incorrect password"}, 401)
+            tok = AUTH.issue_token()
+            secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            return self.json({"enabled": True, "authenticated": True}, extra_headers={"Set-Cookie": AUTH.cookie_header(tok, secure=secure)})
+        if path == "/api/auth/logout":
+            secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            return self.json({"enabled": AUTH.enabled, "authenticated": not AUTH.enabled}, extra_headers={"Set-Cookie": AUTH.clear_cookie_header(secure=secure)})
+        if path == "/api/tokens":
+            try:
+                created = get_store().create_token(wanted.get("label", ""), wanted.get("pc", ""))
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
+            return self.json(created, 201)
+        if is_meta:
+            mid = unquote(path[len("/api/match/"):-len("/meta")])
+            if not known_match_id(mid):
+                return self.json({"error": "Match not found"}, 404)
+            meta = get_store().set_meta(
+                mid,
+                note=wanted["note"] if "note" in wanted else None,
+                tags=wanted["tags"] if "tags" in wanted else None,
+                hidden=wanted["hidden"] if "hidden" in wanted else None,
+            )
+            invalidate_caches(live_updated=False)
+            return self.json({"id": mid, **meta})
         if path == "/api/live/watch":
             pc = wanted.get("pc")
             if not isinstance(pc, str) or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
@@ -1241,6 +1511,19 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = parse_qs(u.query)
         try:
+            if u.path == "/login":
+                if not AUTH.enabled or AUTH.is_authenticated(self.headers.get("Cookie", "")):
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.end_headers()
+                    return
+                return self.send(200, auth_mod.LOGIN_HTML, "text/html; charset=utf-8")
+            if u.path == "/api/auth/status":
+                return self.json({"enabled": AUTH.enabled, "authenticated": AUTH.is_authenticated(self.headers.get("Cookie", ""))})
+            # Static assets needed by the login page and agent heartbeats bypass dashboard cookie auth.
+            public_get = u.path in ("/api/agent", "/api/recording-details", "/app.css", "/appearance.js", "/icon.svg", "/manifest.webmanifest")
+            if not public_get and not self._require_auth(api=u.path.startswith("/api/")):
+                return
             if u.path.startswith("/artwork/finals/"):
                 found = ARENAS.read(u.path.removeprefix("/artwork/finals/"))
                 return self.send(200, found[0] if found else artwork.PLACEHOLDER, found[1] if found else "image/svg+xml",
@@ -1264,6 +1547,8 @@ class Handler(BaseHTTPRequestHandler):
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
+            elif u.path == "/api/tokens":
+                self.json({"tokens": get_store().list_tokens()})
             elif u.path == "/api/version":
                 self.json(version_info())
             elif u.path == "/api/agent":
@@ -1286,7 +1571,17 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/overview":
                 ms, choices = selection(p)
                 every = sessions_of(ms)
-                self.json({**choices, "summary": summary(ms), "sessions": every[:30], "session_total": len(every)})
+                self.json({**choices, "summary": summary(ms), "insights": insights_mod.generate(ms), "sessions": every[:30], "session_total": len(every)})
+            elif u.path == "/api/export":
+                fmt = p.get("format", ["csv"])[0].lower()
+                ms, _ = selection(p)
+                ms = sorted(ms, key=lambda m: -m["start"])
+                if fmt == "json":
+                    self.send(200, json.dumps(ms, default=str, indent=2).encode("utf-8"), "application/json",
+                              extra_headers={"Content-Disposition": 'attachment; filename="playscope-matches.json"'})
+                else:
+                    self.send(200, export_csv(ms), "text/csv; charset=utf-8",
+                              extra_headers={"Content-Disposition": 'attachment; filename="playscope-matches.csv"'})
             elif u.path == "/api/sessions":
                 # Newest first, a page at a time, for the Overview's session history.
                 ms, choices = selection(p)
@@ -1323,6 +1618,10 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/live/series":
                 minutes = number(p, "minutes", "10", 1, 30)
                 self.json(live_series(p.get("pc", [DEFAULT_PC])[0], minutes, number(p, "since", "0", 0, 10**12)))
+            elif u.path == "/api/live/stream":
+                minutes = number(p, "minutes", "10", 1, 30)
+                self._stream_live(p.get("pc", [DEFAULT_PC])[0], minutes, number(p, "since", "0", 0, 10**12))
+                return
             elif u.path.startswith("/api/"):
                 self.json({"error": "unknown endpoint"}, 404)
             else:
@@ -1347,6 +1646,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    load_persisted_quality()
     regions.start_updates()
     load_artwork_setting()
     FINALS.start()

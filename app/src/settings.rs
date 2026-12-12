@@ -234,14 +234,23 @@ impl Form {
 
     pub fn config(&self) -> Result<push::Config, String> {
         self.validate_fields()?;
-        let authority = self.url.trim().strip_prefix("http://").ok_or("Use an http:// InfluxDB LAN address (port 8086).")?.trim_end_matches('/');
-        let (host, port) = authority.rsplit_once(':').unwrap_or((authority, "80"));
-        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
-            return Err("Use an HTTP hostname or IPv4 address, e.g. http://192.168.1.10:8086 (no path).".into())
+        let trimmed = self.url.trim();
+        let (secure, rest) = if let Some(r) = trimmed.strip_prefix("https://") { (true, r) }
+            else if let Some(r) = trimmed.strip_prefix("http://") { (false, r) }
+            else { return Err("Use an http:// or https:// server address.".into()) };
+        let (authority, raw_path) = match rest.find('/') { Some(i) => (&rest[..i], &rest[i..]), None => (rest, "") };
+        let path = raw_path.trim_end_matches('/');
+        if !path.is_empty() && (!path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b)) || path.contains("..")) {
+            return Err("Server path contains invalid characters.".into())
         }
-        if self.org.trim().is_empty() { return Err("Enter your InfluxDB organization.".into()) }
-        if self.bucket.trim().is_empty() { return Err("Enter your InfluxDB bucket.".into()) }
-        if self.token.trim().is_empty() { return Err("Enter a write-only InfluxDB API token.".into()) }
+        let default_port = if secure { "443" } else { "80" };
+        let (host, port) = authority.rsplit_once(':').unwrap_or((authority, default_port));
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+            return Err("Use an HTTP(S) hostname or IPv4 address, e.g. http://192.168.1.10:8086 or https://playscope.example.com/api/ingest.".into())
+        }
+        if path.is_empty() && self.org.trim().is_empty() { return Err("Enter your InfluxDB organization.".into()) }
+        if path.is_empty() && self.bucket.trim().is_empty() { return Err("Enter your InfluxDB bucket.".into()) }
+        if self.token.trim().is_empty() { return Err("Enter an upload token.".into()) }
         push::parse_config(&self.serialize(true)).ok_or("Check the server settings.".into())
     }
 
@@ -397,7 +406,7 @@ mod tests {
     fn a_bad_connect_link_is_refused() {
         for link in ["", "playscope://other?url=x", "playscope://connect", "playscope://connect?",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch", // no token: never reuse the saved one
-            "playscope://connect?url=https%3A%2F%2Fhost&org=home&bucket=hopwatch&token=t",
+            "playscope://connect?url=ftp%3A%2F%2Fhost&org=home&bucket=hopwatch&token=t",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%0D%0Aenabled=true",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%2"] {
             assert!(valid().with_link(link).is_none(), "{link}");
@@ -405,9 +414,11 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_or_unsafe_input() {
-        for url in ["https://host:8086", "http://", "http://host:0", "http://host:65536", "http://host/api", "http://user@host", "http://host?x=1", "http://host\r\nx:1"] {
+        for url in ["ftp://host:8086", "http://", "http://host:0", "http://host:65536", "http://host/bad path", "http://host/../x", "http://user@host", "http://host?x=1", "http://host\r\nx:1"] {
             let mut f=valid(); f.url=url.into(); assert!(f.config().is_err(), "{url}");
         }
+        let mut f = valid(); f.url = "https://playscope.example.com/api/ingest".into(); f.org.clear(); f.bucket.clear();
+        assert!(f.config().is_ok());
         let mut f=valid(); f.token="abc\r\nInjected: yes".into(); assert!(f.config().is_err());
         let mut f=valid(); f.org.clear(); assert!(f.config().is_err());
         let mut f=valid(); f.bucket.clear(); assert!(f.config().is_err());

@@ -5,10 +5,10 @@
 let charts = [];
 /** Phones and tablets: a finger scrolling past a chart must not open its tooltip or select a range to zoom. */
 const TOUCH = typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches;
-let INK = { series: ["#338ced", "#e76624", "#00a888", "#d28e05"], muted: "#a0a7b4", inactive: "#87909f", line: "#2a2f39", text: "#e8eaee", raised: "#20242c" };
+let INK = { series: ["#338ced", "#9b7bf0", "#00a888", "#d28e05"], muted: "#a0a7b4", inactive: "#87909f", line: "#2a2f39", text: "#e8eaee", panel: "#1a1a2e", raised: "#20242c" };
 function readInk() {
   const v = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), inactive: v("--inactive"), line: v("--line"), text: v("--text"), raised: v("--raised") };
+  INK = { series: ["--s1", "--s2", "--s3", "--s4"].map(v), muted: v("--muted"), inactive: v("--inactive"), line: v("--line"), text: v("--text"), panel: v("--panel"), raised: v("--raised") };
 }
 /** Recolour mounted charts without fetching data or resetting the selected zoom. */
 function updateAppearance() {
@@ -21,7 +21,11 @@ function updateAppearance() {
       const fill = s.itemStyle?.color, gradient = fill && typeof fill === "object" && Array.isArray(fill.colorStops);
       const slot = previous.series.indexOf(gradient ? fill.colorStops[0]?.color : fill);
       const color = INK.series[slot] ?? INK.muted;
-      return { itemStyle: { color: gradient ? barFill(color) : color }, ...(s.type === "line" ? { lineStyle: { color } } : {}) };
+      const hasArea = Boolean(s.areaStyle?.color);
+      return {
+        itemStyle: { color: gradient ? barFill(color) : color, ...(s.type === "line" ? { borderColor: INK.panel } : {}) },
+        ...(s.type === "line" ? { lineStyle: { color }, ...(hasArea ? { areaStyle: { color: areaFill(color, 0.2) } } : {}) } : {}),
+      };
     });
     const base = chartOption([]);
     c.setOption({ textStyle: base.textStyle, legend: { textStyle: base.legend.textStyle, inactiveColor: INK.inactive },
@@ -37,45 +41,128 @@ function updateAppearance() {
 /** A card's colour, as the stylesheet has it for this theme. */
 const toneColor = (tone) => getComputedStyle(document.documentElement).getPropertyValue(tone === "default" ? "--accent" : `--m-${tone}`).trim() || INK.series[0];
 const fade = (color, alpha) => /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(alpha * 255).toString(16).padStart(2, "0")}` : color;
-const line = (name, data, slot, o = {}) => ({ name, type: "line", data, showSymbol: false, sampling: "lttb", connectNulls: false,
-  lineStyle: { width: 2, color: INK.series[slot] ?? INK.muted }, itemStyle: { color: INK.series[slot] ?? INK.muted }, ...o });
+const areaFill = (color, alpha = 0.2) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+  colorStops: [{ offset: 0, color: fade(color, alpha) }, { offset: 1, color: fade(color, 0) }] });
+const line = (name, data, slot, o = {}) => {
+  const color = INK.series[slot] ?? INK.muted;
+  return {
+    name, type: "line", data, showSymbol: false, symbol: "circle", symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: "average", connectNulls: false,
+    lineStyle: { width: 1.8, cap: "round", join: "round", color },
+    itemStyle: { color, borderColor: INK.panel, borderWidth: 1.25 },
+    emphasis: { focus: "series", itemStyle: { borderWidth: 2 } },
+    ...o,
+  };
+};
 const barFill = (color) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
   colorStops: [{offset: 0, color}, {offset: 1, color: /^#[0-9a-f]{6}$/i.test(color) ? `${color}b0` : color}] });
 const bar = (name, data, slot, o = {}) => ({ name, type: "bar", data, itemStyle: { color: INK.series[slot], borderRadius: [3, 3, 0, 0] }, barMaxWidth: 28, ...o });
 /** One y axis per chart, always. The unit goes in the panel title, so nothing has to share space with the legend. */
-function chartOption(series, { x, digits = 0, fromZero = false, ticks = 4, tooltip: tooltipOverrides, ...rest } = {}) {
+function chartOption(series, { x, digits = 0, fromZero = false, ticks, narrow = false, tooltip: tooltipOverrides, ...rest } = {}) {
   const legend = series.length > 1;
+  const fontSize = narrow ? 11 : 12, margin = narrow ? 6 : 10, splitNumber = ticks ?? (narrow ? 3 : 4);
+  // Single-series line charts get a soft gradient fill under the curve, matching the GPU/CPU chart and card sparklines.
+  const styled = series.length === 1 && series[0]?.type === "line" && series[0].areaStyle === undefined
+    ? [{ ...series[0], areaStyle: { color: areaFill(series[0].lineStyle?.color || series[0].itemStyle?.color || INK.series[0], 0.2) } }]
+    : series;
   return {
     animation: false, textStyle: { fontFamily: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', color: INK.muted },
-    grid: { left: 4, right: 12, top: legend ? 34 : 10, bottom: 4, containLabel: true },
-    legend: { show: legend, inactiveColor: INK.inactive, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize: 12 } },
-    tooltip: { trigger: "axis", triggerOn: TOUCH ? "click" : "mousemove|click", confine: true, padding: [10, 12], extraCssText: "border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);max-width:100%;", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12, lineHeight: 20 }, axisPointer: { type: "line", lineStyle: { color: INK.muted, type: "dashed", opacity: .5 } },
+    grid: { left: narrow ? 2 : 4, right: narrow ? 8 : 12, top: legend ? (narrow ? 28 : 34) : 10, bottom: 4, containLabel: true },
+    legend: { show: legend, inactiveColor: INK.inactive, type: "scroll", top: 0, left: 0, itemWidth: 12, itemHeight: 8, icon: "roundRect", textStyle: { color: INK.muted, fontSize } },
+    tooltip: { trigger: "axis", triggerOn: TOUCH ? "click" : "mousemove|click", confine: true, padding: [8, 12], extraCssText: "border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.28);backdrop-filter:blur(8px);max-width:100%;", backgroundColor: INK.raised, borderColor: INK.line, textStyle: { color: INK.text, fontSize: 12, lineHeight: 20 }, axisPointer: { type: "line", lineStyle: { color: INK.muted, type: "solid", width: 1, opacity: .35 } },
       valueFormatter: (v) => (isNum(v) ? v.toFixed(digits) : "–"), ...tooltipOverrides },
-    xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize: 12, hideOverlap: true, margin: 10 }, axisLine: { lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
-    yAxis: { type: "value", scale: !fromZero, splitNumber: ticks, axisLabel: { color: INK.muted, fontSize: 12, margin: 10 }, axisLine: {show: false}, axisTick: {show: false}, splitLine: { lineStyle: { color: INK.line, type: "dashed", opacity: .65 } } },
-    series, ...rest,
+    xAxis: { type: "time", axisLabel: { color: INK.muted, fontSize, hideOverlap: true, margin, alignMinLabel: "left", alignMaxLabel: "right" }, axisLine: { show: false, lineStyle: { color: INK.line } }, axisTick: { show: false }, splitLine: { show: false }, ...x },
+    yAxis: { type: "value", scale: !fromZero, splitNumber, axisLabel: { color: INK.muted, fontSize, margin }, axisLine: {show: false}, axisTick: {show: false}, splitLine: { lineStyle: { color: INK.line, type: "dashed", opacity: .4 } } },
+    series: styled, ...rest,
   };
 }
 /** Redraws a chart whenever its own box changes size: a window resize, a split view on a tablet or the layout switching. */
 const sizes = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => entries.forEach((e) => echarts.getInstanceByDom(e.target)?.resize())) : null;
-/** Bars that mark single seconds on a time axis are 3px wide, thinner when seconds are closer together than that
- * (a long match on a phone), so frequent bars stay apart instead of merging into blocks. */
-function fitBars(c) {
+/** Buckets dense time-series [ms, value] pairs so lines stay smooth instead of jagged 1px stair-steps,
+ * while keeping null gaps intact and preserving peaks when mode is "max". */
+function bucketTime(data, maxPoints, mode = "avg") {
+  if (!Array.isArray(data) || data.length <= maxPoints || !Array.isArray(data[0])) return data;
+  const step = data.length / maxPoints, out = [];
+  for (let i = 0; i < maxPoints; i++) {
+    const from = Math.floor(i * step), to = Math.min(data.length, Math.floor((i + 1) * step));
+    let sum = 0, peak = -Infinity, count = 0;
+    for (let j = from; j < to; j++) {
+      const v = data[j]?.[1];
+      if (isNum(v)) { sum += v; if (v > peak) peak = v; count++; }
+    }
+    const mid = data[Math.min(data.length - 1, Math.floor((from + to) / 2))];
+    out.push([mid[0], count ? (mode === "max" ? peak : sum / count) : null]);
+  }
+  return out;
+}
+/** Adapts bars, line strokes, dense time-series bucketing and point markers to the chart's actual pixel width. */
+function fitChart(c) {
   const o = c.getOption();
-  if (o.xAxis?.[0]?.type !== "time" || !o.series.some((s) => s.type === "bar" && typeof s.barWidth === "number")) return;
-  const t = o.xAxis[0].min ?? 0, second = c.convertToPixel({ xAxisIndex: 0 }, t + 1000) - c.convertToPixel({ xAxisIndex: 0 }, t);
-  if (!isFinite(second)) return;
-  const width = second >= 1.5 ? 3 : second >= 0.75 ? 2 : 1;
-  if (o.series.every((s) => s.type !== "bar" || typeof s.barWidth !== "number" || s.barWidth === width)) return;
-  c.setOption({ series: o.series.map((s) => (s.type === "bar" && typeof s.barWidth === "number" ? { barWidth: width } : {})) });
+  if (!o?.series?.length) return;
+  let changed = false;
+  const isTime = o.xAxis?.[0]?.type === "time";
+  let second = NaN;
+  if (isTime) {
+    const t = o.xAxis[0].min ?? 0;
+    second = c.convertToPixel({ xAxisIndex: 0 }, t + 1000) - c.convertToPixel({ xAxisIndex: 0 }, t);
+  }
+  const plotWidth = Math.max(120, (c.getWidth?.() || 600) - 56);
+  const maxPoints = Math.max(45, Math.round(plotWidth / 6));
+  const z = o.dataZoom?.[0], zStart = z?.start ?? 0, zEnd = z?.end ?? 100;
+  const next = o.series.map((s, i) => {
+    const patch = {};
+    if (isTime && isFinite(second) && second > 0 && s.type === "bar" && typeof s.barWidth === "number") {
+      const width = second >= 1.5 ? 3 : second >= 0.75 ? 2 : 1;
+      if (s.barWidth !== width) { patch.barWidth = width; changed = true; }
+    }
+    if (!c.redraw && isTime && isFinite(second) && second > 0 && s.type === "line" && s.lineStyle?.type !== "dashed") {
+      const width = second < 1.5 ? 1.5 : 1.9;
+      if (s.lineStyle?.width !== width) { patch.lineStyle = { width }; changed = true; }
+    }
+    if (isTime && c._raw?.[i] && c._raw[i].length > maxPoints) {
+      const raw = c._raw[i], a = Math.max(0, Math.floor((zStart / 100) * raw.length) - 1), b = Math.min(raw.length, Math.ceil((zEnd / 100) * raw.length) + 1);
+      const key = `${a}:${b}:${maxPoints}`;
+      if (c._bucketKey?.[i] !== key) {
+        c._bucketKey[i] = key;
+        const before = a > 0 ? [raw[0]] : [], after = b < raw.length ? [raw.at(-1)] : [];
+        patch.data = [...before, ...bucketTime(raw.slice(a, b), maxPoints, c._bucketMode[i]), ...after];
+        changed = true;
+      }
+    }
+    if (c._hadDots?.[i] && s.type === "line") {
+      const n = (s.data || []).filter((p) => Array.isArray(p) ? isNum(p[1]) : isNum(p?.value ?? p)).length;
+      const gap = n > 1 ? plotWidth / (n - 1) : plotWidth;
+      const showSymbol = gap >= 18, symbolSize = gap >= 28 ? 6 : 5;
+      if (s.showSymbol !== showSymbol) { patch.showSymbol = showSymbol; changed = true; }
+      if (showSymbol && s.symbolSize !== symbolSize) { patch.symbolSize = symbolSize; changed = true; }
+    }
+    return patch;
+  });
+  if (changed) c.setOption({ series: next });
 }
 function chart(id, series, opts) {
   const el = document.getElementById(id), c = echarts.init(el);
-  c.setOption(chartOption(series, opts));
-  c.on("finished", () => fitBars(c)); // after every draw: resizes, zooms and live updates
+  const width = el?.clientWidth || 800, narrow = width < 520;
+  const maxPoints = Math.max(45, Math.round(Math.max(120, width - 56) / 6));
+  const isTime = !opts?.x?.type || opts.x.type === "time";
+  c._hadDots = series.map((s) => s.type === "line" && s.showSymbol === true && (!s.symbol || s.symbol === "circle"));
+  c._raw = series.map((s) => (isTime && s.type === "line" && Array.isArray(s.data) && Array.isArray(s.data[0]) ? s.data : null));
+  c._bucketMode = series.map((s) => (s.sampling === "max" ? "max" : "avg"));
+  c._bucketKey = series.map((s, i) => (c._raw[i] && c._raw[i].length > maxPoints ? `0:${c._raw[i].length}:${maxPoints}` : ""));
+  const initial = series.map((s, i) => (c._raw[i] && c._raw[i].length > maxPoints ? { ...s, data: bucketTime(c._raw[i], maxPoints, c._bucketMode[i]) } : s));
+  c.setOption(chartOption(initial, { narrow, ...opts }));
+  c.on("finished", () => fitChart(c)); // after every draw: resizes, zooms and live updates
   charts.push(c);
   sizes?.observe(el);
   return c;
+}
+/** Replaces a mounted time-series chart's data (e.g. Live updates) while keeping adaptive bucketing in sync. */
+function updateChartSeries(c, series, extra = {}) {
+  const maxPoints = Math.max(45, Math.round(Math.max(120, (c.getWidth?.() || 600) - 56) / 6));
+  c._raw = series.map((s) => (s.type === "line" && Array.isArray(s.data) && Array.isArray(s.data[0]) ? s.data : null));
+  c._bucketMode = series.map((s) => (s.sampling === "max" ? "max" : "avg"));
+  c._bucketKey = series.map((s, i) => (c._raw[i] && c._raw[i].length > maxPoints ? `0:${c._raw[i].length}:${maxPoints}` : ""));
+  const next = series.map((s, i) => (c._raw[i] && c._raw[i].length > maxPoints ? { ...s, data: bucketTime(c._raw[i], maxPoints, c._bucketMode[i]) } : s));
+  c.setOption({ ...extra, series: next });
 }
 /** Closes the tooltips of every chart except the one tapped. */
 function hideTips(except) { charts.forEach((c) => { if (c !== except) c.dispatchAction({ type: "hideTip" }); }); }

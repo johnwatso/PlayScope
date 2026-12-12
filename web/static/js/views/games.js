@@ -29,7 +29,7 @@ function versionChanges(rows) {
 }
 function gameTrend(g, gapMinutes, mode = state.gameAxis) {
   const rows = [...g.trend].sort((a, b) => a[0] - b[0]), byDate = mode === "time";
-  const dots = { showSymbol: true, symbolSize: 6, sampling: undefined };
+  const dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
   const data = (i) => (byDate ? trendPoints(rows, i, gapMinutes * 60) : rows.map((r) => r[i]));
   // A dashed line where each version was first played, so a change in FPS after an update is easy to see.
   const marks = versionChanges(rows).map((c) => ({ xAxis: byDate ? c.start * 1000 : c.index, label: { formatter: c.version } }));

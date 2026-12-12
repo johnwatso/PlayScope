@@ -63,15 +63,67 @@ function mountFinalsSettings() {
   if (form) form.onsubmit = (e) => { e.preventDefault(); send({ key: document.getElementById("finals-key").value }, form.querySelector("button")); };
   if (forget) forget.onclick = () => send({ forget: true }, forget);
 }
+const tokenListHtml = (tokens) => tokens.length
+  ? `<table style="width:100%;margin-top:8px"><thead><tr><th class="l">Label</th><th class="l">PC pin</th><th class="l">Last used</th><th class="l">Status</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr><td class="l">${esc(t.label)}</td><td class="l">${esc(t.pc || "Any")}</td><td class="l">${t.last_used_at ? when(t.last_used_at) : "Never"}</td><td class="l">${t.revoked_at ? "Revoked" : "Active"}</td><td>${t.revoked_at ? "" : `<button type="button" class="btn token-revoke" data-id="${esc(t.id)}">Revoke</button>`}</td></tr>`).join("")}</tbody></table>`
+  : `<p class="muted small">No per-PC tokens created yet.</p>`;
+const tokensPanel = (tokens) => `<p>Create per-PC or friend upload tokens for the dashboard’s proxied ingest endpoint (<code>${esc(location.origin)}/api/ingest</code>). Optionally pin a token to one PC name, and revoke it at any time without affecting other PCs.</p>
+  <form id="token-form" class="finals-form" style="margin-bottom:12px">
+    <input type="text" id="token-label" placeholder="Label (e.g. Alex’s PC)" required maxlength="64">
+    <input type="text" id="token-pc" placeholder="Pin PC name (optional)" maxlength="64">
+    <button type="submit" class="btn">Create token</button>
+  </form>
+  <div id="token-created" class="note" hidden></div>
+  <p role="status" id="token-state" class="muted small"></p>
+  <div id="token-list">${tokenListHtml(tokens)}</div>`;
 async function viewUpdates() {
-  const [u, a, f] = await Promise.all([api("/api/updates"), api("/api/artwork"), api("/api/finals/settings")]);
+  const [u, a, f, tokRes, authRes] = await Promise.all([
+    api("/api/updates"), api("/api/artwork"), api("/api/finals/settings"),
+    api("/api/tokens").catch(() => ({ tokens: [] })), api("/api/auth/status").catch(() => ({ enabled: false })),
+  ]);
   return {
     title: "Settings",
     html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
       <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>
-      <h2 class="settings-head">THE FINALS</h2><section class="panel prose" id="finals-settings">${finalsPanel(f)}</section>`,
+      <h2 class="settings-head">THE FINALS</h2><section class="panel prose" id="finals-settings">${finalsPanel(f)}</section>
+      <h2 class="settings-head">Upload tokens</h2><section class="panel prose" id="token-settings">${tokensPanel(tokRes.tokens || [])}</section>
+      ${authRes.enabled ? `<h2 class="settings-head">Session</h2><section class="panel prose"><p>Password protection is enabled on this dashboard.</p><p><button type="button" class="btn" id="auth-logout">Sign out</button></p></section>` : ""}`,
     mount() {
       mountFinalsSettings();
+      const logout = document.getElementById("auth-logout");
+      if (logout) logout.onclick = async () => {
+        await fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        location.href = "/login";
+      };
+      const bindRevoke = () => {
+        document.querySelectorAll(".token-revoke").forEach((btn) => btn.onclick = async () => {
+          btn.disabled = true;
+          await fetch(`/api/tokens/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+          const updated = await api("/api/tokens").catch(() => ({ tokens: [] }));
+          const list = document.getElementById("token-list");
+          if (list) { list.innerHTML = tokenListHtml(updated.tokens || []); bindRevoke(); }
+        });
+      };
+      bindRevoke();
+      const tokForm = document.getElementById("token-form");
+      if (tokForm) tokForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const say = document.getElementById("token-state"), box = document.getElementById("token-created");
+        say.textContent = "Creating token…";
+        try {
+          const r = await fetch("/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label: document.getElementById("token-label").value, pc: document.getElementById("token-pc").value }) });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          box.hidden = false;
+          box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code>${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(location.origin)}/api/ingest</code></p>`;
+          say.textContent = "Token created.";
+          document.getElementById("token-label").value = "";
+          document.getElementById("token-pc").value = "";
+          const updated = await api("/api/tokens").catch(() => ({ tokens: [] }));
+          const list = document.getElementById("token-list");
+          if (list) { list.innerHTML = tokenListHtml(updated.tokens || []); bindRevoke(); }
+        } catch (err) { say.textContent = err.message || "Couldn’t create token."; }
+      };
       const art = document.getElementById("game-artwork");
       if (art) art.onchange = async () => {
         const state = document.getElementById("artwork-state");
