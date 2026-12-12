@@ -75,6 +75,8 @@ const tokensPanel = (tokens) => `<p>Create per-PC or friend upload tokens for th
   <div id="token-created" class="note" hidden></div>
   <p role="status" id="token-state" class="muted small"></p>
   <div id="token-list">${tokenListHtml(tokens)}</div>`;
+const notesPanel = () => `<p><label class="check"><input type="checkbox" id="show-notes"${state.showNotes ? " checked" : ""}> Show the Notes and tags section on match and play session pages</label></p>
+  <p role="status" id="notes-state" class="muted small">Off by default. Turning it off hides the Notes and tags panel on recording pages; any saved notes and tags are kept.</p>`;
 async function viewUpdates() {
   const [u, a, f, tokRes, authRes] = await Promise.all([
     api("/api/updates"), api("/api/artwork"), api("/api/finals/settings"),
@@ -84,11 +86,19 @@ async function viewUpdates() {
     title: "Settings",
     html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
       <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>
+      <h2 class="settings-head">Notes and tags</h2><section class="panel prose" id="notes-settings">${notesPanel()}</section>
       <h2 class="settings-head">THE FINALS</h2><section class="panel prose" id="finals-settings">${finalsPanel(f)}</section>
       <h2 class="settings-head">Upload tokens</h2><section class="panel prose" id="token-settings">${tokensPanel(tokRes.tokens || [])}</section>
       ${authRes.enabled ? `<h2 class="settings-head">Session</h2><section class="panel prose"><p>Password protection is enabled on this dashboard.</p><p><button type="button" class="btn" id="auth-logout">Sign out</button></p></section>` : ""}`,
     mount() {
       mountFinalsSettings();
+      const notesToggle = document.getElementById("show-notes");
+      if (notesToggle) notesToggle.onchange = () => {
+        state.showNotes = notesToggle.checked;
+        store("showNotes", state.showNotes ? "on" : "off");
+        const say = document.getElementById("notes-state");
+        if (say) say.textContent = state.showNotes ? "Notes and tags will appear on recording pages." : "Notes and tags are hidden on recording pages.";
+      };
       const logout = document.getElementById("auth-logout");
       if (logout) logout.onclick = async () => {
         await fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

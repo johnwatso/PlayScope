@@ -479,3 +479,12 @@ test('The Finals: rounds group into matches and resolution badges hide Unknown o
   assert.equal(run('resShort("3840×2160")'), '4K');
   assert.equal(run('modeName("PowerShift")'), 'Power Shift');
 });
+
+test('Notes and tags panel is off by default and controlled by the Settings toggle', () => {
+  assert.equal(run('state.showNotes'), false);
+  assert.equal(run('matchMetaPanel({id:"1",tags:[],note:""})'), '');
+  assert.ok(!run('notesPanel()').includes('checked'));
+  assert.ok(run('(state.showNotes = true, matchMetaPanel({id:"1",tags:["UV"],note:"hi"}))').includes('Notes and tags'));
+  assert.ok(run('notesPanel()').includes('checked'));
+  run('state.showNotes = false');
+});

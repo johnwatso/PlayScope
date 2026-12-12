@@ -24,6 +24,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📊 Dashboard
 
 - Line charts across the dashboard now use smoother curves, soft gradient fills on single-series graphs, solid dark-ringed point markers, and cleaner gridlines, and adapt their height, stroke width, axis spacing and point density to stay readable on phones.
+- The **Notes and tags** section on match and play session pages is now off by default and can be toggled on or off from **Settings**.
 
 ### 📼 Recording Manager
 

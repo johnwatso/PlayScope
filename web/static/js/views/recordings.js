@@ -231,6 +231,7 @@ function discordSummary(m) {
   return parts.join(" · ");
 }
 function matchMetaPanel(m) {
+  if (!state.showNotes) return "";
   const tags = (m.tags || []).join(", ");
   return `<section class="panel section"><h2>Notes and tags</h2>
     <form id="meta-form" style="display:grid;gap:10px;max-width:640px">
@@ -264,28 +265,31 @@ async function viewMatch([id]) {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
       if (list.length) linkZoom(list, document.getElementById("zoom-reset"));
-      const metaStatus = document.getElementById("meta-status");
-      const saveMeta = async (payload) => {
-        metaStatus.textContent = "Saving…";
-        try {
-          const r = await fetch(`/api/match/${encodeURIComponent(m.id)}/meta`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-          const j = await r.json();
-          if (!r.ok) throw new Error(j.error);
-          m.note = j.note; m.tags = j.tags; m.hidden = j.hidden;
-          document.getElementById("meta-hide").textContent = m.hidden ? "Restore recording" : "Hide recording";
-          metaStatus.textContent = "Saved.";
-        } catch (e) { metaStatus.textContent = e.message || "Couldn’t save."; }
-      };
-      document.getElementById("meta-form").onsubmit = (e) => {
-        e.preventDefault();
-        const tags = document.getElementById("meta-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
-        saveMeta({ note: document.getElementById("meta-note").value, tags });
-      };
-      document.getElementById("meta-hide").onclick = () => saveMeta({ hidden: !m.hidden });
-      document.getElementById("copy-summary").onclick = async () => {
-        try { await navigator.clipboard.writeText(discordSummary(m)); metaStatus.textContent = "Copied summary."; }
-        catch { metaStatus.textContent = "Couldn’t copy to clipboard."; }
-      };
+      const metaForm = document.getElementById("meta-form");
+      if (metaForm) {
+        const metaStatus = document.getElementById("meta-status");
+        const saveMeta = async (payload) => {
+          metaStatus.textContent = "Saving…";
+          try {
+            const r = await fetch(`/api/match/${encodeURIComponent(m.id)}/meta`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error);
+            m.note = j.note; m.tags = j.tags; m.hidden = j.hidden;
+            document.getElementById("meta-hide").textContent = m.hidden ? "Restore recording" : "Hide recording";
+            metaStatus.textContent = "Saved.";
+          } catch (e) { metaStatus.textContent = e.message || "Couldn’t save."; }
+        };
+        metaForm.onsubmit = (e) => {
+          e.preventDefault();
+          const tags = document.getElementById("meta-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+          saveMeta({ note: document.getElementById("meta-note").value, tags });
+        };
+        document.getElementById("meta-hide").onclick = () => saveMeta({ hidden: !m.hidden });
+        document.getElementById("copy-summary").onclick = async () => {
+          try { await navigator.clipboard.writeText(discordSummary(m)); metaStatus.textContent = "Copied summary."; }
+          catch { metaStatus.textContent = "Couldn’t copy to clipboard."; }
+        };
+      }
       dataTable(document.getElementById("raw"), { rows: rawMetrics(s), key: "name", asc: true, empty: "No PresentMon data for this match. PresentMon.exe was not installed, or the game showed no frames.", cols: [
         { k: "name", label: "Metric", l: true }, { k: "mean", label: "Mean", html: (r) => r.text ? esc(r.text) : f2(r.mean) }, { k: "min", label: "Lowest second", html: (r) => f2(r.min) }, { k: "max", label: "Highest", html: (r) => f2(r.max) }, { k: "unit", label: "Unit", l: true }] });
     },
