@@ -135,6 +135,16 @@ class Store:
             except (sqlite3.Error, OSError):
                 pass
 
+    def delete_match(self, match_id: str) -> None:
+        with self._lock:
+            try:
+                db = self._db()
+                db.execute("DELETE FROM quality_cache WHERE match_id = ?", (str(match_id),))
+                db.execute("DELETE FROM match_meta WHERE match_id = ?", (str(match_id),))
+                db.commit()
+            except (sqlite3.Error, OSError):
+                pass
+
     # ---------- Match metadata (notes, tags, hidden) ----------
 
     def all_meta(self) -> dict[str, dict]:

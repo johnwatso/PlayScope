@@ -526,7 +526,7 @@ fn game_of(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog) -
 
 fn readings(fps: Option<f64>, sensors: &HashMap<String, f64>) -> overlay::Readings {
     let get = |key: &str| sensors.get(key).copied();
-    overlay::Readings { cpu_temp: get("cpu_temp"), cpu_watts: get("cpu_power"), gpu_temp: get("gpu_temp"), gpu_watts: get("gpu_power"), fps }
+    overlay::Readings { cpu_temp: get("cpu_temp"), cpu_watts: get("cpu_power"), gpu_temp: get("gpu_temp"), gpu_watts: get("gpu_power"), fps, ping_ms: None, loss_pct: None }
 }
 
 /// What the overlay shows, whether or not a match is being recorded.
@@ -838,7 +838,10 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     pps_row(&ip, Some(net), m.kind(), &ps);
                     push_second(&g, &ip, Some(net), m.steam_app, start_unix, &ps);
                     let t = chrono::Local::now().format("%H:%M:%S");
-                    this_second = Some(readings(ps.fps, &ps.sensors));
+                    let mut ov = readings(ps.fps, &ps.sensors);
+                    ov.ping_ms = (m.ping_samples > 0).then(|| m.ping_sum_ms as f64 / m.ping_samples as f64);
+                    ov.loss_pct = (m.lost > 0).then(|| m.lost as f64 * 100.0 / (m.rx_packets + m.lost) as f64);
+                    this_second = Some(ov);
                     let live = s.live.get_or_insert_with(Default::default);
                     live.seconds = m.secs;
                     live.fps = ps.fps;
@@ -1090,6 +1093,7 @@ fn chosen<T: Copy + Default>(name: &str, all: &[T]) -> T {
 fn settings_form() -> settings::Form {
     settings::Form {
         enabled: checked("enabled"), updates: checked("updates"), overlay: checked("overlay"), auto_play: checked("auto_play"),
+        overlay_position: chosen("overlay.pos", &overlay::Position::ALL).name().into(),
         hotkey: input_text("hotkey"),
         theme: chosen("theme", &Theme::ALL), accent: chosen("accent", &Accent::ALL),
         url: input_text("url"), org: input_text("org"), bucket: input_text("bucket"), token: input_text("token"), pc: input_text("pc"),
@@ -1432,6 +1436,7 @@ fn fill_immediate(form: &settings::Form) {
         Rcheckbox_set_checked(widget_find(window, "auto_play"), form.auto_play as i32);
         Rcombo_box_set_selected(widget_find(window, "theme"), Theme::ALL.iter().position(|t| *t == form.theme).unwrap_or(0) as i32);
         Rcombo_box_set_selected(widget_find(window, "accent"), Accent::ALL.iter().position(|a| *a == form.accent).unwrap_or(0) as i32);
+        Rcombo_box_set_selected(widget_find(window, "overlay.pos"), overlay::Position::parse(&form.overlay_position).index() as i32);
     }
     FILLING.store(false, Ordering::Relaxed);
 }
@@ -1629,11 +1634,14 @@ fn skip_setup() {
 
 /// The overlay is turned on in Settings.
 static OVERLAY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Where on the screen the overlay sits (index into overlay::Position::ALL).
+static OVERLAY_POS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Hidden with the shortcut, until it is pressed again or PlayScope restarts.
 static OVERLAY_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Over the game while one is running, if it is turned on. With Settings open, an example while the switch is on.
 fn update_overlay(overlay: &mut overlay::Overlay, status: &Mutex<Status>) {
+    overlay.set_position(overlay::Position::from_u8(OVERLAY_POS.load(Ordering::Relaxed)));
     let game = status.lock().unwrap().on_screen;
     let on = OVERLAY_ON.load(Ordering::Relaxed);
     // Without a game there is nothing to see it hide, so a press then would only be confusing later.
@@ -1711,6 +1719,11 @@ fn main() {
         // Switches and lists that apply at once.
         action_bind("settings.theme", |_, _| { let theme = chosen("theme", &Theme::ALL); apply_setting(|f| f.theme = theme) });
         action_bind("settings.accent", |_, _| { let accent = chosen("accent", &Accent::ALL); apply_setting(|f| f.accent = accent) });
+        action_bind("settings.overlay_pos", |_, _| {
+            let pos = chosen("overlay.pos", &overlay::Position::ALL);
+            OVERLAY_POS.store(pos.index() as u8, Ordering::Relaxed);
+            apply_setting(|f| f.overlay_position = pos.name().into());
+        });
         action_bind("settings.auto_play", |_, _| {
             let on = checked("auto_play");
             apply_setting(|f| f.auto_play = on);
@@ -1767,6 +1780,7 @@ fn main() {
                 if let Some(form) = read_settings() { saved = form }
                 *PLAY_CHOICES.lock().unwrap() = saved.play.clone();
                 OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
+                OVERLAY_POS.store(overlay::Position::parse(&saved.overlay_position).index() as u8, Ordering::Relaxed);
                 AUTO_PLAY.store(saved.auto_play, Ordering::Relaxed);
                 main_window.set_look(look(&saved)); // Windows may have changed as well
                 let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };

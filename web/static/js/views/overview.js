@@ -94,6 +94,36 @@ function sparkBars(ms) {
   return `<span class="bars" style="gap:${ms.length > 40 ? 0 : 2}px" role="img" aria-label="Average FPS by match: ${ms.map((m) => f0(m.fps_avg)).join(", ")}">${ms.map((m) => `<i title="${esc(m.game)}, ${clock(m.start)}: ${f0(m.fps_avg)} fps" style="height:${isNum(m.fps_avg) ? Math.max(0, m.fps_avg / max * 100) : 0}%"></i>`).join("")}</span>`;
 }
 
+/** Quick highlights across a multi-match session: best/lowest FPS, thermal soak, and rough matches. */
+function sessionHighlights(s) {
+  const ms = (s.matches || []).filter((m) => isNum(m.fps_avg));
+  if (ms.length < 2) return "";
+  const notes = [];
+  const sortedFps = [...ms].sort((a, b) => b.fps_avg - a.fps_avg);
+  const best = sortedFps[0], worst = sortedFps.at(-1);
+  if (best && worst && best !== worst) {
+    notes.push(["info", `Best FPS: ${f0(best.fps_avg)} fps (${clock(best.start)}, ${best.game}) · Lowest: ${f0(worst.fps_avg)} fps (${clock(worst.start)}, ${worst.game}).`]);
+  }
+  // Check for thermal soak or FPS drift across the session when playing one game.
+  if (s.games.length === 1 && ms.length >= 4) {
+    const ordered = [...ms].sort((a, b) => a.start - b.start), mid = Math.floor(ordered.length / 2);
+    const avg = (arr, k) => { const v = arr.map((m) => m[k]).filter(isNum); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const f1v = avg(ordered.slice(0, mid), "fps_avg"), f2v = avg(ordered.slice(mid), "fps_avg");
+    const h1 = avg(ordered.slice(0, mid), "gpu_hotspot_max"), h2 = avg(ordered.slice(mid), "gpu_hotspot_max");
+    if (isNum(f1v) && isNum(f2v) && f1v > 0 && (f2v - f1v) / f1v <= -0.05) {
+      const pct = Math.abs(((f2v - f1v) / f1v) * 100);
+      notes.push(["warn", `Average FPS drifted down ${f0(pct)}% over the session (${f0(f1v)} → ${f0(f2v)} fps)${isNum(h1) && isNum(h2) && h2 - h1 >= 3 ? ` as GPU hotspot climbed from ${f0(h1)}°C to ${f0(h2)}°C` : ""}.`]);
+    } else if (isNum(h1) && isNum(h2) && h2 - h1 >= 5) {
+      notes.push(["info", `GPU hotspot warmed by ${f0(h2 - h1)}°C over the session (${f0(h1)}°C → ${f0(h2)}°C) without losing FPS.`]);
+    }
+  }
+  const rough = (s.matches || []).filter((m) => m.connection === "rough");
+  if (rough.length) {
+    notes.push(["warn", `${plural(rough.length, "match", "matches")} had a rough connection (${rough.map((m) => clock(m.start)).join(", ")}).`]);
+  }
+  return notes.length ? `<section class="panel section insights"><h2>Session highlights</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul></section>` : "";
+}
+
 async function viewSession([id]) {
   const s = await api(`/api/session/${encodeURIComponent(id)}`), p = s.previous, ms = s.matches;
   return {
@@ -101,6 +131,7 @@ async function viewSession([id]) {
     html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${recordingCount(s)}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
       ${summaryStats(s, p)}
       ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${href("session", p.id)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
+      ${sessionHighlights(s)}
       <section class="panel section"><h3>FPS by recording</h3><div class="chart" id="c-session"></div></section>
       <section class="section"><div class="section-head"><h2>Recordings</h2></div><div id="matches"></div></section>`,
     mount() {

@@ -721,6 +721,51 @@ def match_detail(mid: str) -> dict | None:
     return {"match": m, "series": columns(stutters.timeline(secs))}
 
 
+def _influx_delete(start_unix: int, stop_unix: int, predicate: str) -> None:
+    token = WRITE_TOKEN or TOKEN
+    if not token:
+        raise RuntimeError("No InfluxDB write token is configured.")
+    query = urlencode({"org": ORG, "bucket": BUCKET})
+    start_iso = datetime.fromtimestamp(start_unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stop_iso = datetime.fromtimestamp(stop_unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    body = json.dumps({"start": start_iso, "stop": stop_iso, "predicate": predicate}).encode()
+    req = Request(f"{INFLUX}/api/v2/delete?{query}", body, {"Authorization": f"Token {token}", "Content-Type": "application/json"}, method="POST")
+    with urlopen(req, timeout=15) as r:
+        r.read()
+
+
+def _pred_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def delete_match(mid: str) -> tuple[int, dict]:
+    """Permanently deletes one recording (its match row, per-second rows, and cached metadata)."""
+    if not known_match_id(mid):
+        return 404, {"error": "Match not found"}
+    start, tag = parse_match_id(mid)
+    ms = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start}, stop: {start + 1})
+      |> filter(fn: (r) => r._measurement == "hopwatch_match" and {pc_filter(tag)})
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
+    if not ms:
+        return 404, {"error": "Match not found"}
+    m = normalise(ms[0])
+    pc_pred = f' AND pc="{_pred_escape(tag)}"' if tag else ""
+    try:
+        _influx_delete(start, start + 1, f'_measurement="hopwatch_match" AND game="{_pred_escape(m["game"])}"{pc_pred}')
+        sec_pred = f'_measurement="hopwatch_second" AND game="{_pred_escape(m["game"])}"{pc_pred}'
+        if m.get("server"):
+            sec_pred += f' AND server="{_pred_escape(m["server"])}"'
+        _influx_delete(m["start"] - 5, m["end"] + 5, sec_pred)
+    except Exception as e:
+        return 502, {"error": f"Could not delete from InfluxDB: {e}"}
+    with CACHE_LOCK:
+        QUALITY.pop(m["id"], None)
+        QUALITY.pop(str(m["id"]), None)
+    get_store().delete_match(str(m["id"]))
+    invalidate_caches(live_updated=False)
+    return 200, {"deleted": True, "id": m["id"]}
+
+
 def live() -> dict:
     """PCs that are in a match right now. Each gaming PC's clock can drift from the server's, so the window is generous."""
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: -{LIVE_WINDOW + 30}s)
@@ -1434,6 +1479,10 @@ class Handler(BaseHTTPRequestHandler):
             if not tid or not get_store().revoke_token(tid):
                 return self.json({"error": "Token not found"}, 404)
             return self.json({"revoked": True, "id": tid})
+        if path.startswith("/api/match/"):
+            mid = unquote(path.removeprefix("/api/match/")).strip()
+            code, payload = delete_match(mid)
+            return self.json(payload, code)
         return self.json({"error": "The dashboard is read-only."}, 405)
 
     def do_POST(self):

@@ -16,6 +16,8 @@ pub struct Form {
     pub updates: bool,
     /// The in-game overlay. Off until someone turns it on.
     pub overlay: bool,
+    /// Where on the screen the overlay sits: top-center, top-left, top-right, bottom-left, bottom-right.
+    pub overlay_position: String,
     /// Shows or hides it, such as Ctrl+Shift+F10. Empty for none.
     pub hotkey: String,
     pub theme: Theme,
@@ -160,7 +162,7 @@ pub const HOTKEY: &str = "Ctrl+Shift+F10";
 
 impl Default for Form {
     fn default() -> Self {
-        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default(), play: Vec::new(), auto_play: true }
+        Self { enabled: false, url: String::new(), org: "home".into(), bucket: "hopwatch".into(), token: String::new(), dashboard: String::new(), pc: push::computer_name(), updates: true, overlay: false, overlay_position: "top-center".into(), hotkey: HOTKEY.into(), theme: Theme::default(), accent: Accent::default(), play: Vec::new(), auto_play: true }
     }
 }
 
@@ -179,6 +181,7 @@ impl Form {
                 "dashboard" if is_origin(value) => f.dashboard = value.into(),
                 "updates" => f.updates = value != "false" && value != "0",
                 "overlay" => f.overlay = value == "true" || value == "1",
+                "overlay_position" if !value.is_empty() => f.overlay_position = value.into(),
                 "auto_play" => f.auto_play = value != "false" && value != "0",
                 "overlay_hotkey" => f.hotkey = value.into(),
                 "theme" => f.theme = Theme::parse(value),
@@ -255,8 +258,8 @@ impl Form {
     }
 
     fn serialize(&self, enabled: bool) -> String {
-        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\nauto_play={}\r\n",
-            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.hotkey.trim(), self.theme.name(), self.accent.name(), self.auto_play)
+        format!("# PlayScope settings. Changes apply within a few seconds.\r\nenabled={enabled}\r\nurl={}\r\norg={}\r\nbucket={}\r\ntoken={}\r\ndashboard={}\r\npc={}\r\nupdates={}\r\noverlay={}\r\noverlay_position={}\r\noverlay_hotkey={}\r\ntheme={}\r\naccent={}\r\nauto_play={}\r\n",
+            self.url.trim().trim_end_matches('/'), self.org.trim(), self.bucket.trim(), self.token.trim(), self.dashboard.trim(), self.pc.trim(), self.updates, self.overlay, self.overlay_position.trim(), self.hotkey.trim(), self.theme.name(), self.accent.name(), self.auto_play)
             + &self.play.iter().map(|g| format!("{}\r\n", g.serialize())).collect::<String>()
     }
 

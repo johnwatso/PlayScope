@@ -11,6 +11,8 @@ pub struct Readings {
     pub gpu_temp: Option<f64>,
     pub gpu_watts: Option<f64>,
     pub fps: Option<f64>,
+    pub ping_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
 }
 
 impl Readings {
@@ -19,17 +21,50 @@ impl Readings {
         if seconds >= 15 { return self }
         Readings { cpu_temp: self.cpu_temp.or(before.cpu_temp), cpu_watts: self.cpu_watts.or(before.cpu_watts),
             gpu_temp: self.gpu_temp.or(before.gpu_temp), gpu_watts: self.gpu_watts.or(before.gpu_watts),
-            fps: self.fps.or(before.fps.filter(|_| seconds < 4)) }
+            fps: self.fps.or(before.fps.filter(|_| seconds < 4)),
+            ping_ms: self.ping_ms.or(before.ping_ms), loss_pct: self.loss_pct.or(before.loss_pct) }
+    }
+}
+
+/// Where on the monitor the overlay pill sits.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Position { #[default] TopCenter, TopLeft, TopRight, BottomLeft, BottomRight }
+
+impl Position {
+    pub const ALL: [Position; 5] = [Position::TopCenter, Position::TopLeft, Position::TopRight, Position::BottomLeft, Position::BottomRight];
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "top-left" => Self::TopLeft, "top-right" => Self::TopRight,
+            "bottom-left" => Self::BottomLeft, "bottom-right" => Self::BottomRight,
+            _ => Self::TopCenter,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self { Self::TopCenter => "top-center", Self::TopLeft => "top-left", Self::TopRight => "top-right", Self::BottomLeft => "bottom-left", Self::BottomRight => "bottom-right" }
+    }
+    pub fn from_u8(v: u8) -> Self { Self::ALL.get(v as usize).copied().unwrap_or_default() }
+    pub fn index(self) -> usize { Self::ALL.iter().position(|p| *p == self).unwrap_or(0) }
+    pub fn place(self, (left, top, right, bottom): (i32, i32, i32, i32), w: i32, h: i32, size: i32) -> (i32, i32) {
+        let margin = size * 2 / 3;
+        match self {
+            Self::TopCenter => (left + (right - left - w) / 2, top + margin),
+            Self::TopLeft => (left + margin, top + margin),
+            Self::TopRight => (right - w - margin, top + margin),
+            Self::BottomLeft => (left + margin, bottom - h - margin),
+            Self::BottomRight => (right - w - margin, bottom - h - margin),
+        }
     }
 }
 
 /// Shown while Settings is open, to see where it goes and how it looks.
-pub const EXAMPLE: Readings = Readings { cpu_temp: Some(70.0), cpu_watts: Some(69.0), gpu_temp: Some(66.0), gpu_watts: Some(306.0), fps: Some(187.0) };
+pub const EXAMPLE: Readings = Readings { cpu_temp: Some(70.0), cpu_watts: Some(69.0), gpu_temp: Some(66.0), gpu_watts: Some(306.0), fps: Some(187.0), ping_ms: Some(24.0), loss_pct: None };
 
 type Rgb = (u8, u8, u8);
 const CPU: Rgb = (0x6E, 0xA8, 0xFF);
 const GPU: Rgb = (0xB4, 0xB8, 0xC0);
 const FPS: Rgb = (0x5F, 0xE3, 0xA1);
+const NET: Rgb = (0x3C, 0xBF, 0xA3);
+const LOSS: Rgb = (0xE9, 0xA9, 0x4B);
 const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
 
 #[derive(Clone, PartialEq, Debug)]
@@ -54,6 +89,14 @@ fn items(r: &Readings) -> Vec<Item> {
     }
     out.push(label("FPS", FPS));
     out.push(r.fps.map_or(Item { text: "–".into(), unit: "", color: WHITE, room: "000" }, |f| value(f, "", "000")));
+    if let Some(ms) = r.ping_ms {
+        out.push(label("PING", NET));
+        out.push(value(ms, "ms", "000"));
+    }
+    if let Some(loss) = r.loss_pct.filter(|&v| v >= 0.1) {
+        out.push(label("LOSS", LOSS));
+        out.push(Item { text: format!("{loss:.1}"), unit: "%", color: WHITE, room: "0.0" });
+    }
     out
 }
 
@@ -123,10 +166,12 @@ mod window {
     }
 
     /// Belongs to the thread that made it, whose message loop must keep running.
-    pub struct Overlay { window: HWND, game: HWND, hotkey: Option<(u32, u32)>, shown: Option<(Readings, (i32, i32, i32, i32))> }
+    pub struct Overlay { window: HWND, game: HWND, hotkey: Option<(u32, u32)>, position: Position, shown: Option<(Readings, (i32, i32, i32, i32), Position)> }
 
     impl Overlay {
-        pub fn new() -> Self { Overlay { window: null_mut(), game: null_mut(), hotkey: None, shown: None } }
+        pub fn new() -> Self { Overlay { window: null_mut(), game: null_mut(), hotkey: None, position: Position::default(), shown: None } }
+
+        pub fn set_position(&mut self, pos: Position) { self.position = pos; }
 
         /// Over the game while its window is in front, or while what is in front is on another screen. False if it is neither.
         /// The game's process isn't opened, only asked who owns the window.
@@ -168,7 +213,7 @@ mod window {
             info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(MonitorFromWindow(over, MONITOR_DEFAULTTOPRIMARY), &mut info) == 0 { return }
             let m = info.rcMonitor;
-            let now = (readings, (m.left, m.top, m.right, m.bottom));
+            let now = (readings, (m.left, m.top, m.right, m.bottom), self.position);
             if self.shown == Some(now) { return }
             if self.window.is_null() && !self.create() { return }
             if !self.draw(&items(&readings), now.1) { return }
@@ -192,7 +237,8 @@ mod window {
         unsafe fn draw(&self, items: &[Item], (left, top, right, bottom): (i32, i32, i32, i32)) -> bool {
             let size = text_size(bottom - top);
             paint(items, size, |dc, w, h, _| {
-                let at = POINT { x: left + (right - left - w) / 2, y: top + size * 2 / 3 };
+                let (x, y) = self.position.place((left, top, right, bottom), w, h, size);
+                let at = POINT { x, y };
                 let how = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
                 UpdateLayeredWindow(self.window, null_mut(), &at, &SIZE { cx: w, cy: h }, dc, &POINT { x: 0, y: 0 }, 0, &how, ULW_ALPHA) != 0
             }).unwrap_or(false)
@@ -272,11 +318,22 @@ mod tests {
     fn text(r: &Readings) -> String { items(r).iter().map(|i| format!("{}{}", i.text, i.unit)).collect::<Vec<_>>().join(" ") }
     #[test]
     fn says_what_this_pc_can_measure() {
-        assert_eq!(text(&EXAMPLE), "CPU 70°C 69W GPU 66°C 306W FPS 187");
+        assert_eq!(text(&EXAMPLE), "CPU 70°C 69W GPU 66°C 306W FPS 187 PING 24ms");
         // Without the CPU sensor driver there is nothing to say about the CPU.
-        assert_eq!(text(&Readings { cpu_temp: None, cpu_watts: None, ..EXAMPLE }), "GPU 66°C 306W FPS 187");
-        assert_eq!(text(&Readings { gpu_watts: None, fps: Some(99.6), ..EXAMPLE }), "CPU 70°C 69W GPU 66°C FPS 100");
+        assert_eq!(text(&Readings { cpu_temp: None, cpu_watts: None, ping_ms: None, ..EXAMPLE }), "GPU 66°C 306W FPS 187");
+        assert_eq!(text(&Readings { gpu_watts: None, fps: Some(99.6), loss_pct: Some(1.2), ..EXAMPLE }), "CPU 70°C 69W GPU 66°C FPS 100 PING 24ms LOSS 1.2%");
         assert_eq!(text(&Readings::default()), "FPS –");
+    }
+    #[test]
+    fn places_pill_in_each_position() {
+        let mon = (0, 0, 1920, 1080);
+        assert_eq!(Position::TopCenter.place(mon, 200, 34, 18), (860, 12));
+        assert_eq!(Position::TopLeft.place(mon, 200, 34, 18), (12, 12));
+        assert_eq!(Position::TopRight.place(mon, 200, 34, 18), (1708, 12));
+        assert_eq!(Position::BottomLeft.place(mon, 200, 34, 18), (12, 1034));
+        assert_eq!(Position::BottomRight.place(mon, 200, 34, 18), (1708, 1034));
+        assert_eq!(Position::parse("bottom-right"), Position::BottomRight);
+        assert_eq!(Position::parse("unknown"), Position::TopCenter);
     }
     #[test]
     fn keeps_the_numbers_while_a_match_starts() {

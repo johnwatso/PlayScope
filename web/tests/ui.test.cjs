@@ -516,3 +516,11 @@ test('Fan curve insights highlight high hotspot headroom, large deltas, and bala
   const cpu = run('fanCurveAnalysis("cpu", [{ minutes: 10, cpu_temp_avg: 68, cpu_temp_max: 70, fan_1_name: "Board / CPU Fan", fan_1_rpm_avg: 1600, fan_1_rpm_max: 1700 }])');
   assert.ok(cpu.includes('quieter curve'));
 });
+
+test('Session highlights detect best/lowest FPS, thermal drift, and rough matches', () => {
+  assert.equal(run('sessionHighlights({ games: ["The Finals"], matches: [{ start: 1, game: "The Finals", fps_avg: 200 }] })'), '');
+  const html = run('sessionHighlights({ games: ["The Finals"], matches: [{ start: 1000, game: "The Finals", fps_avg: 220, gpu_hotspot_max: 74 }, { start: 2000, game: "The Finals", fps_avg: 215, gpu_hotspot_max: 75 }, { start: 3000, game: "The Finals", fps_avg: 195, gpu_hotspot_max: 81 }, { start: 4000, game: "The Finals", fps_avg: 190, gpu_hotspot_max: 83, connection: "rough" }] })');
+  assert.ok(html.includes('Session highlights') && html.includes('Best FPS') && html.includes('drifted down') && html.includes('rough connection'));
+  const summary = run('discordSummary({ game: "The Finals", arena: "Seoul", mode: "Ranked", minutes: 15, fps_avg: 198, fps_1pct_low: 145, ping_samples: 10, ping_sum_ms: 240, ping_estimated: false })');
+  assert.ok(summary.includes('Seoul') && summary.includes('24 ms'));
+});

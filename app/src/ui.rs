@@ -676,8 +676,10 @@ fn settings_xml(bold: &str) -> String {
         setting("Accent colour", "", r#"<ComboBox Name="accent" Items="Green|Blue|Purple|Rose" Selected="0" OnChanged="settings.accent" Width="200" Slot.VAlign="Center"/>"#),
     ].concat();
     let overlay = [
-        setting("Show CPU, GPU and FPS over the game", "It shows while a game is running, also outside a match. While this page is open, an example shows where it goes. Anti-cheat software could flag it.",
+        setting("Show CPU, GPU, FPS and ping over the game", "It shows while a game is running, also outside a match. While this page is open, an example shows where it goes. Anti-cheat software could flag it.",
             r#"<Checkbox Name="overlay" Style="Switch" Slot.VAlign="Center"/>"#),
+        setting("Position", "",
+            r#"<ComboBox Name="overlay.pos" Items="Top centre|Top left|Top right|Bottom left|Bottom right" Selected="0" OnChanged="settings.overlay_pos" Width="200" Slot.VAlign="Center"/>"#),
         setting("Shortcut to show or hide it", "Such as Ctrl+Shift+F10. Press Enter or choose Apply.",
             r#"<HBox Spacing="8" Slot.VAlign="Center"><TextInput Name="hotkey" Placeholder="None" MaxLength="32" Width="160" Height="34" OnCommitted="settings.hotkey"/><Button Text="Apply" OnClicked="settings.hotkey"/></HBox>"#),
     ].concat();

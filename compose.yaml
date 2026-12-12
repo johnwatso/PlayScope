@@ -167,6 +167,18 @@ services:
           fi
           sleep 10 & wait $$!
         done
+  # Optional Cloudflare Tunnel for HTTPS access and friend uploads without opening router ports.
+  # Set CLOUDFLARE_TUNNEL_TOKEN in .env and run: docker compose --profile tunnel up -d
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web:
+        condition: service_healthy
 volumes:
   secrets:
   influx-data:

@@ -248,9 +248,11 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
 const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
 
 function discordSummary(m) {
-  const parts = [`**${m.game}** (${dur(m.minutes)})`];
+  const title = [m.game, m.arena, m.mode].filter(Boolean).join(" · ");
+  const parts = [`**${title}** (${dur(m.minutes)})`];
   if (isNum(m.fps_avg)) parts.push(`FPS: ${f0(m.fps_avg)} avg / ${f0(m.fps_1pct_low)} 1% low`);
   if (isNum(m.pm_pc_latency_ms_avg)) parts.push(`PC latency: ${f1(m.pm_pc_latency_ms_avg)} ms`);
+  if (!isPlay(m) && m.ping_samples > 0) parts.push(`Ping: ${pingText(m.ping_sum_ms / m.ping_samples, m.ping_estimated)}${m.ping_estimated ? " est." : ""}`);
   if (isNum(m.gpu_hotspot_max)) parts.push(`GPU hotspot: ${f0(m.gpu_hotspot_max)}°C`);
   if (!isPlay(m) && m.connection) parts.push(`Connection: ${m.connection}${isNum(m.loss_pct) ? ` (${f2(m.loss_pct)}% loss)` : ""}`);
   if (m.gpu_driver && m.gpu_driver !== "unknown") parts.push(`Driver ${m.gpu_driver}${m.profile && m.profile !== "unlabelled" ? ` · ${m.profile}` : ""}`);
@@ -272,7 +274,7 @@ async function viewMatch([id]) {
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: recordingsPage(m),
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), `<div class="controls"><button type="button" class="btn" id="head-copy-summary">Copy summary</button><button type="button" class="btn" id="head-delete">Delete</button><span id="head-action-status" class="small muted" role="status"></span></div>`, `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
@@ -291,6 +293,24 @@ async function viewMatch([id]) {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
       if (list.length) linkZoom(list, document.getElementById("zoom-reset"));
+      const headStatus = document.getElementById("head-action-status");
+      const headCopy = document.getElementById("head-copy-summary");
+      if (headCopy) headCopy.onclick = async () => {
+        try { await navigator.clipboard.writeText(discordSummary(m)); if (headStatus) headStatus.textContent = "Copied summary."; }
+        catch { if (headStatus) headStatus.textContent = "Couldn’t copy to clipboard."; }
+      };
+      const headDel = document.getElementById("head-delete");
+      if (headDel) headDel.onclick = async () => {
+        if (!confirm("Permanently delete this recording? This cannot be undone.")) return;
+        headDel.disabled = true;
+        if (headStatus) headStatus.textContent = "Deleting…";
+        try {
+          const r = await fetch(`/api/match/${encodeURIComponent(m.id)}`, { method: "DELETE" });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || "Delete failed.");
+          location.hash = `#/${recordingsPage(m)}`;
+        } catch (e) { headDel.disabled = false; if (headStatus) headStatus.textContent = e.message || "Couldn’t delete."; }
+      };
       const metaForm = document.getElementById("meta-form");
       if (metaForm) {
         const metaStatus = document.getElementById("meta-status");
