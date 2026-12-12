@@ -31,6 +31,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Recalibrated lag spike detection (150 ms and 4× usual interval, up from 100 ms and 3×) and connection ratings (30/90 spikes per hour and 0.5%/2% estimated loss) so ordinary server jitter no longer flags smooth matches as laggy; cached match ratings recompute automatically.
 - The **Notes and tags** section on match and play session pages is now off by default and can be toggled on or off from **Settings**.
 
+### 🐛 Bug fixes
+
+- Fixed `/api/match/<id>` returning a 500 error for THE FINALS matches when checking `finals.id` pairing status.
+
 ### 📼 Recording Manager
 
 - The Windows app has a new **Recordings** page that copies the videos saved by Radeon ReLive, NVIDIA, OBS or any folder to a network share, straight from the PC. It is off until you turn it on, and only copies until you choose to delete recordings from the PC.
