@@ -157,7 +157,7 @@ profile = tempfile.mkdtemp()
 try:
     subprocess.run([os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), "--headless=new", "--hide-scrollbars",
                     f"--user-data-dir={profile}", "--no-first-run", "--window-size=1400,900", "--force-device-scale-factor=2", "--force-dark-mode",
-                    "--virtual-time-budget=8000", f"--screenshot={Path(sys.argv[1]).resolve()}", address],
+                    "--virtual-time-budget=15000", f"--screenshot={Path(sys.argv[1]).resolve()}", address + (sys.argv[2] if len(sys.argv) > 2 else "")],
                    check=True, stderr=subprocess.DEVNULL, timeout=90)
 finally:
     shutil.rmtree(profile, ignore_errors=True)

@@ -266,6 +266,8 @@ const matchColumns = (kind = "") => [
   { k: "start", label: "Started", l: true, html: (m) => when(m.start) }, COL.pc(),
   { k: "game", label: "Game", l: true, html: gameLabel }, ...(kind ? [] : [{ k: "session_kind", label: "Type", l: true, html: (m) => isPlay(m) ? "Play session" : "Online match" }]),
   { k: "region", label: "Region", l: true, opt: true, v: (m) => isPlay(m) ? null : m.region || "Unknown", html: (m) => isPlay(m) ? "–" : regionLabel(m.region || "Unknown") },
+  { k: "arena", label: "Arena", l: true, opt: true, v: (m) => (!isPlay(m) && m.arena ? m.arena : null),
+    html: (m) => (!isPlay(m) && m.arena ? `<span title="${esc(m.mode || "")}">${esc(m.arena)}</span>` : "–") },
   { k: "ping", label: "Ping", opt: true, v: (m) => (!isPlay(m) && m.ping_samples > 0 ? m.ping_sum_ms / m.ping_samples : null),
     html: (m) => (!isPlay(m) && m.ping_samples > 0 ? (m.ping_estimated ? `<span title="Estimated: the server doesn’t answer ping">${pingText(m.ping_sum_ms / m.ping_samples, true)}</span>` : pingText(m.ping_sum_ms / m.ping_samples, false)) : "–") },
   { k: "minutes", label: "Length", html: (m) => dur(m.minutes) }, COL.fps, COL.low,
@@ -275,7 +277,7 @@ const matchColumns = (kind = "") => [
   { k: "lost_packets", label: "Lost packets", opt: true, html: (m) => f0(m.lost_packets) },
   { k: "profile", label: "Profile", l: true, html: (m) => profileText(m.profile), sm: false },
   { k: "gpu_driver", label: "Driver", l: true, sm: false },
-].filter((c) => kind !== "play" || !["region", "ping", "connection", "spikes", "lost_packets"].includes(c.k));
+].filter((c) => kind !== "play" || !["region", "arena", "ping", "connection", "spikes", "lost_packets"].includes(c.k));
 /** The list a recording belongs in. */
 const recordingsPage = (m) => isPlay(m) ? "play" : "matches";
 const matchLink = (m) => href("match", m.id);

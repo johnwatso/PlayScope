@@ -42,9 +42,8 @@ Use [finals.id](https://finals.id) to add the map and mode to each match, then f
 
 - ~~Read matches with a personal finals.id API key, pair them with recordings by time, and leave the map and mode empty when it isn't clear.~~ The dashboard's **The Finals** page does this.
 - ~~Optional. PlayScope never asks for a game account's password.~~
-- ~~Show the arena and mode on a match's own page.~~
+- ~~Show the arena and mode on a match's own page, in **Matches**, and as filters in **Compare**.~~
 - A dashboard holds one key, so it shows one player's matches. Several players would need a key each, tied to their PCs.
-- Show the arena and mode in **Matches**, and let **Compare** filter by them.
 
 ### More stats
 

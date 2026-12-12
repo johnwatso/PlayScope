@@ -2,7 +2,7 @@
 // Matches and Play sessions lists, and the page for one recording.
 
 /** What the Matches and Play sessions tables show, so the list downloads only those. */
-const LIST_FIELDS = "start,end,pc,game,session_kind,region,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,ping_samples,ping_sum_ms,ping_estimated,profile,gpu_driver,icon_url,tags,note,hidden";
+const LIST_FIELDS = "start,end,pc,game,session_kind,region,arena,mode,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,ping_samples,ping_sum_ms,ping_estimated,profile,gpu_driver,icon_url,tags,note,hidden";
 let activeTag = "";
 let showHiddenRecordings = false;
 /** Online matches, or play sessions: everything played without one. */

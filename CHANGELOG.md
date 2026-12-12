@@ -26,8 +26,8 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Line charts across the dashboard now use smoother curves, soft gradient fills on single-series graphs, solid dark-ringed point markers, and cleaner gridlines, and adapt their height, stroke width, axis spacing and point density to stay readable on phones.
 - Match and Live line charts now use semantic metric colours matching the summary cards, and the **Frame rate** chart marks lag spikes, PC freezes and frame stutters along the timeline.
 - Creating an upload token in **Settings** now includes a one-click **Connect this PC** link and **Copy invite link** button pointed at `/api/ingest`.
-- Match detail pages for THE FINALS now show the paired arena and mode in the page header when `finals.id` is enabled.
-- The **Compare** page now lets you filter by **Arena** and **Mode** for THE FINALS when `finals.id` is enabled.
+- Match detail pages, the **Matches** list, and **Compare** (under **Refine**) now show and filter by THE FINALS arena and mode when `finals.id` is enabled.
+- Added `DASHBOARD_PASSWORD` and `DASHBOARD_PASSWORD_FILE` examples to `.env.example`, disabled crosshair animation lag when hovering across linked match charts, and refreshed the dashboard screenshots in `docs/`.
 - The **GPU** and **CPU** pages now show a **Fan curve insights** card based on recorded core/hotspot temperatures and fan speeds.
 - Match ping now appears as a column in **Matches**, in the **Connection** card on match pages, and as a **Ping (ms)** timeline chart on match and **Live** pages when recorded.
 - Recalibrated lag spike detection (150 ms and 4× usual interval, up from 100 ms and 3×) and connection ratings (30/90 spikes per hour and 0.5%/2% estimated loss) so ordinary server jitter no longer flags smooth matches as laggy; cached match ratings recompute automatically.

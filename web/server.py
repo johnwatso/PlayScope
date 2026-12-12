@@ -1614,8 +1614,20 @@ class Handler(BaseHTTPRequestHandler):
                 ms = sorted(ms, key=lambda m: -m["start"])
                 if "limit" in p:
                     ms = ms[:number(p, "limit", "1", 1, 100000)]
-                if p.get("fields", [""])[0]:
-                    ms = pick_fields(ms, p["fields"][0])
+                fields_param = p.get("fields", [""])[0]
+                want_arena = not fields_param or "arena" in fields_param.split(",")
+                if want_arena and FINALS.info().get("on"):
+                    finals_ms = [m for m in ms if finals.is_finals(m)]
+                    if finals_ms:
+                        paired = {}
+                        for row in finals.pair(finals_ms, FINALS.matches()):
+                            if row.get("round"):
+                                r, fm = row["round"], row["match"]
+                                paired[row["recording"]["id"]] = (r["map"], r["mode"] or fm["mode"])
+                        if paired:
+                            ms = [{**m, "arena": paired[m["id"]][0], "mode": paired[m["id"]][1]} if m.get("id") in paired else m for m in ms]
+                if fields_param:
+                    ms = pick_fields(ms, fields_param)
                 self.json({**choices, "matches": ms})
             elif u.path.startswith("/api/session/"):
                 s = session_detail(matches(None), unquote(u.path.rsplit("/", 1)[1]))
