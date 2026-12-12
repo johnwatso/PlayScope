@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-12
+
+PlayScope 0.14.0 adds the Recording Manager to the Windows app, proxied uploads with per-PC tokens and optional dashboard sign-in, smoother mobile-friendly line charts, match ping and recalibrated lag spike detection, fan curve insights, and a customisable in-game overlay. `compose.yaml` and `.env.example` changed (adding `DASHBOARD_PASSWORD`, `DASHBOARD_PASSWORD_FILE`, and the optional Cloudflare Tunnel `tunnel` profile), so download the updated files if you want those settings.
+
 ### 🔌 Proxied uploads and access
 
 - The dashboard now accepts telemetry uploads at `/api/ingest`, so gaming PCs can upload through the dashboard instead of connecting straight to InfluxDB.
