@@ -52,34 +52,59 @@ function finalsMatches(rows, info) {
   }).sort((a, b) => b.start - a.start);
 }
 
-/** Compares win rate and eliminations on low-ping (< 35 ms) vs higher-ping (>= 60 ms) THE FINALS matches. */
+/** Groups THE FINALS matches with recorded ping into Low (<35 ms), Mid (35–75 ms), and High (>75 ms) tiers with K/D and win rate. */
+function finalsPingTiers(matches) {
+  const buckets = { low: [], mid: [], high: [] };
+  matches.forEach((m) => {
+    if (!isNum(m.ping) || !m.info) return;
+    buckets[m.ping < 35 ? "low" : m.ping <= 75 ? "mid" : "high"].push(m);
+  });
+  const labels = { low: "Low ping (< 35 ms)", mid: "Mid ping (35–75 ms)", high: "High ping (> 75 ms)" };
+  return ["low", "mid", "high"].map((k) => {
+    const list = buckets[k];
+    if (!list.length) return null;
+    const placed = list.filter((m) => isNum(m.info.placed));
+    const kills = list.filter((m) => isNum(m.info.kills));
+    const kdRows = list.filter((m) => isNum(m.info.kills) && isNum(m.info.deaths));
+    const totalK = kdRows.reduce((a, m) => a + m.info.kills, 0), totalD = kdRows.reduce((a, m) => a + m.info.deaths, 0);
+    return {
+      tier: k, label: labels[k], count: list.length,
+      ping: list.reduce((a, m) => a + m.ping, 0) / list.length,
+      win_pct: placed.length ? (placed.filter((m) => m.info.placed === 1).length / placed.length) * 100 : null,
+      placed_n: placed.length,
+      avg_placed: placed.length ? placed.reduce((a, m) => a + m.info.placed, 0) / placed.length : null,
+      kd: kdRows.length ? (totalD > 0 ? totalK / totalD : totalK) : null,
+      kd_n: kdRows.length,
+      avg_kills: kills.length ? kills.reduce((a, m) => a + m.info.kills, 0) / kills.length : null,
+      kills_n: kills.length,
+      fps: finalsAvg(list, "fps"),
+    };
+  }).filter(Boolean);
+}
+
+/** Compares K/D, win rate, and eliminations across ping tiers on THE FINALS matches. */
 function finalsPingInsights(matches) {
-  const low = matches.filter((m) => isNum(m.ping) && m.ping < 35 && m.info);
-  const high = matches.filter((m) => isNum(m.ping) && m.ping >= 60 && m.info);
-  if (low.length < 2 || high.length < 2) return "";
-  const notes = [];
-  const winRate = (list) => {
-    const p = list.filter((m) => isNum(m.info.placed));
-    return p.length >= 2 ? { pct: (p.filter((m) => m.info.placed === 1).length / p.length) * 100, n: p.length } : null;
-  };
-  const avgKills = (list) => {
-    const k = list.filter((m) => isNum(m.info.kills));
-    return k.length >= 2 ? { avg: k.reduce((a, m) => a + m.info.kills, 0) / k.length, n: k.length } : null;
-  };
-  const wLo = winRate(low), wHi = winRate(high);
-  if (wLo && wHi) {
-    const diff = wLo.pct - wHi.pct;
+  const tiers = finalsPingTiers(matches), usable = tiers.filter((t) => t.count >= 2);
+  if (usable.length < 2) return "";
+  const lo = usable[0], hi = usable.at(-1), notes = [];
+  if (isNum(lo.kd) && isNum(hi.kd) && lo.kd_n >= 2 && hi.kd_n >= 2) {
+    const diff = lo.kd - hi.kd;
+    const tone = diff >= 0.25 ? "warn" : diff <= -0.25 ? "info" : "good";
+    notes.push([tone, `K/D: ${f2(lo.kd)} on ${lo.label.toLowerCase()} (${plural(lo.kd_n, "match", "matches")}) vs ${f2(hi.kd)} on ${hi.label.toLowerCase()} (${plural(hi.kd_n, "match", "matches")}).`]);
+  }
+  if (isNum(lo.win_pct) && isNum(hi.win_pct) && lo.placed_n >= 2 && hi.placed_n >= 2) {
+    const diff = lo.win_pct - hi.win_pct;
     const tone = diff >= 15 ? "warn" : diff <= -15 ? "info" : "good";
-    notes.push([tone, `Win rate: ${f0(wLo.pct)}% on low-ping servers (< 35 ms, ${plural(wLo.n, "match", "matches")}) vs ${f0(wHi.pct)}% on high-ping servers (≥ 60 ms, ${plural(wHi.n, "match", "matches")}).`]);
+    notes.push([tone, `Win rate: ${f0(lo.win_pct)}% on ${lo.label.toLowerCase()} vs ${f0(hi.win_pct)}% on ${hi.label.toLowerCase()}.`]);
   }
-  const kLo = avgKills(low), kHi = avgKills(high);
-  if (kLo && kHi) {
-    const diff = kLo.avg - kHi.avg;
+  if (isNum(lo.avg_kills) && isNum(hi.avg_kills) && lo.kills_n >= 2 && hi.kills_n >= 2) {
+    const diff = lo.avg_kills - hi.avg_kills;
     const tone = diff >= 2 ? "warn" : "info";
-    notes.push([tone, `Average eliminations: ${f1(kLo.avg)} per match on < 35 ms vs ${f1(kHi.avg)} on ≥ 60 ms.`]);
+    notes.push([tone, `Average eliminations: ${f1(lo.avg_kills)} per match on ${lo.label.toLowerCase()} vs ${f1(hi.avg_kills)} on ${hi.label.toLowerCase()}.`]);
   }
-  return notes.length ? `<section class="panel section insights"><h2>Performance by ping</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
-    <p class="muted small">Combines your own finals.id match results with PlayScope’s recorded ping.</p></section>` : "";
+  return notes.length ? `<section class="panel section insights"><h2>Ping vs in-game performance</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
+    <div id="finals-ping-tiers" style="margin-top:12px"></div>
+    <p class="muted small" style="margin-top:10px">Combines your own finals.id match results with PlayScope’s recorded ping.</p></section>` : "";
 }
 function arenaCell(m) {
   const named = m.rounds.filter((r) => r.map);
@@ -212,6 +237,18 @@ function drawFinals(el, data) {
 
     <p class="f-credit"><span>Match data from <a href="https://finals.id" target="_blank" rel="noopener">Finals.ID</a>, under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>.</span><span>Arena pictures from <a href="https://www.thefinals.wiki" target="_blank" rel="noopener">THE FINALS Wiki</a>.</span><span>PlayScope is not affiliated with Embark Studios.</span></p>`;
 
+  const pingTierEl = el.querySelector("#finals-ping-tiers");
+  if (pingTierEl) {
+    dataTable(pingTierEl, { rows: finalsPingTiers(games), key: "ping", asc: true, cols: [
+      { k: "label", label: "Ping tier", l: true }, { k: "count", label: "Matches" },
+      { k: "ping", label: "Avg ping", html: (r) => `${f0(r.ping)} ms` },
+      { k: "win_pct", label: "Win rate", opt: true, html: (r) => isNum(r.win_pct) ? `${f0(r.win_pct)}%` : "–" },
+      { k: "kd", label: "K/D", opt: true, html: (r) => f2(r.kd) },
+      { k: "avg_kills", label: "Avg kills", opt: true, html: (r) => f1(r.avg_kills) },
+      { k: "avg_placed", label: "Avg place", opt: true, html: (r) => isNum(r.avg_placed) ? `#${f1(r.avg_placed)}` : "–" },
+      { k: "fps", label: "Avg FPS", opt: true, html: (r) => f0(r.fps) },
+    ] });
+  }
   // Narrow screens show each row as a card, labelled by its column, as the dashboard's other tables do.
   const labels = [...el.querySelectorAll(".rounds thead th")].map((t) => t.textContent);
   el.querySelectorAll(".rounds tbody tr").forEach((tr) => [...tr.children].forEach((td, i) => { td.dataset.label = labels[i]; }));

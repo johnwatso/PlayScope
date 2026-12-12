@@ -529,6 +529,6 @@ test('Ping vs performance insights work on Servers and The Finals pages', () => 
   const tiers = '[{tier:"low",label:"Low ping (< 35 ms)",count:10,ping_ms:18,rough:0,rated:10,spikes_per_hour:4,pc_latency_ms:16},{tier:"high",label:"High ping (> 75 ms)",count:5,ping_ms:95,rough:3,rated:5,spikes_per_hour:40,pc_latency_ms:21}]';
   const net = run(`pingTierPanel(${tiers})`);
   assert.ok(net.includes('Ping vs performance') && net.includes('60%') && net.includes('10.0×'));
-  const fin = run('finalsPingInsights([{ping:18,info:{placed:1,kills:10}},{ping:20,info:{placed:1,kills:8}},{ping:90,info:{placed:3,kills:5}},{ping:95,info:{placed:4,kills:5}}])');
-  assert.ok(fin.includes('Performance by ping') && fin.includes('100%') && fin.includes('0%') && fin.includes('9.0'));
+  const fin = run('finalsPingInsights([{ping:18,info:{placed:1,kills:10,deaths:5}},{ping:20,info:{placed:1,kills:8,deaths:4}},{ping:90,info:{placed:3,kills:5,deaths:5}},{ping:95,info:{placed:4,kills:5,deaths:6}}])');
+  assert.ok(fin.includes('Ping vs in-game performance') && fin.includes('2.00') && fin.includes('0.91') && fin.includes('100%') && fin.includes('0%'));
 });
