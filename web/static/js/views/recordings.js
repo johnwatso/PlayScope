@@ -2,7 +2,7 @@
 // Matches and Play sessions lists, and the page for one recording.
 
 /** What the Matches and Play sessions tables show, so the list downloads only those. */
-const LIST_FIELDS = "start,end,pc,game,session_kind,region,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,profile,gpu_driver,icon_url,tags,note,hidden";
+const LIST_FIELDS = "start,end,pc,game,session_kind,region,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,ping_samples,ping_sum_ms,ping_estimated,profile,gpu_driver,icon_url,tags,note,hidden";
 let activeTag = "";
 let showHiddenRecordings = false;
 /** Online matches, or play sessions: everything played without one. */
@@ -60,7 +60,7 @@ function insights(m) {
   if (isNum(m.cpu_temp_max) && m.cpu_temp_max >= 90) out.push(["warn", `The CPU peaked at ${f0(m.cpu_temp_max)}°C, close to where many CPUs slow down to protect themselves.`]);
   if (!isPlay(m) && m.connection === "rough") {
     const rate = perHour(m.spikes, m.minutes);
-    out.push(["warn", `The connection was rough${isNum(rate) && rate > 0 ? `, with ${f0(rate)} lag spikes an hour` : ""}${isNum(m.loss_pct) && m.loss_pct >= 1 ? ` and ${f2(m.loss_pct)}% packet loss` : ""}.`]);
+    out.push(["warn", `The connection was rough${isNum(rate) && rate > 0 ? `, with ${f0(rate)} lag spikes an hour` : ""}${isNum(m.loss_pct) && m.loss_pct >= 2 ? ` and ${f2(m.loss_pct)}% packet loss` : ""}.`]);
   }
   if (isNum(m.fps_avg) && m.fps_avg > 0 && isNum(m.fps_1pct_low)) {
     const ratio = m.fps_1pct_low / m.fps_avg;
@@ -238,11 +238,12 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
     ["Clock speed (MHz)", "", lines([["GPU", "gpu_clock", 0, { tone: "clock" }], ["CPU, effective", "cpu_clock_eff", 1]]), {}],
     ["GPU voltage (V)", "", lines([["GPU voltage", "gpu_voltage", 0, { tone: "power" }]]), { digits: 3 }],
     ["Packets from the server (per second)", "", lines([["Packets", "rx_pps", 0, { tone: "latency" }]]), { fromZero: true }],
+    ["Ping (ms)", (s.ping_estimated || []).some(Boolean) ? "Estimated from the last router before the server that answers ping." : "", lines([["Ping", "ping_ms", 0, { tone: "latency", connectNulls: true }]]), { digits: 0, fromZero: true }],
     ["Lost packets (per second)", "", anyLost ? [bar("Lost packets", col("lost_packets").map(([x, v]) => [x, v || null]), 3, { barWidth: 3 })] : [], { fromZero: true }],
     // One panel per fan group of four, so a colour is never reused within a chart.
     ...[0, 4].map((from) => ["Fans (rpm)", "", lines(fanList.slice(from, from + 4).map((i, n) => [fanName(i), `fan_${i}_rpm`, n])), {}]),
     ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0, { tone: "clock" }]]), {}],
-  ].filter(([title, , series]) => series.length && !(play && ["Lag spikes (ms)", "Packets from the server (per second)", "Lost packets (per second)"].includes(title)));
+  ].filter(([title, , series]) => series.length && !(play && ["Lag spikes (ms)", "Packets from the server (per second)", "Ping (ms)", "Lost packets (per second)"].includes(title)));
 }
 const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
 
@@ -275,7 +276,7 @@ async function viewMatch([id]) {
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
-        ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`],
+        ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", [m.ping_samples > 0 ? `${pingText(m.ping_sum_ms / m.ping_samples, m.ping_estimated)}${m.ping_estimated ? " est." : ""}` : "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`].filter(Boolean).join(" · ")],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
       ${insightsPanel(m)}
       ${matchMetaPanel(m)}

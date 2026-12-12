@@ -707,7 +707,7 @@ class PcTests(unittest.TestCase):
 class ConnectionTests(unittest.TestCase):
     def test_rating_uses_lag_spikes_and_lost_packets(self):
         rate = lambda spikes, loss=0, minutes=10: server.connection({"minutes": minutes, "spikes": spikes, "loss_pct": loss})
-        self.assertEqual([rate(2), rate(3), rate(10), rate(0, 0.05), rate(0, 0.1), rate(0, 1)], ["smooth", "some", "rough", "smooth", "some", "rough"])
+        self.assertEqual([rate(4), rate(5), rate(15), rate(0, 0.4), rate(0, 0.5), rate(0, 2)], ["smooth", "some", "rough", "smooth", "some", "rough"])
         self.assertIsNone(rate(5, minutes=2))
         self.assertIsNone(server.connection({"minutes": 10}))  # no per-second rows
 
@@ -721,9 +721,9 @@ class ConnectionTests(unittest.TestCase):
         return [i for i, r in enumerate(rows) if r["spike"]], [i for i, r in enumerate(rows) if r["pc_freeze"]]
 
     def test_only_gaps_that_stand_out_are_spikes(self):
-        self.assertEqual(self.marked([60] * 60, {20: (99, 10), 30: (100, 10), 40: (250, 10)}), ([30, 40], []))
-        # At 20 updates a second the usual wait is 50 ms, so it takes 150 ms to stand out.
-        self.assertEqual(self.marked([20] * 60, {20: (120, 10), 30: (150, 10)}), ([30], []))
+        self.assertEqual(self.marked([60] * 60, {20: (149, 10), 30: (150, 10), 40: (250, 10)}), ([30, 40], []))
+        # At 20 updates a second the usual wait is 50 ms, so 4x requires 200 ms to stand out.
+        self.assertEqual(self.marked([20] * 60, {20: (180, 10), 30: (200, 10)}), ([30], []))
 
     def test_loading_rate_changes_and_pc_freezes_are_not_spikes(self):
         self.assertEqual(self.marked([60] * 60, {5: (300, 10), 50: (300, 10)}), ([], []))

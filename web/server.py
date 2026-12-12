@@ -372,14 +372,15 @@ def rate(count, minutes):
 # ---------- connection quality, worked out from the per-second rows ----------
 # The collector's own "stall" counts any 50 ms gap, which includes ordinary jitter at 30 updates a second, loading
 # screens and moments when the PC itself froze. These rules look at the seconds around a gap to leave those out.
-SPIKE_MS = 100       # shorter gaps are common in matches with no other sign of trouble
-SPIKE_INTERVALS = 3  # and the gap must be this many times the server's usual interval
+SPIKE_MS = 150       # shorter gaps are absorbed by client interpolation or routine server ticks
+SPIKE_INTERVALS = 4  # and the gap must be this many times the server's usual interval
 EDGE_S = 15          # joining and leaving a match pauses updates
 RATE_CHANGE = 1.3    # the server changed how often it sends (round end, killcam), rather than going quiet
-# Ratings: spikes an hour, and the percentage of updates that never arrived.
-ROUGH_SPIKES, SOME_SPIKES = 60.0, 15.0
-ROUGH_LOSS_PCT, SOME_LOSS_PCT = 1.0, 0.1
+# Ratings: spikes an hour, and the percentage of updates estimated missing.
+ROUGH_SPIKES, SOME_SPIKES = 90.0, 30.0
+ROUGH_LOSS_PCT, SOME_LOSS_PCT = 2.0, 0.5
 FINDING_LOSS = 60.0  # lost packets an hour before a region is worth pointing out
+QUALITY_VERSION = 2  # bump when spike/rating rules change so persisted SQLite cache recomputes
 
 
 def mark_gaps(secs: list[dict], began=True, ended=True) -> None:
@@ -423,6 +424,8 @@ def load_persisted_quality() -> None:
     if saved:
         with CACHE_LOCK:
             for mid, payload in saved.items():
+                if payload.get("quality_version") != QUALITY_VERSION:
+                    continue
                 key = int(mid) if mid.isdigit() else mid
                 QUALITY.setdefault(key, payload)
 
@@ -449,7 +452,7 @@ def with_quality(ms: list[dict]) -> list[dict]:
         with CACHE_LOCK:
             for m in span:
                 seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5 and r.get("game", m["game"]) == m["game"]]
-                found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds)}
+                found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds), "quality_version": QUALITY_VERSION}
                 if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
                     QUALITY[m["id"]] = found
                     if flux is _default_flux:
@@ -738,7 +741,7 @@ def live() -> dict:
 
 
 # What the Live page draws. Asking for these alone keeps a page that refreshes every two seconds cheap.
-LIVE_FIELDS = ("session_start_unix", "session_kind", "steam_appid", "fps", "max_frametime_ms", "max_rx_gap_ms", "rx_pps", "lost_packets", "gpu_temp", "gpu_hotspot", "cpu_temp",
+LIVE_FIELDS = ("session_start_unix", "session_kind", "steam_appid", "fps", "max_frametime_ms", "max_rx_gap_ms", "rx_pps", "lost_packets", "ping_ms", "ping_estimated", "gpu_temp", "gpu_hotspot", "cpu_temp",
                "gpu_power", "cpu_power", "gpu_load", "cpu_load", "pm_between_presents_ms", "pm_gpu_busy_ms", "pm_cpu_busy_ms",
                "pm_pc_latency_ms", "pm_display_latency", "pm_until_displayed_ms", "pm_render_present_latency_ms", "pm_gpu_latency_ms",
                "stutter_version", "stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames", "stutter_observed_seconds", "stutter_observed_ms")

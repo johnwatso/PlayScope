@@ -497,3 +497,10 @@ test('FPS timeline marks lag spikes, PC freezes and frame stutters, omitting net
   assert.equal(play.markLine.data.length, 1);
   assert.ok(!play.sub.includes('lag spikes') && play.sub.includes('frame stutters'));
 });
+
+test('Matches table and timeline include ping for online matches and omit it for play sessions', () => {
+  assert.ok(run('matchColumns("match").some((c) => c.k === "ping")'));
+  assert.ok(!run('matchColumns("play").some((c) => c.k === "ping")'));
+  assert.ok(run('timePanels({ t: [1, 2], ping_ms: [22, null] }, {}).some(([title]) => title === "Ping (ms)")'));
+  assert.ok(!run('timePanels({ t: [1, 2], ping_ms: [22, null] }, { play: true }).some(([title]) => title === "Ping (ms)")'));
+});
