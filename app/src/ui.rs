@@ -687,12 +687,16 @@ fn settings_xml(bold: &str) -> String {
         format!(r#"<VBox Name="autostart.row" Spacing="0">{}</VBox>"#, setting("Start when I sign in", "", r#"<Checkbox Name="autostart" Style="Switch" OnChanged="settings.autostart" Slot.VAlign="Center"/>"#)),
         setting("Install updates when no game is running", "", r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="check" Text="Check for updates" OnClicked="updates.check" Slot.VAlign="Center"/><Checkbox Name="updates" Style="Switch" OnChanged="settings.updates" Slot.VAlign="Center"/></HBox>"#),
     ].concat();
+    let diagnostics = [
+        setting("Export diagnostics", "Saves an anonymized report (app and server versions, hardware, sensors, drivers and recent logs — with tokens, IPs, server names and user/PC names removed) to share when troubleshooting.",
+            r#"<Button Name="diagnostics.export" Text="Export diagnostics…" OnClicked="diagnostics.export" Slot.VAlign="Center"/>"#),
+    ].concat();
     format!(r##"
     <VBox Name="page.settings" Spacing="0">
      <ScrollBox Slot.Fill="1">
       <VBox Spacing="14" Slot.Padding="28,24,28,28">
        {heading}
-       {dashboard}{games}{appearance}{overlay}{application}
+       {dashboard}{games}{appearance}{overlay}{application}{diagnostics}
       </VBox>
      </ScrollBox>
      <Border Name="message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
@@ -701,7 +705,8 @@ fn settings_xml(bold: &str) -> String {
     </VBox>"##,
         heading = heading("Settings", "Changes to the theme, the games and the overlay apply at once. The dashboard connection is used once saved.", bold),
         dashboard = group("Dashboard", &dashboard, bold), games = group("Game detection", &games, bold), appearance = group("Appearance", &appearance, bold),
-        overlay = group("In-game overlay", &overlay, bold), application = group("Starting and updating", &application, bold))
+        overlay = group("In-game overlay", &overlay, bold), application = group("Starting and updating", &application, bold),
+        diagnostics = group("Diagnostics", &diagnostics, bold))
 }
 
 fn main_xml(size: (i32, i32)) -> String {

@@ -82,6 +82,10 @@ $nv = if ($gpu.Name -match 'NVIDIA|GeForce|Quadro') { NvidiaVersion $gpu.DriverV
 Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr + "`tnvidia=" + $nv)
 if ($nv) {
   $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+  if (-not (Test-Path -LiteralPath $smi) -and $env:ProgramFiles) {
+    $alt = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe'
+    if (Test-Path -LiteralPath $alt) { $smi = $alt }
+  }
   $lines = @()
   try {
     if (Test-Path -LiteralPath $smi) {
@@ -121,10 +125,10 @@ function Children($hardware) {
   foreach ($h in $hardware) { $h; Children $h.SubHardware }
 }
 $hardware = @(Children $c.Hardware)
-foreach ($h in $hardware) { $h.Update() }
+foreach ($h in $hardware) { try { $h.Update() } catch {} }
 Say "info`tsensors_status=available"
-# Every sensor name, so the mapping below can be checked against this PC.
-$hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name } } |
+# Every sensor name and its initial value, so the mapping below can be checked against this PC.
+$hardware | ForEach-Object { $h = $_; $_.Sensors | ForEach-Object { "{0} | {1} | {2} | {3} | {4}" -f $h.HardwareType, $h.Name, $_.SensorType, $_.Name, $_.Value } } |
   Set-Content -Path (Join-Path $Data 'sensors-found.txt') -ErrorAction SilentlyContinue
 $map = @(
   @('cpu_temp',    'Cpu',  'Temperature', @('Core (Tctl/Tdie)', 'Core (Tctl)', 'CPU Package', 'Package')),
@@ -148,7 +152,12 @@ $map = @(
 # Highest requested core voltage (VID) across the CPU's cores.
 $vids = @($c.Hardware | Where-Object { "$($_.HardwareType)" -eq 'Cpu' } | ForEach-Object { $_.Sensors } |
   Where-Object { "$($_.SensorType)" -eq 'Voltage' -and $_.Name -like 'Core #* VID' })
-$dgpu = @($c.Hardware | Where-Object { "$($_.HardwareType)" -like 'Gpu*' -and $_.Name -eq $gpu.Name })
+function NormGpu($s) { return (([string]$s) -replace '^(NVIDIA|AMD)\s+', '').Trim() }
+$wantGpu = NormGpu $gpu.Name
+$gpuHws = @($c.Hardware | Where-Object { "$($_.HardwareType)" -like 'Gpu*' })
+$dgpu = @($gpuHws | Where-Object { $_.Name -eq $gpu.Name -or ($wantGpu -and (NormGpu $_.Name) -eq $wantGpu) })
+if (-not $dgpu.Count -and $nv) { $dgpu = @($gpuHws | Where-Object { "$($_.HardwareType)" -eq 'GpuNvidia' }) }
+if (-not $dgpu.Count) { $dgpu = @($gpuHws | Where-Object { $_.Name -match 'RX |NVIDIA|GeForce|Quadro|Arc' }) }
 $pick = @{}
 foreach ($m in $map) {
   foreach ($n in $m[3]) {
@@ -176,7 +185,7 @@ while (Get-Process -Id $Parent -ErrorAction SilentlyContinue) {
   $timer = [Diagnostics.Stopwatch]::StartNew()
   foreach ($h in $hardware) {
     if ("$($h.HardwareType)" -in @('Motherboard', 'SuperIO', 'EmbeddedController') -and ($boardTick % 5) -ne 0) { continue }
-    $h.Update()
+    try { $h.Update() } catch {}
   }
   $boardTick++
   $parts = @(foreach ($k in $pick.Keys) { $v = $pick[$k].Value; if ($v -ne $null) { $k + '=' + ([double]$v).ToString('0.000', $inv) } })
@@ -188,7 +197,11 @@ while (Get-Process -Id $Parent -ErrorAction SilentlyContinue) {
   Start-Sleep -Seconds 2
 }
 } catch {
-  Say "info`tsensors_status=unavailable"
+  $err = InfoValue ($_.Exception.Message)
+  $info.sensors_status = 'unavailable'
+  if ($err) { $info.sensors_error = $err }
+  $info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
+  Say ("info`tsensors_status=unavailable" + $(if ($err) { "`tsensors_error=" + $err } else { '' }))
 } finally {
   if ($c) { try { $c.Close() } catch {} }
 }

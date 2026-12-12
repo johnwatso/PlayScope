@@ -29,7 +29,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week overlay autostart perf push regions ping steam version agent winhttp; do
+          for module in week overlay autostart fancontrol perf push regions ping steam version agent winhttp; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
@@ -61,6 +61,15 @@ jobs:
             cp "$file" "$dest"
           done
           (cd dist/windows && zip -r ../playscope-windows-x64.zip .)
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test and build Fan Control plugin
+        run: |
+          dotnet run --project fancontrol-plugin/FanControl.PlayScope.Tests/FanControl.PlayScope.Tests.csproj
+          ./scripts/build-fancontrol-plugin.sh
+          mkdir -p dist
+          cp fancontrol-plugin/build/FanControl.PlayScope.dll dist/FanControl.PlayScope.dll
       - name: Build installer
         run: |
           scripts/build-amd.sh
@@ -71,6 +80,7 @@ jobs:
           path: |
             dist/PlayScope-Setup.exe
             dist/playscope-windows-x64.zip
+            dist/FanControl.PlayScope.dll
   docker:
     needs: notes
     runs-on: ubuntu-24.04
@@ -164,7 +174,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example > SHA256SUMS)
+          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip FanControl.PlayScope.dll playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md --verify-tag
   # The README's own command, on a clean computer, from the public links.

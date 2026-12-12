@@ -30,12 +30,19 @@ jobs:
         run: python3 scripts/changelog.py check "$BASE"
       - name: Test collector logic
         run: |
-          for module in appearance benchmarks week overlay autostart display perf push regions ping steam stores version agent winhttp recordings; do
+          for module in appearance benchmarks week overlay autostart display nvml diagnostics fancontrol perf push regions ping steam stores version agent winhttp recordings; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done
           rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings
           /tmp/test-settings
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test and build Fan Control plugin
+        run: |
+          dotnet run --project fancontrol-plugin/FanControl.PlayScope.Tests/FanControl.PlayScope.Tests.csproj
+          ./scripts/build-fancontrol-plugin.sh
       - name: Check sensor inventory
         shell: pwsh
         run: |

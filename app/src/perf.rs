@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 #[path = "display.rs"]
 pub mod display;
+#[path = "nvml.rs"]
+pub mod nvml;
 
 const PM_SESSION: &str = "HopwatchFPS";
 const FRAMES_CAP: u64 = 2 << 30; // raw per-frame CSVs kept until frames\ passes 2 GB (oldest go first)
@@ -42,7 +44,7 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
         "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz", "tuning_default_max_frequency_mhz",
         "tuning_min_frequency_mhz", "tuning_vram_max_mhz", "tuning_default_vram_max_mhz", "tuning_memory_timing",
         "tuning_power_limit_pct", "tuning_default_power_limit_pct",
-        "diagnostics_status", "sensors_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
+        "diagnostics_status", "sensors_status", "sensors_error", "nvml_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
     allowed.iter().filter_map(|k| {
         let value: String = info.get(*k)?.chars().filter(|c| !c.is_control()).take(1024).collect();
         (!value.is_empty()).then(|| (k.to_string(), value))
@@ -344,6 +346,9 @@ pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
     std::thread::sleep(Duration::from_millis(250)); // the reader threads hand over their last lines
     let mut info = shared.lock().unwrap().0.clone();
     info.extend(amd_info.lock().unwrap().info.clone());
+    if let Some(nv) = nvml::Session::open() {
+        info.extend(nv.info());
+    }
     info
 }
 
@@ -368,12 +373,16 @@ fn read_lines(out: std::process::ChildStdout, mut f: impl FnMut(&str) + Send + '
 // Prints "info\t..." once, then "s\tkey=value..." every 2 s. Exits by itself if PlayScope goes away.
 const SENSOR_SCRIPT: &str = "sensors.ps1";
 
+/// How long an LHM sensor sample stays valid before being treated as stale (if sensors.ps1 hangs or exits).
+const LHM_STALE: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 struct Shared {
     csv: Option<Arc<PmCsv>>,
     frames: Vec<(String, Vec<String>)>,
     peeked: usize, // how many of them peek() has used
     sensors: HashMap<String, f64>,
+    sensors_at: Option<Instant>,
     info: HashMap<String, String>,
     amd_displays: Option<(String, Vec<HashMap<String, String>>)>, // the helper's "displays" status and its "display" lines
 }
@@ -504,6 +513,7 @@ pub struct Session {
     restart: Box<dyn Fn(u32) -> Capture + Send>,
     restarts: u32,
     lhm: Option<Child>,
+    nvml: Option<nvml::Session>,
     amd: Option<Child>,
     amd_started: std::time::Instant,
     amd_installed: bool,
@@ -571,15 +581,20 @@ impl Session {
                     if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
                     else if let Some(rest) = line.strip_prefix("s\t") {
                         s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
+                        s.sensors_at = Some(Instant::now());
                     }
                 })
             }
         };
+        let nvml = nvml::Session::open();
+        if let Some(nv) = &nvml {
+            shared.lock().unwrap().info.extend(nv.info());
+        }
         let sh = shared.clone();
         let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
         let amd_installed = !label.is_empty() && amd_exe.exists();
         let amd = amd_installed.then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| amd_line(&mut sh.lock().unwrap(), line))).flatten();
-        Session { pm, restart, restarts: 0, lhm, amd, amd_started: std::time::Instant::now(), amd_installed, amd_timed_out: false, amd_exited: false,
+        Session { pm, restart, restarts: 0, lhm, nvml, amd, amd_started: std::time::Instant::now(), amd_installed, amd_timed_out: false, amd_exited: false,
             pid, recording: !label.is_empty(), probe: Default::default(), display: Default::default(),
             shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
@@ -599,11 +614,16 @@ impl Session {
 
     /// FPS since the last call and the latest sensor readings, without counting them towards the match.
     pub fn peek(&self) -> (Option<f64>, HashMap<String, f64>) {
-        let mut s = self.shared.lock().unwrap();
-        let from = s.peeked;
-        s.peeked = s.frames.len();
-        let ms = s.csv.as_ref().map(|c| summarise(c, &s.frames[from..]).frame_ms).unwrap_or_default();
-        (fps(&ms), s.sensors.clone())
+        let (ms, lhm) = {
+            let mut s = self.shared.lock().unwrap();
+            let from = s.peeked;
+            s.peeked = s.frames.len();
+            let ms = s.csv.as_ref().map(|c| summarise(c, &s.frames[from..]).frame_ms).unwrap_or_default();
+            let fresh = s.sensors_at.is_some_and(|t| t.elapsed() <= LHM_STALE);
+            (ms, if fresh { s.sensors.clone() } else { HashMap::new() })
+        };
+        let nv = self.nvml.as_ref().map(|n| n.sample()).unwrap_or_default();
+        (fps(&ms), nvml::merge_sensors(&lhm, &nv))
     }
 
     /// Call once a second: this second's FPS plus the latest sensor readings.
@@ -619,11 +639,14 @@ impl Session {
                 self.amd_exited = true;
             }
         }
-        let (raw, sensors, csv) = {
+        let (raw, lhm_sensors, csv) = {
             let mut s = self.shared.lock().unwrap();
             s.peeked = 0;
-            (std::mem::take(&mut s.frames), s.sensors.clone(), s.csv.clone())
+            let fresh = s.sensors_at.is_some_and(|t| t.elapsed() <= LHM_STALE);
+            (std::mem::take(&mut s.frames), if fresh { s.sensors.clone() } else { HashMap::new() }, s.csv.clone())
         };
+        let nv = self.nvml.as_ref().map(|n| n.sample()).unwrap_or_default();
+        let sensors = nvml::merge_sensors(&lhm_sensors, &nv);
         let pm = csv.map(|c| summarise(&c, &raw)).unwrap_or_default();
         let stutters = self.detector.add(&pm.chain, &pm.timings); // only here: peek() sees the same frames
         self.stutters.add(&stutters);
@@ -687,7 +710,13 @@ impl Session {
     }
     pub fn pm_text_keys(&self) -> Vec<String> { let mut k: Vec<String> = self.pm_text.keys().cloned().collect(); k.sort(); k }
 
-    pub fn info(&self) -> HashMap<String, String> { self.shared.lock().unwrap().info.clone() }
+    pub fn info(&self) -> HashMap<String, String> {
+        let mut info = self.shared.lock().unwrap().info.clone();
+        if let Some(nv) = &self.nvml {
+            info.extend(nv.info());
+        }
+        info
+    }
     pub fn peak(&self, k: &str) -> Option<f64> { self.peak.get(k).copied() }
     pub fn avg(&self, k: &str) -> Option<f64> { self.sum.get(k).map(|(s, n)| s / *n as f64) }
     pub fn driver(&self) -> String { driver_version(&self.info()) }
@@ -939,7 +968,7 @@ mod tests {
         let none = || Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
         let shared: Arc<Mutex<Shared>> = Default::default();
         shared.lock().unwrap().csv = PmCsv::header("SwapChainAddress,MsBetweenPresents,MsGPUBusy,MsCPUBusy").map(Arc::new);
-        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, amd: None, amd_started: Instant::now(), amd_installed: false,
+        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, nvml: None, amd: None, amd_started: Instant::now(), amd_installed: false,
             amd_timed_out: false, amd_exited: false, pid: 0, recording: false, probe: Default::default(), display: Default::default(), shared, frames: Frames::new(),
             peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(), pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
     }

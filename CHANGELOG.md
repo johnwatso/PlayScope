@@ -6,6 +6,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🖥️ Windows app
+
+- Added direct NVIDIA GPU telemetry via the driver's own `nvml.dll` (temperature, power, core and memory clocks, load, VRAM, fan speed, driver version and power limit), so NVIDIA cards no longer rely on LibreHardwareMonitor for core metrics and filter out stuck or bogus hotspot readings.
+- Added an **Export diagnostics…** button in **Settings** (and the tray menu) that saves an anonymized report with app and server versions, NVML probe results, LibreHardwareMonitor sensors, hardware inventory, helper status, settings and recent logs (scrubbing tokens, WAN/LAN IPs, server hostnames, PC names and Windows usernames).
+- Added the `FanControl.PlayScope.dll` plugin for [Fan Control](https://getfancontrol.com) and live game/match state output (`fancontrol-state.json`), exposing **PlayScope - In Match**, **PlayScope - In Session**, and **PlayScope - Game Active** virtual sensors so Fan Control curves can stay quiet in lobbies and ramp during matches.
+
 ### 📊 Dashboard
 
 - Renamed the **Network** page to **Servers** (keeping `#/network` working as an alias) and replaced **Insufficient history** in server advice with **Too few matches**.

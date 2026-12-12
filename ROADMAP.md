@@ -32,7 +32,7 @@ Friends can send their matches to your dashboard from their own homes through `/
 
 Integrate with [Fan Control](https://github.com/Rem0o/FanControl.Releases) on Windows so PlayScope understands how your fans are actually controlled and can recommend better curves from real match telemetry.
 
-- **Fan Control plugin:** a lightweight plugin using Fan Control's plugin interface (`FanControl.Plugins`) to share PlayScope's active-game / match state (so Fan Control can switch profiles automatically when a game starts and stay quiet in lobbies) and let PlayScope know which curve drives which fan and temperature sensor.
+- **Fan Control plugin:** ~~a lightweight plugin (`FanControl.PlayScope.dll`) using `FanControl.Plugins` to share PlayScope's active-game and match state (`In Match`, `In Session`, `Game Active`) so Fan Control can ramp curves during matches and stay quiet in lobbies.~~ Reading Fan Control's saved curve JSON so PlayScope knows which curve drives which fan and temperature sensor is still planned.
 - **Fan curve suggestions:** correlate recorded GPU/CPU core & hotspot temperatures, hotspot-to-core delta, fan RPM, and sustained thermal load across matches to suggest concrete curve improvements — such as raising the ramp before hotspot hits 90°C, keeping a steadier floor to stop audible ramping, or tuning hysteresis when temperatures oscillate.
 - **Before/after thermal & noise comparison:** track average fan RPM alongside peak and sustained temperatures across tuning or fan-curve changes on the **Compare** page.
 

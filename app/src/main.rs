@@ -19,6 +19,8 @@ mod agent;
 mod appearance;
 mod benchmarks;
 mod autostart;
+mod diagnostics;
+mod fancontrol;
 mod manager;
 mod overlay;
 mod perf;
@@ -676,14 +678,17 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
     let mut play = week::PlayTracker::default();
     let mut mixed_quiet: Option<(u32, Instant)> = None; // a game with both in front, and since when it has had no match
     let mut play_online = 0u32; // seconds in a row that a play session's game has had a match's traffic
+    let mut fc = fancontrol::Writer::new(&data_dir());
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if STOP_SAMPLER.load(Ordering::Relaxed) {
             if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
+            fc.clear();
             break;
         }
         if UPDATE_GATE.requested() {
             if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
+            fc.clear();
             perf_s = None;
             screen.session = None;
             play = Default::default();
@@ -793,7 +798,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
             live.seconds = m.secs;
             live.fps = ps.fps;
             live.low = perf_s.as_ref().filter(|p| p.frames.n > 500).and_then(|p| p.frames.low_fps(1.0));
-            live.gpu_temp = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")).copied();
+            live.gpu_temp = ps.sensors.get("gpu_temp").or(ps.sensors.get("gpu_hotspot")).copied();
             live.cpu_temp = ps.sensors.get("cpu_temp").copied();
             live.chart.push(ps.fps);
             if live.chart.len() > ui::CHART_SECONDS { live.chart.remove(0); }
@@ -846,7 +851,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     live.seconds = m.secs;
                     live.fps = ps.fps;
                     live.low = perf_s.as_ref().filter(|p| p.frames.n > 500).and_then(|p| p.frames.low_fps(1.0));
-                    live.gpu_temp = ps.sensors.get("gpu_hotspot").or(ps.sensors.get("gpu_temp")).copied();
+                    live.gpu_temp = ps.sensors.get("gpu_temp").or(ps.sensors.get("gpu_hotspot")).copied();
                     live.cpu_temp = ps.sensors.get("cpu_temp").copied();
                     live.ping = (m.ping_samples > 0).then(|| m.ping_sum_ms as f64 / m.ping_samples as f64);
                     live.ping_estimated = m.ping_estimated;
@@ -885,7 +890,19 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         // Between matches the last one stays open for a while, so look without adding to it.
         let recording = perf_s.as_ref().zip(current.as_ref()).map(|(p, m)| (m.game.as_str(), this_second.unwrap_or_else(|| { let (fps, sensors) = p.peek(); readings(fps, &sensors) })));
         let on_screen = screen.measure(recording);
-        status.lock().unwrap().on_screen = on_screen;
+        let fc_game = {
+            let mut st = status.lock().unwrap();
+            st.on_screen = on_screen;
+            current.as_ref().map(|m| m.game.clone()).or_else(|| st.game.clone()).or_else(|| play.now.as_ref().map(|p| p.game.clone()))
+        };
+        let fc_in_match = current.as_ref().is_some_and(|m| !m.play);
+        let fc_in_play = current.as_ref().is_some_and(|m| m.play);
+        fc.publish(fancontrol::Snapshot::from_activity(
+            fc_game.is_some() || on_screen.is_some(),
+            fc_in_match,
+            fc_in_play,
+            fc_game.as_deref(),
+        ));
     }
 }
 
@@ -1393,6 +1410,95 @@ fn test_settings(saved: bool) {
     });
 }
 
+static DIAGNOSTICS_EXPORT: OnceLock<Mutex<Option<std::sync::mpsc::Receiver<String>>>> = OnceLock::new();
+
+fn export_diagnostics() {
+    let receiver = DIAGNOSTICS_EXPORT.get_or_init(Default::default);
+    if receiver.lock().unwrap().is_some() { return }
+    let title = cstr("Export PlayScope diagnostics");
+    let default_name = cstr(&format!("playscope-diagnostics-{}.txt", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    let ext = cstr("txt");
+    let filter_name = cstr("Text files");
+    let filter_pat = cstr("*.txt");
+    let filter = RFileFilter { name: filter_name.as_ptr(), patterns: filter_pat.as_ptr() };
+    let desc = RFileDialogDesc {
+        parent: settings_window(),
+        title: title.as_ptr(),
+        directory: std::ptr::null(),
+        file_name: default_name.as_ptr(),
+        filters: &filter,
+        filter_count: 1,
+        default_extension: ext.as_ptr(),
+        flags: 0,
+    };
+    let ptr = unsafe { Rfile_dialog_save(&desc) };
+    if ptr.is_null() { return }
+    let chosen = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().replace('/', "\\");
+    if chosen.is_empty() { return }
+
+    let (etw_ok, active_game, push_state) = STATUS.get().map(|s| {
+        let s = s.lock().unwrap();
+        (!s.error, s.game.clone(), format!("enabled={}, queued={}, error={}", s.push.enabled, s.push.queued, s.push.error))
+    }).unwrap_or((false, None, String::new()));
+    let (server_version, server_update, upload_secs) = AGENT.get().map(|a| {
+        let a = a.lock().unwrap();
+        (a.dashboard_version.clone(), a.dashboard_update.clone(), a.upload_secs)
+    }).unwrap_or((None, None, agent::FAST));
+    let saved = saved_settings();
+    let mut pc_names = Vec::new();
+    if !saved.pc.trim().is_empty() { pc_names.push(saved.pc.trim().to_string()); }
+    if let Ok(c) = std::env::var("COMPUTERNAME") { if !c.trim().is_empty() { pc_names.push(c); } }
+    let mut user_names = Vec::new();
+    if let Ok(u) = std::env::var("USERNAME") { if !u.trim().is_empty() { user_names.push(u); } }
+    let snap = diagnostics::AppSnapshot {
+        version: env!("CARGO_PKG_VERSION").into(),
+        server_version,
+        server_update,
+        upload_secs,
+        upload_mode: diagnostics::describe_upload(saved.enabled, &saved.url),
+        is_admin: diagnostics::is_elevated(),
+        generated_at: now_str(),
+        exe_dir: exe_dir(),
+        data_dir: data_dir(),
+        etw_ok,
+        fps_notice: FPS_NOTICE.lock().unwrap().text.clone(),
+        push_state,
+        active_game,
+        pc_names,
+        user_names,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    *receiver.lock().unwrap() = Some(rx);
+    unsafe { Rwidget_set_enabled(widget_find(settings_window(), "diagnostics.export"), R_FALSE); }
+    settings_message("Collecting diagnostics…");
+    std::thread::spawn(move || {
+        let nvml_text = perf::nvml::probe().format();
+        let inv = perf::inventory(&snap.exe_dir, &snap.data_dir);
+        let report = diagnostics::build_report(&snap, &nvml_text, &inv);
+        let msg = match std::fs::write(&chosen, report) {
+            Ok(()) => format!("Saved diagnostics to {chosen}."),
+            Err(e) => format!("Could not save diagnostics: {e}"),
+        };
+        let _ = tx.send(msg);
+    });
+}
+
+fn poll_diagnostics_export() {
+    let mut receiver = DIAGNOSTICS_EXPORT.get_or_init(Default::default).lock().unwrap();
+    if let Some(rx) = receiver.as_ref() {
+        let result = match rx.try_recv() {
+            Ok(message) => Some(message),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("Diagnostics export stopped. Try again.".into()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(message) = result {
+            settings_message(&message);
+            unsafe { Rwidget_set_enabled(widget_find(settings_window(), "diagnostics.export"), R_TRUE); }
+            *receiver = None;
+        }
+    }
+}
+
 fn poll_settings_test() {
     let mut receiver = SETTINGS_TEST.get_or_init(Default::default).lock().unwrap();
     if let Some(rx) = receiver.as_ref() {
@@ -1578,6 +1684,10 @@ unsafe extern "C" fn on_open_log(_: Rid, _: *mut c_void) {
 unsafe extern "C" fn on_open_folder(_: Rid, _: *mut c_void) {
     let _ = std::process::Command::new("explorer.exe").arg(data_dir()).spawn();
 }
+unsafe extern "C" fn on_export_diagnostics(_: Rid, _: *mut c_void) {
+    show_settings();
+    export_diagnostics();
+}
 unsafe extern "C" fn on_push_settings(_: Rid, _: *mut c_void) { show_settings(); }
 static CHECK_FOR_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// This copy can update itself.
@@ -1701,6 +1811,7 @@ fn main() {
         item("Copy game server address", on_copy);
         item("Open log", on_open_log);
         item("Open data folder", on_open_folder);
+        item("Export diagnostics…", on_export_diagnostics);
         let updater = updates::Updater::start(&exe_dir());
         UPDATES.store(updater.is_some(), Ordering::Relaxed);
         if updater.is_some() { item("Check for updates", on_check_updates) }
@@ -1736,6 +1847,7 @@ fn main() {
             match save_autostart() { Ok(()) => settings_message(""), Err(error) => { log_line(&error); settings_message(&error) } }
         });
         action_bind("updates.check", |_, _| CHECK_FOR_UPDATES.store(true, Ordering::Relaxed));
+        action_bind("diagnostics.export", |_, _| export_diagnostics());
         action_bind("setup.skip", |_, _| skip_setup());
         action_bind("fps.fix", |_, _| fix_fps());
         action_bind("steam.pick", |_, _| pick_steam_game());
@@ -1763,6 +1875,7 @@ fn main() {
         let mut art: Option<(String, Option<std::path::PathBuf>)> = None; // of the game being played
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
+            poll_diagnostics_export();
             poll_request();
             manager::poll(&mut main_window);
             main_window.adapt();

@@ -3,6 +3,11 @@
 **/build-win/
 **/build/
 **/build-*/
+fancontrol-plugin/bin/
+fancontrol-plugin/obj/
+fancontrol-plugin/lib/
+fancontrol-plugin/FanControl.PlayScope.Tests/bin/
+fancontrol-plugin/FanControl.PlayScope.Tests/obj/
 **/__pycache__/
 *.py[cod]
 *.exe

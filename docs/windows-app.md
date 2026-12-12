@@ -193,6 +193,16 @@ A small black pill at the top of the screen, with CPU and GPU temperature and po
 - The GPU temperature is the core's. PlayScope's window shows the hottest spot where the card reports it, which is higher.
 - A window on top can change how Windows displays the game. To check, compare `present_mode`, `fps` and `display_latency_ms` in `hopwatch-seconds.csv` with it on and off.
 
+## Fan Control plugin
+
+PlayScope writes its current game and match state to `C:\ProgramData\Hopwatch\fancontrol-state.json` while running, and resets it to idle on exit. With the optional `FanControl.PlayScope.dll` plugin copied into [Fan Control](https://getfancontrol.com)'s `Plugins\` folder, Fan Control shows three virtual temperature sensors (`100 °C` when active, `0 °C` when idle or if PlayScope stops updating for more than 15 seconds):
+
+- **PlayScope - In Match**: active during an online match, quiet in lobbies and menus.
+- **PlayScope - In Session**: active during an online match or single-player play session.
+- **PlayScope - Game Active**: active whenever a recognised game is running.
+
+Wire any of these into a Fan Control **Trigger** or **Mix** curve to keep fans quiet in lobbies and steady during matches. See [fancontrol-plugin/README.md](../fancontrol-plugin/README.md) for setup and build details.
+
 ## Without a dashboard
 
 Choose **Use without one** when PlayScope first opens. **Overview** then shows the current match and your last session, and **Activity** each game from the last seven days and your last 40 matches, also while a game is running. Game posters come from Steam's own files on the PC. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
@@ -248,6 +258,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `hopwatch-log.txt` | Servers joined and diagnostic messages |
 | `install-log.txt` | What the installer did |
 | `push.ini` | Settings |
+| `fancontrol-state.json` | Live game and match state for the Fan Control plugin |
 | `push-queue.lp` | Uploads waiting for the server |
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
@@ -264,7 +275,7 @@ CSV files and logs are kept for seven days. Raw captures are capped at about 2 G
 
 When a match starts, PlayScope records what AMD's driver is set to: voltage, GPU and memory frequency, power limit, memory timing, presets and automatic tuning, with the defaults where the driver reports them. This needs the AMD helper, `playscope-amd.exe`, and an AMD card.
 
-On an NVIDIA card it records the power limit and the card's default limit, from `nvidia-smi`. Clock and voltage offsets set in tools such as MSI Afterburner can't be read this way, so they aren't recorded. Intel cards, and PCs with several AMD or several NVIDIA cards, aren't recorded.
+On an NVIDIA card, PlayScope reads GPU temperature, power, clocks, load, VRAM, fan speed, driver version and power limit directly from the driver's `nvml.dll` (with `nvidia-smi` as a fallback). Clock and voltage offsets set in tools such as MSI Afterburner can't be read this way, so they aren't recorded. Intel cards, and PCs with several AMD or several NVIDIA cards, aren't recorded for tuning profiles.
 
 The driver version is AMD's Adrenalin version or NVIDIA's version (such as 566.36) where the app can tell, and the Windows driver version otherwise.
 
@@ -295,7 +306,7 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
 - **No FPS:** open the PlayScope window, which says why, and choose **Fix**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
-- **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`, look in `sensors-found.txt`, then restart PlayScope and join a new match. Available sensors depend on your hardware.
+- **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`, look in `sensors-found.txt`, or choose **Export diagnostics…** in **Settings** (or from the tray menu) to save an anonymized report of app/server versions, NVML, LibreHardwareMonitor sensors, installed helpers and recent logs (tokens, IPs, server hostnames, PC names and Windows usernames are scrubbed). Available sensors depend on your hardware.
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows port 8086.
 - **Antivirus warning:** PlayScope isn't code-signed yet, so Windows Defender and other antivirus software may warn about a new version. PlayScope makes its web requests itself and runs its PowerShell scripts as files in its install folder, to look less like malware. If a warning still appears, [report it to Microsoft as a false positive](https://www.microsoft.com/wdsi/filesubmission) and allow PlayScope's folder.
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
