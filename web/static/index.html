@@ -21,21 +21,26 @@
     <button class="menu-toggle" id="nav-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="nav"></button>
     <a class="brand" href="#/"><img src="/icon.svg" alt="" width="22" height="22">PlayScope</a>
     <span id="release" class="release"></span>
+    <div id="bar-pc" class="bar-pc" hidden></div>
     </div>
     <nav id="nav" aria-label="Main">
+      <span class="nav-label">Activity</span>
       <a href="#/" data-page="overview">Overview</a>
-      <a href="#/live" data-page="live">Live</a>
+      <a href="#/live" data-page="live">Live<span class="live-dot" aria-hidden="true"></span></a>
+      <a href="#/sessions" data-page="sessions">Sessions</a>
+      <a href="#/games" data-page="games">Games</a>
+      <span class="nav-label">Performance</span>
+      <a href="#/compare" data-page="compare">Compare</a>
+      <a href="#/benchmarks" data-page="benchmarks">Benchmarks</a>
       <a href="#/gpu" data-page="gpu">GPU</a>
       <a href="#/cpu" data-page="cpu">CPU</a>
-      <a href="#/matches" data-page="matches">Matches</a>
-      <a href="#/play" data-page="play">Play sessions</a>
-      <a href="#/games" data-page="games">Games</a>
-      <a href="#/benchmarks" data-page="benchmarks">Benchmarks</a>
       <a href="#/servers" data-page="servers">Servers</a>
-      <a href="#/compare" data-page="compare">Compare</a>
-      <a href="#/pcs" data-page="pcs">PCs</a>
-      <span class="nav-sep" role="separator" data-finals hidden></span>
+      <span class="nav-label" data-finals hidden>Integrations</span>
       <a href="#/finals" data-page="finals" data-finals hidden><span class="game-art nav-art" aria-hidden="true">TF<img src="/artwork/steam-icons/2073850.jpg" data-art-src="/artwork/steam-icons/2073850.jpg" alt="" decoding="async"></span>The Finals</a>
+      <div class="nav-manage">
+        <a href="#/pcs" data-page="pcs">PCs</a>
+        <a href="#/settings" data-page="settings">Settings</a>
+      </div>
     </nav>
     <div class="who"><div class="pc-heading"><span class="pc-dot" aria-hidden="true"></span><span id="pc">No PC selected</span><button class="settings-link" id="settings-toggle" type="button" popovertarget="appearance-panel" aria-label="Settings and appearance" aria-haspopup="dialog" aria-controls="appearance-panel" aria-expanded="false"></button></div><span id="status" class="status"></span><span id="last-recording" class="small muted"></span></div>
   </header>
@@ -51,6 +56,14 @@
     </div>
     <a class="settings-page-link" href="#/settings">All settings <span aria-hidden="true">→</span></a>
   </section>
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <h2 id="confirm-title">Confirm</h2>
+    <p id="confirm-message"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="confirm-ok">Confirm</button>
+    </div>
+  </dialog>
   <script src="/echarts.min.js"></script>
   <script src="/locations.js"></script>
   <script src="/js/core.js"></script>

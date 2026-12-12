@@ -517,7 +517,7 @@ class NetworkTests(unittest.TestCase):
         from unittest.mock import patch
         http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
         thread = threading.Thread(target=http.serve_forever, daemon=True)
-        with patch.object(server, 'matches', return_value=self.rows()):
+        with patch.object(server, 'matches', return_value=[{**m, 'ping_samples': 10, 'ping_sum_ms': 220} for m in self.rows()]):
             thread.start()
             try:
                 with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/network?minimum=5&loss=100&spikes=200') as response:
@@ -528,7 +528,9 @@ class NetworkTests(unittest.TestCase):
                 self.assertFalse(result['servers'][0]['flag_reasons'])
                 self.assertGreater(result['region_data']['networks'], 1000)
                 self.assertEqual(result['servers'][0]['assessment']['status'],'watch')
-                self.assertIsNone(result['servers'][0]['network_metrics']['ping_ms'])
+                self.assertEqual(result['servers'][0]['network_metrics']['ping_ms'], 22)
+                self.assertEqual(result['ping_tiers'][0]['ping_ms'], 22)
+                self.assertEqual(result['ping_tiers'][0]['count'], 3)
             finally:
                 http.shutdown(); http.server_close(); thread.join()
 
@@ -841,6 +843,31 @@ class BenchmarkTests(unittest.TestCase):
         d = self.runs({"test": ["Port Royal"]})
         self.assertEqual(d["tests"], ["Port Royal", "Steel Nomad"])
         self.assertEqual([r["test"] for r in d["runs"]], ["Port Royal"])
+
+
+class PingTierTests(unittest.TestCase):
+    def test_ping_tiers_computes_network_metrics_without_key_error(self):
+        matches = [
+            {"id": "m1", "session_kind": "match", "minutes": 12.0, "fps_avg": 190.0, "fps_1pct_low": 140.0,
+             "pm_pc_latency_ms_avg": 14.0, "spikes": 1, "ping_samples": 10, "ping_sum_ms": 220.0,
+             "ping_estimated": False, "rx_packets": 999, "lost_packets": 1, "connection": "smooth"},
+            {"id": "m2", "session_kind": "match", "minutes": 10.0, "fps_avg": 175.0, "fps_1pct_low": 120.0,
+             "pm_pc_latency_ms_avg": 18.0, "spikes": 8, "ping_samples": 10, "ping_sum_ms": 920.0,
+             "ping_estimated": True, "rx_packets": 980, "lost_packets": 20, "connection": "rough"},
+            {"id": "p1", "session_kind": "play", "minutes": 30.0, "fps_avg": 200.0,
+             "ping_samples": 10, "ping_sum_ms": 150.0},
+        ]
+        tiers = server.ping_tiers(matches)
+        self.assertEqual([t["tier"] for t in tiers], ["low", "high"])
+        low, high = tiers
+        self.assertAlmostEqual(low["ping_ms"], 22.0)
+        self.assertFalse(low["ping_estimated"])
+        self.assertAlmostEqual(low["loss_pct"], 0.1)
+        self.assertEqual((low["rough"], low["rated"]), (0, 1))
+        self.assertAlmostEqual(high["ping_ms"], 92.0)
+        self.assertTrue(high["ping_estimated"])
+        self.assertAlmostEqual(high["loss_pct"], 2.0)
+        self.assertEqual((high["rough"], high["rated"]), (1, 1))
 
 
 if __name__ == "__main__":

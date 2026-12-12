@@ -103,8 +103,8 @@ function finalsPingInsights(matches) {
     notes.push([tone, `Average eliminations: ${f1(lo.avg_kills)} per match on ${lo.label.toLowerCase()} vs ${f1(hi.avg_kills)} on ${hi.label.toLowerCase()}.`]);
   }
   return notes.length ? `<section class="panel section insights"><h2>Ping vs in-game performance</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
-    <div id="finals-ping-tiers" style="margin-top:12px"></div>
-    <p class="muted small" style="margin-top:10px">Combines your own finals.id match results with PlayScope’s recorded ping.</p></section>` : "";
+    <div id="finals-ping-tiers" class="mt-3"></div>
+    <p class="muted small mt-3">Combines your own finals.id match results with PlayScope’s recorded ping.</p></section>` : "";
 }
 function arenaCell(m) {
   const named = m.rounds.filter((r) => r.map);

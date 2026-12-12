@@ -3,14 +3,17 @@
 
 async function viewGames() {
   const d = await api(`/api/games?${query()}`);
+  const jump = d.games.length > 2 ? `<div class="game-jump" role="navigation" aria-label="Jump to game">${d.games.map((g, i) => `<button type="button" data-jump="game-${i}">${gameArtwork(g)}<span>${esc(g.game)}</span></button>`).join("")}</div>` : "";
   return {
     title: "Games",
     html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Recording by recording"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
-      ${d.games.length ? d.games.map((g, i) => `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${gameLabel(g, true)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · ${g.versions > 1 ? `<a href="${href("compare", "version", g.game)}">Compare versions</a> · ` : ""}<a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
-        ${summaryStats(g)}<div class="panel" style="margin-top:12px"><h3>FPS by recording</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No recordings in this range.")}`,
+      ${jump}
+      ${d.games.length ? d.games.map((g, i) => `<section class="section${i ? "" : " mt-0"}" id="game-${i}"><div class="section-head"><h2>${gameLabel(g, true)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · ${g.versions > 1 ? `<a href="${href("compare", "version", g.game)}">Compare versions</a> · ` : ""}<a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
+        ${summaryStats(g)}<div class="panel mt-3"><h3>FPS by recording</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No recordings in this range.")}`,
     mount() {
       bindFilters();
       document.querySelectorAll("#axis button").forEach((b) => b.onclick = () => { state.gameAxis = b.dataset.v; store("gameAxis", state.gameAxis); refresh(); });
+      document.querySelectorAll("[data-jump]").forEach((b) => b.onclick = () => { document.getElementById(b.dataset.jump)?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" }); });
       d.games.forEach((g, i) => { const { series, ...o } = gameTrend(g, d.session_gap_min); chart(`g-${i}`, series, o); });
     },
   };
@@ -29,7 +32,7 @@ function versionChanges(rows) {
 }
 function gameTrend(g, gapMinutes, mode = state.gameAxis) {
   const rows = [...g.trend].sort((a, b) => a[0] - b[0]), byDate = mode === "time";
-  const dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
+  const dots = { showSymbol: true, symbolSize: 6, smooth: false, sampling: undefined };
   const data = (i) => (byDate ? trendPoints(rows, i, gapMinutes * 60) : rows.map((r) => r[i]));
   // A dashed line where each version was first played, so a change in FPS after an update is easy to see.
   const marks = versionChanges(rows).map((c) => ({ xAxis: byDate ? c.start * 1000 : c.index, label: { formatter: c.version } }));

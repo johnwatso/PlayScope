@@ -1026,12 +1026,13 @@ def ping_tiers(ms: list[dict]) -> list[dict]:
         if not rows:
             continue
         s = summary(rows)
+        nm = network_metrics(rows)
         rated = [m for m in rows if m.get("connection")]
         rough = sum(m["connection"] == "rough" for m in rated)
         out.append({"tier": key, "label": labels[key], "count": len(rows), "minutes": s["minutes"],
-                    "ping_ms": s["network_metrics"]["ping_ms"], "ping_estimated": s["network_metrics"]["ping_estimated"],
+                    "ping_ms": nm["ping_ms"], "ping_estimated": nm["ping_estimated"],
                     "fps_avg": s["fps_avg"], "fps_1pct_low": s["fps_1pct_low"], "pc_latency_ms": s["pc_latency_ms"],
-                    "spikes_per_hour": s["spikes_per_hour"], "loss_pct": s["network_metrics"]["loss_pct"],
+                    "spikes_per_hour": s["spikes_per_hour"], "loss_pct": nm["loss_pct"],
                     "rough": rough, "rated": len(rated)})
     return out
 

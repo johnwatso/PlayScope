@@ -6,6 +6,7 @@ GitHub is the record of every change. Nothing should exist only on one machine o
 - Before pushing, run the tests listed in `.github/workflows/checks.yml` that this machine can run, and `python3 scripts/changelog.py check origin/main`. After pushing, make sure Checks pass; if they fail, fix that first.
 - Any change someone would notice gets a line under **Unreleased** in `CHANGELOG.md`, in the same push. Say what is different for the person using it, as a plain bullet under a themed `### <emoji> Heading` (fixes go under `### 🐛 Bug fixes`), and make clear whether it is the dashboard or the Windows app. Keep headings short and literal ("Tuning profiles", not "Tuning profiles that work themselves out"), with no slogans or marketing tone. Checks fail without it.
 - Update `README.md` and `docs/` in the same push when setup, settings or behaviour they describe changes. Keep the README to what a new user needs, and put detail in `docs/`.
+- For any WebUI work in `web/`, follow `DESIGN.md` (colour tokens, button hierarchy, navigation grouping, chart rules, responsive breakpoints, and WCAG 2.2 AA requirements) and visually verify rendered changes in both Dark and Light appearances.
 - Deploy only commits that are on GitHub's `main` with Checks passing. Build the image from that commit, tag it with the short commit id and pass the full id as `VCS_REF`. Never edit files on the server or inside a container.
 
 ## Releasing

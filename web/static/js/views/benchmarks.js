@@ -5,10 +5,11 @@ async function viewBenchmarks() {
   const d = await api(`/api/benchmarks?${query({ kind: "", test: state.benchTest || "" })}`);
   if (state.benchTest && !d.tests.includes(state.benchTest)) state.benchTest = "";
   const picker = d.tests.length > 1 || state.benchTest
-    ? `<div class="controls"><select id="b-test" aria-label="Test">${options([["", "All tests"], ...d.tests.map((t) => [t, t])], state.benchTest || "")}</select></div>` : "";
+    ? `<select id="b-test" aria-label="Test">${options([["", "All tests"], ...d.tests.map((t) => [t, t])], state.benchTest || "")}</select>` : "";
+  const controls = `<div class="controls">${picker}<div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
   return {
     title: "Benchmarks",
-    html: `${pageHead("Benchmarks", "3DMark results, picked up from each PC after every run.", `${picker}${filters(null, false, false)}`)}
+    html: `${pageHead("Benchmarks", "3DMark results, picked up from each PC after every run.", controls)}
       ${d.runs.length ? `${d.summary.map((t, i) => benchmarkSection(t, i)).join("")}
         <section class="section"><div class="section-head"><h2>All runs</h2></div><div id="b-runs"></div></section>` : noBenchmarks()}`,
     mount() {
@@ -16,7 +17,7 @@ async function viewBenchmarks() {
       const pick = document.getElementById("b-test");
       if (pick) pick.onchange = () => { state.benchTest = pick.value; refresh(); };
       d.summary.forEach((t, i) => {
-        if (t.runs > 1) benchmarkChart(`b-${i}`, t);
+        if (t.runs >= 3) benchmarkChart(`b-${i}`, t);
         if (showSetups(t)) dataTable(document.getElementById(`b-setups-${i}`), { rows: t.setups, key: "last", cols: [
           { k: "gpu_driver", label: "Driver", l: true }, { k: "profile", label: "Tuning", l: true }, { k: "runs", label: "Runs" },
           { k: "score_avg", label: "Average score", html: (r) => f0(r.score_avg) }, { k: "score_best", label: "Best score", html: (r) => f0(r.score_best) },
@@ -45,12 +46,21 @@ function benchmarkSection(t, i) {
     ["Best score", f0(best.score), "", esc(day(best.start))],
     ...(fps.length ? [["Graphics test", fps.map(f1).join(" / "), "fps", fps.length > 1 ? "Each graphics test, latest run" : "Latest run"]] : []),
     ...(isNum(latest.cpu_score) ? [["CPU score", f0(latest.cpu_score), "", "Latest run"]] : [])];
-  return `<section class="section"${i ? "" : ` style="margin-top:0"`}><div class="section-head"><h2>${esc(t.test)}</h2><span class="muted small">${t.runs === 1 ? "1 run" : `${t.runs} runs`}, last run ${day(latest.start)}${multiPc() ? ` on ${esc(latest.pc)}` : ""}</span></div>
-    ${stats(rows)}${t.runs > 1 ? `<div class="panel" style="margin-top:12px"><h3>Score by run</h3><div class="chart" id="b-${i}" role="img" aria-label="${esc(t.test)} score for each run"></div></div>` : ""}
-    ${showSetups(t) ? `<div class="panel" style="margin-top:12px"><h3>By driver and tuning</h3><div id="b-setups-${i}"></div></div>` : ""}</section>`;
+  const runPair = t.runs === 2 && t.trend.length === 2 ? (() => {
+    const [a, b] = t.trend;
+    const meta = (r) => [day(r[0]), r[4] && r[4] !== NO_BENCHMARK_DETAILS && `Driver ${r[4]}`, r[5] && r[5] !== NO_BENCHMARK_DETAILS && r[5], multiPc() && r[6]].filter(Boolean).map(esc).join(" · ");
+    const diff = isNum(a[1]) && isNum(b[1]) && a[6] === b[6] ? `${b[1] >= a[1] ? "+" : "−"}${f0(Math.abs(b[1] - a[1]))} pts${delta(b[1], a[1])}` : "";
+    return `<div class="bench-pair">
+      <div class="bench-run"><div class="bench-tag">Previous run</div><div class="bench-score">${f0(a[1])}</div><div class="bench-meta">${meta(a)}</div></div>
+      <div class="bench-run latest"><div class="bench-tag">Latest run</div><div class="bench-score">${f0(b[1])}${diff ? ` <span class="small">${diff}</span>` : ""}</div><div class="bench-meta">${meta(b)}</div></div>
+    </div>`;
+  })() : "";
+  return `<section class="section${i ? "" : " mt-0"}"><div class="section-head"><h2>${esc(t.test)}</h2><span class="muted small">${t.runs === 1 ? "1 run" : `${t.runs} runs`}, last run ${day(latest.start)}${multiPc() ? ` on ${esc(latest.pc)}` : ""}</span></div>
+    ${stats(rows)}${runPair}${t.runs >= 3 ? `<div class="panel mt-3"><h3>Score by run</h3><div class="chart" id="b-${i}" role="img" aria-label="${esc(t.test)} score for each run"></div></div>` : ""}
+    ${showSetups(t) ? `<div class="panel mt-3"><h3>By driver and tuning</h3><div id="b-setups-${i}"></div></div>` : ""}</section>`;
 }
 function benchmarkChart(id, t) {
-  const rows = t.trend, dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
+  const rows = t.trend, dots = { showSymbol: true, symbolSize: 6, smooth: false, sampling: undefined };
   // Time Spy and others have separate graphics and CPU scores; Steel Nomad and Port Royal score the graphics card only.
   // With several PCs, each gets its own line, since their cards score differently.
   const pcs = [...new Set(rows.map((r) => r[6]))];

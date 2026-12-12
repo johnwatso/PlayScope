@@ -7,7 +7,7 @@ async function viewPcs() {
   const playing = (p) => state.live.find((l) => l.name === p.name);
   return {
     title: "PCs",
-    html: `${pageHead("PCs", "")}${state.pcs.length ? `<div id="pcs"></div><section class="panel section prose"><h2 style="margin-top:0">Add another PC</h2>${addPcSteps()}</section>` : nothing("")}`,
+    html: `${pageHead("PCs", "")}${state.pcs.length ? `<div id="pcs"></div><section class="panel section prose"><h2 class="mt-0">Add another PC</h2>${addPcSteps()}</section>` : nothing("")}`,
     mount() {
       if (!state.pcs.length) return;
       dataTable(document.getElementById("pcs"), { rows: state.pcs, key: "last", cols: [
@@ -28,7 +28,7 @@ function updateState(u) {
 const updateBusy = (u) => u.available && (u.requested || u.state === "checking");
 const updatesPanel = (u) => `<p>${u.version ? `This is PlayScope <b>${esc(u.version)}</b>.` : "This copy of PlayScope isn’t a published version."}${u.update ? ` <a href="${esc(u.update.url)}" target="_blank" rel="noopener">See what’s new in ${esc(u.update.version)}</a>` : ""}</p>
   ${u.available ? `<p><label class="check"><input type="checkbox" id="auto-update"${u.auto ? " checked" : ""}> Install new versions automatically, once a day</label></p>
-    <p><button type="button" class="btn" id="update-now"${updateBusy(u) ? " disabled" : ""}>Update now</button></p>
+    <p><button type="button" class="btn btn-primary" id="update-now"${updateBusy(u) ? " disabled" : ""}>Update now</button></p>
     <p role="status" id="update-state">${updateState(u)}</p>
     <p class="muted small">Matches and settings are kept. The dashboard is away for a few seconds while a new version starts.</p>`
   : `<p>Updates can’t be controlled from this page, because the updater isn’t running or is from an older setup. To add it, run the <a href="https://github.com/johnwatso/PlayScope#readme" target="_blank" rel="noopener">install command</a> on the server again. If you turned it off with <code>AUTO_UPDATE=0</code> or have a setup of your own, see <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#updates" target="_blank" rel="noopener">the guide</a>.</p>`}`;
@@ -41,10 +41,10 @@ const artworkPanel = (a) => a.allowed
 const finalsPanel = (f) => f.on
   ? `<p>Connected to finals.id as <b>${esc(f.player)}</b>. ${f.syncing ? "Reading matches now." : f.synced ? `${plural(f.matches, "match", "matches")} read, last checked ${ago(f.synced)}.` : ""} See them on <a href="#/finals">The Finals</a>.</p>
     ${f.error ? `<p class="note" role="alert">${esc(f.error)}</p>` : ""}
-    <p><button type="button" class="btn" id="finals-forget">Remove the key</button></p>
+    <p><button type="button" class="btn btn-danger" id="finals-forget">Remove the key</button></p>
     <p role="status" id="finals-state" class="muted small">Removing the key also deletes the matches read from finals.id. Your recordings are kept.</p>`
   : `<p>Adds a page that shows the arena and mode of each match of THE FINALS, and your frame rate in each arena. PlayScope reads your matches from <a href="https://finals.id" target="_blank" rel="noopener">finals.id</a> and pairs them with recordings by time.</p>
-    <form id="finals-form" class="finals-form"><label for="finals-key">Personal finals.id API key</label><span><input type="password" id="finals-key" autocomplete="off" spellcheck="false" placeholder="ftk_…" required> <button type="submit" class="btn">Save</button></span></form>
+    <form id="finals-form" class="finals-form"><label for="finals-key">Personal finals.id API key</label><span><input type="password" id="finals-key" autocomplete="off" spellcheck="false" placeholder="ftk_…" required> <button type="submit" class="btn btn-primary">Save</button></span></form>
     <p role="status" id="finals-state" class="muted small">Make a personal key while signed in to finals.id. It is kept on this server, used only to read your own matches, and never shown again. Arena pictures come from THE FINALS Wiki when game icons are on.</p>`;
 function mountFinalsSettings() {
   const say = (text) => { const el = document.getElementById("finals-state"); if (el) el.textContent = text; };
@@ -61,16 +61,24 @@ function mountFinalsSettings() {
   };
   const form = document.getElementById("finals-form"), forget = document.getElementById("finals-forget");
   if (form) form.onsubmit = (e) => { e.preventDefault(); send({ key: document.getElementById("finals-key").value }, form.querySelector("button")); };
-  if (forget) forget.onclick = () => send({ forget: true }, forget);
+  if (forget) forget.onclick = async () => {
+    const ok = await confirmDialog({
+      title: "Remove finals.id key?",
+      message: "This disconnects THE FINALS integration and removes match history synced from finals.id. Your PlayScope recordings are kept.",
+      confirmLabel: "Remove key",
+      danger: true,
+    });
+    if (ok) send({ forget: true }, forget);
+  };
 }
 const tokenListHtml = (tokens) => tokens.length
-  ? `<table style="width:100%;margin-top:8px"><thead><tr><th class="l">Label</th><th class="l">PC pin</th><th class="l">Last used</th><th class="l">Status</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr><td class="l">${esc(t.label)}</td><td class="l">${esc(t.pc || "Any")}</td><td class="l">${t.last_used_at ? when(t.last_used_at) : "Never"}</td><td class="l">${t.revoked_at ? "Revoked" : "Active"}</td><td>${t.revoked_at ? "" : `<button type="button" class="btn token-revoke" data-id="${esc(t.id)}">Revoke</button>`}</td></tr>`).join("")}</tbody></table>`
+  ? `<table class="mt-2"><thead><tr><th class="l">Label</th><th class="l">PC pin</th><th class="l">Last used</th><th class="l">Status</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr><td class="l">${esc(t.label)}</td><td class="l">${esc(t.pc || "Any")}</td><td class="l">${t.last_used_at ? when(t.last_used_at) : "Never"}</td><td class="l">${t.revoked_at ? "Revoked" : "Active"}</td><td>${t.revoked_at ? "" : `<button type="button" class="btn btn-danger token-revoke" data-id="${esc(t.id)}" data-label="${esc(t.label)}">Revoke</button>`}</td></tr>`).join("")}</tbody></table>`
   : `<p class="muted small">No per-PC tokens created yet.</p>`;
 const tokensPanel = (tokens) => `<p>Create per-PC or friend upload tokens for the dashboard’s proxied ingest endpoint (<code>${esc(location.origin)}/api/ingest</code>). Optionally pin a token to one PC name, and revoke it at any time without affecting other PCs.</p>
-  <form id="token-form" class="finals-form" style="margin-bottom:12px">
+  <form id="token-form" class="finals-form mb-2">
     <input type="text" id="token-label" placeholder="Label (e.g. Alex’s PC)" required maxlength="64">
     <input type="text" id="token-pc" placeholder="Pin PC name (optional)" maxlength="64">
-    <button type="submit" class="btn">Create token</button>
+    <button type="submit" class="btn btn-primary">Create token</button>
   </form>
   <div id="token-created" class="note" hidden></div>
   <p role="status" id="token-state" class="muted small"></p>
@@ -82,14 +90,18 @@ async function viewUpdates() {
     api("/api/updates"), api("/api/artwork"), api("/api/finals/settings"),
     api("/api/tokens").catch(() => ({ tokens: [] })), api("/api/auth/status").catch(() => ({ enabled: false })),
   ]);
+  const row = (title, desc, id, body) => `<div class="settings-row"><div class="settings-info"><h2>${title}</h2><p>${desc}</p></div><section class="panel prose"${id ? ` id="${id}"` : ""}>${body}</section></div>`;
   return {
-    title: "Settings",
-    html: `${pageHead("Settings", "")}<h2 class="settings-head">Updates</h2><section class="panel prose" id="updates">${updatesPanel(u)}</section><p class="muted small" style="margin-top:12px">This is the dashboard only. The Windows app has its own update setting.</p>
-      <h2 class="settings-head">Game icons</h2><section class="panel prose" id="artwork-settings">${artworkPanel(a)}</section>
-      <h2 class="settings-head">Notes and tags</h2><section class="panel prose" id="notes-settings">${notesPanel()}</section>
-      <h2 class="settings-head">THE FINALS</h2><section class="panel prose" id="finals-settings">${finalsPanel(f)}</section>
-      <h2 class="settings-head">Upload tokens</h2><section class="panel prose" id="token-settings">${tokensPanel(tokRes.tokens || [])}</section>
-      ${authRes.enabled ? `<h2 class="settings-head">Session</h2><section class="panel prose"><p>Password protection is enabled on this dashboard.</p><p><button type="button" class="btn" id="auth-logout">Sign out</button></p></section>` : ""}`,
+    title: "Settings", page: "settings",
+    html: `${pageHead("Settings", "Dashboard preferences, integrations and upload access.")}
+      <div class="settings-list">
+        ${row("Updates", "Dashboard version and automatic updates. The Windows app manages its own updates separately.", "updates", updatesPanel(u))}
+        ${row("Game icons", "Server-cached Steam library icons and arena artwork for all viewers.", "artwork-settings", artworkPanel(a))}
+        ${row("Notes and tags", "Optional annotations and custom tags on individual recording pages.", "notes-settings", notesPanel())}
+        ${row("THE FINALS", "Connect your finals.id account to match arenas, modes and match results with telemetry.", "finals-settings", finalsPanel(f))}
+        ${row("Upload tokens", "Issue and revoke scoped ingest tokens for gaming PCs without sharing your main write token.", "token-settings", tokensPanel(tokRes.tokens || []))}
+        ${authRes.enabled ? row("Session", "Dashboard password protection is active on this browser.", "", `<p>Password protection is enabled on this dashboard.</p><p><button type="button" class="btn" id="auth-logout">Sign out</button></p>`) : ""}
+      </div>`,
     mount() {
       mountFinalsSettings();
       const notesToggle = document.getElementById("show-notes");
@@ -106,6 +118,13 @@ async function viewUpdates() {
       };
       const bindRevoke = () => {
         document.querySelectorAll(".token-revoke").forEach((btn) => btn.onclick = async () => {
+          const ok = await confirmDialog({
+            title: "Revoke upload token?",
+            message: `Revoke the token "${btn.dataset.label || btn.dataset.id}"? Any PC using it will stop uploading until configured with a new token.`,
+            confirmLabel: "Revoke token",
+            danger: true,
+          });
+          if (!ok) return;
           btn.disabled = true;
           await fetch(`/api/tokens/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
           const updated = await api("/api/tokens").catch(() => ({ tokens: [] }));
@@ -127,7 +146,7 @@ async function viewUpdates() {
           box.hidden = false;
           const ingestUrl = `${location.origin}/api/ingest`;
           const invite = connectLink({ url: ingestUrl, org: state.connect?.org || "home", bucket: state.connect?.bucket || "hopwatch", token: j.token }, location.hostname, location.origin);
-          box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code style="overflow-wrap:anywhere">${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(ingestUrl)}</code></p><div class="controls" style="margin-top:8px"><a class="btn" href="${esc(invite)}">Connect this PC</a><button type="button" class="btn" id="copy-invite">Copy invite link</button></div>`;
+          box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code class="code-wrap">${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(ingestUrl)}</code></p><div class="controls mt-2"><a class="btn btn-primary" href="${esc(invite)}">Connect this PC</a><button type="button" class="btn" id="copy-invite">Copy invite link</button></div>`;
           const copyBtn = document.getElementById("copy-invite");
           if (copyBtn) copyBtn.onclick = async () => {
             try { await navigator.clipboard.writeText(invite); say.textContent = "Invite link copied."; }

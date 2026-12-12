@@ -11,6 +11,19 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Renamed the **Network** page to **Servers** (keeping `#/network` working as an alias) and replaced **Insufficient history** in server advice with **Too few matches**.
 - Cleaned up game version labels: strips Unreal Engine metadata and trailing `.0` padding, and shows `Build <id>` directly when a game's `.exe` version stays static across Steam patches (such as THE FINALS).
 - Added **Ping vs performance** insights on the **Servers** page (comparing connection stability, lag spikes, and PC latency across ping tiers) and **Ping vs in-game performance** on **The Finals** page (comparing your K/D, win rate, average eliminations, and placement across ping tiers).
+- Refined the dashboard navigation and layout: grouped the sidebar into **Activity**, **Performance**, **Integrations**, and bottom **PCs / Settings** links; merged **Matches** and **Play sessions** into a single **Sessions** page with **All | Matches | Play sessions** counts; added a static green recording dot on **Live** plus an improved idle state with a most-recent-session summary; and kept the active PC selector visible in the top bar on tablets and phones.
+- Refined individual dashboard pages: adopted a two-column desktop layout on **Settings**, moved performance charts above display and stutter details on session detail pages, flattened nested boxes on **Compare**, added a compact two-run comparison view on **Benchmarks**, added a quick-jump bar on **Games**, persisted search and filter state on **Servers**, and improved **The Finals** table responsiveness on laptops.
+- Improved dashboard accessibility and design consistency (`DESIGN.md`): darkened filled primary button accent tokens and lightened `--inactive` text in dark mode to meet WCAG 2.2 AA contrast across all three accents, added distinct primary/secondary/destructive button tiers, and replaced browser `confirm()` prompts with an accessible modal confirmation dialog.
+
+### 🐛 Bug fixes
+
+- Kept dashboard PC status current on phones and tablets, made global PC changes follow Live deep links, and retained session refreshes deferred while a filter is being edited. Historical recordings no longer imply a PC is currently connected.
+- Fixed dashboard confirmation cleanup and focus restoration when cancelled, closed or navigated away from; retained overall Compare values when matching changes the weights without excluding recordings; and respected reduced motion in Games shortcuts.
+- Fixed the dashboard Live page treating unavailable network readings as zero and showing an old sensor reading as the current value after that sensor stopped reporting.
+- Improved dashboard THE FINALS contrast for text on red badges and selected controls, and arena names in the light appearance.
+- Fixed the dashboard Compare “About these averages” link returning to Overview instead of focusing its explanation.
+- Fixed a dashboard runtime error on the **Servers** page when grouping matches into ping tiers (`ping_tiers` now reads `network_metrics(rows)` directly).
+- Fixed **Compare** showing overall averages beside like-for-like percentage deltas when matched comparison is active: headline KPIs now show the matched dataset with the overall average underneath, and per-recording trend charts no longer create spline loops when multiple recordings occur on the same day.
 
 ## 0.14.0 - 2026-12-12
 

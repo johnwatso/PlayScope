@@ -10,28 +10,43 @@ const livePcs = () => state.live.filter((p) => !state.pc || p.name === state.pc)
 function drawHeader(error) {
   const el = document.getElementById("status"), playing = livePcs();
   const last = state.pcs.filter((p) => !state.pc || p.name === state.pc).sort((a, b) => b.last - a.last)[0];
-  document.getElementById("last-recording").textContent = last?.last ? `Last recording ${ago(last.last)}` : "No recordings yet";
-  document.querySelector(".pc-dot").className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
+  const lastEl = document.getElementById("last-recording");
+  lastEl.textContent = last?.last ? `Last: ${ago(last.last)}` : "No recordings yet";
+  lastEl.title = last?.last ? `Last recording ${when(last.last)}` : "";
+  document.querySelector(".who .pc-dot").className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
   el.className = `status ${error ? "down" : playing.length ? "live" : ""}`;
   el.innerHTML = error ? "Can’t reach the database"
     : playing.length > 1 ? `<a href="#/live">${playing.length} PCs playing</a>`
     : playing.length ? `<a href="#/live">${esc(playing[0].now.game)} · ${f0(playing[0].now.fps)} fps</a>`
     : last ? "Not recording" : "Connect a gaming PC";
   document.querySelector('#nav [data-page="live"]').classList.toggle("on", playing.length > 0);
-  const names = state.pcs.map((p) => p.name), box = document.getElementById("pc");
+  const names = state.pcs.map((p) => p.name), box = document.getElementById("pc"), barPc = document.getElementById("bar-pc");
+  const barDot = barPc?.querySelector(".pc-dot");
+  if (barDot) barDot.className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
   const wanted = names.join("\n") + `\n${state.pc}`;
   if (box.dataset.shown === wanted) return; // don't close a select someone has open
   box.dataset.shown = wanted;
-  box.innerHTML = names.length > 1 ? `<select aria-label="PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>` : esc(names[0] || "No PC connected");
-  const select = box.querySelector("select");
-  if (select) select.onchange = () => {
-    state.pc = select.value; store("pc", state.pc); drawHeader();
+  const onPcChange = (val) => {
+    state.pc = val; store("pc", state.pc); drawHeader();
     const { page, args } = parseHash(location.hash);
-    if (["gpu", "cpu"].includes(page) && args[1]) {
+    if (page === "live" && args[0]) {
+      location.hash = state.pc ? href("live", state.pc) : href("live");
+    } else if (["gpu", "cpu"].includes(page) && args[1]) {
       const source = args[1].startsWith("live:") && state.pc ? `live:${state.pc}` : "";
       location.hash = hardwareHref(page, args[0], source);
     } else refresh();
   };
+  box.innerHTML = names.length > 1 ? `<select aria-label="PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>` : esc(names[0] || "No PC connected");
+  const select = box.querySelector("select");
+  if (select) select.onchange = () => onPcChange(select.value);
+  if (barPc) {
+    barPc.hidden = !names.length;
+    barPc.innerHTML = names.length > 1
+      ? `<select aria-label="Active PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>`
+      : names.length === 1 ? `<span class="bar-pc-pill"><span class="pc-dot ${error ? "down" : playing.length ? "live" : ""}" aria-hidden="true"></span>${esc(names[0])}</span>` : "";
+    const barSelect = barPc.querySelector("select");
+    if (barSelect) barSelect.onchange = () => onPcChange(barSelect.value);
+  }
 }
 function mergePcs(recorded, live) {
   const known = new Set(recorded.map((p) => p.name));
@@ -51,7 +66,7 @@ async function loadLive() {
   await loadPcs();
   return true;
 }
-let polling = false, nextPoll = 0;
+let polling = false, nextPoll = 0, pendingLiveRefresh = false;
 /** Every 2 seconds while a PC is playing or a live page is open; every 15 otherwise, to notice a match starting. */
 function pollDelay() {
   const { page, args } = parseHash(location.hash);
@@ -80,8 +95,13 @@ async function pollLive() {
     const changed = await loadLive();
     drawHeader();
     if (changed && ["gpu", "cpu"].includes(currentPage()) && !hardwareFeed) await refresh();
-    // A match just started or ended, so the lists are out of date.
-    if (changed && ["overview", "pcs", "live"].includes(currentPage())) refresh(); else { drawLive(); await feedLive(); }
+    // A match just started or ended, so the lists are out of date — avoid interrupting active text entry.
+    const editing = document.activeElement?.matches?.("input, textarea, select");
+    if (changed && ["overview", "pcs", "live"].includes(currentPage())) pendingLiveRefresh = true;
+    if (pendingLiveRefresh && !editing && !document.getElementById("confirm-dialog")?.open) {
+      pendingLiveRefresh = false;
+      await refresh();
+    } else { drawLive(); await feedLive(); }
     if (hardwareFeed) await hardwareFeed();
   } catch { drawHeader(true); }
   polling = false;

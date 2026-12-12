@@ -19,8 +19,8 @@ function pingTierPanel(tiers = []) {
   if (!notes.length) {
     notes.push(["good", `Connection stability and latency held up similarly between ${lo.label.toLowerCase()} (${plural(lo.count, "match", "matches")}) and ${hi.label.toLowerCase()} (${plural(hi.count, "match", "matches")}).`]);
   }
-  return `<section class="panel section insights" style="margin-top:0;margin-bottom:20px"><h2>Ping vs performance</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
-    <div id="ping-tiers" style="margin-top:12px"></div></section>`;
+  return `<section class="panel section insights mt-0 mb-4"><h2>Ping vs performance</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
+    <div id="ping-tiers" class="mt-3"></div></section>`;
 }
 
 const findingText = (r) => `<p><b>${esc(r.game)}</b> loses far more packets in <b>${regionLabel(r.region)}</b>: ${f0(r.lost_per_hour)} an hour, against ${f0(r.finding.lost_per_hour)} in ${regionLabel(r.finding.region)} (${r.count} and ${r.finding.count} matches).${r.finding.worst_match_share >= 33 ? ` One match accounts for ${r.finding.worst_match_share}% of that, but it still stands out without it.` : ""}</p>`;
@@ -32,12 +32,12 @@ async function viewNetwork() {
       ${d.regions.length ? `${found.length ? `<div class="note">${found.map(findingText).join("")}</div>` : ""}
       ${pingTierPanel(d.ping_tiers)}
       <section><div class="section-head"><h2>Regions</h2><span class="muted small">A lag spike is a moment the game server goes quiet. <a href="#/help">More</a></span></div><div id="regions"></div></section>
-      <section class="section"><div class="section-head"><h2>Servers</h2><div class="controls"><label class="check"><input type="checkbox" id="flagged"> Only ones to watch</label><input type="search" id="search" aria-label="Find a server" placeholder="IP, game or region"></div></div><div id="servers"></div></section>
+      <section class="section"><div class="section-head"><h2>Servers</h2><div class="controls"><label class="check"><input type="checkbox" id="flagged"${state.serverFlagged ? " checked" : ""}> Only ones to watch</label><input type="search" id="search" aria-label="Find a server" placeholder="IP, game or region" value="${esc(state.serverSearch)}"></div></div><div id="servers"></div></section>
       <details class="panel"><summary>Repeat-problem thresholds</summary><form id="rules" class="controls">
         <label>Matches, at least<input name="minimum" type="number" min="3" max="100" value="${esc(state.rules.minimum)}" required></label>
         <label>Lag spikes per hour<input name="spikes" type="number" min="1" max="1000000" value="${esc(state.rules.spikes)}" required></label>
-        <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.rules.loss)}" required></label><button class="btn">Apply</button></form>
-        <p class="muted small" style="margin-top:10px">A server is marked as a repeat problem when two-thirds of its matches pass one of these. This doesn’t change the advice column. <a href="#/help">How the advice works</a></p></details>` : nothing("No servers recorded in this range.")}`,
+        <label>Lost packets per hour<input name="loss" type="number" min="1" max="1000000" value="${esc(state.rules.loss)}" required></label><button class="btn btn-primary">Apply</button></form>
+        <p class="muted small mt-3">A server is marked as a repeat problem when two-thirds of its matches pass one of these. This doesn’t change the advice column. <a href="#/help">How the advice works</a></p></details>` : nothing("No servers recorded in this range.")}`,
     mount() {
       bindFilters();
       if (!d.regions.length) return;
@@ -58,6 +58,8 @@ async function viewNetwork() {
         COL.spikes, COL.lost, COL.loss, COL.ping, COL.worst, COL.fps, { k: "servers", label: "Servers", sm: false }, COL.last] });
       const search = document.getElementById("search"), flagged = document.getElementById("flagged");
       const draw = () => {
+        state.serverSearch = search.value;
+        state.serverFlagged = flagged.checked;
         const needle = search.value.trim().toLowerCase();
         const rows = d.servers.filter((s) => (!flagged.checked || ["watch", "avoid"].includes(s.assessment.status) || s.flag_reasons.length) && `${s.server_ip} ${s.game} ${s.region}`.toLowerCase().includes(needle));
         dataTable(document.getElementById("servers"), { rows, key: "advice", limit: 10, empty: "No servers match.", link: (s) => href("server", s.game, s.server_ip), cols: [

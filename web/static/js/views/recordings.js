@@ -5,28 +5,36 @@
 const LIST_FIELDS = "start,end,pc,game,session_kind,region,arena,mode,minutes,fps_avg,fps_1pct_low,pm_pc_latency_ms_avg,gpu_hotspot_max,connection,spikes,lost_packets,ping_samples,ping_sum_ms,ping_estimated,profile,gpu_driver,icon_url,tags,note,hidden";
 let activeTag = "";
 let showHiddenRecordings = false;
-/** Online matches, or play sessions: everything played without one. */
-async function viewRecordings(kind) {
-  const params = { game: state.game, kind, fields: LIST_FIELDS, ...(activeTag ? { tag: activeTag } : {}), ...(showHiddenRecordings ? { hidden: "1" } : {}) };
-  const d = await api(`/api/matches?${query(params)}`), play = kind === "play";
-  const title = play ? "Play sessions" : "Matches", count = play ? plural(d.matches.length, "play session") : plural(d.matches.length, "match", "matches");
+/** Consolidated Sessions list: All, Matches, or Play sessions. */
+async function viewRecordings(kind = "") {
+  const params = { game: state.game, kind: "", fields: LIST_FIELDS, ...(activeTag ? { tag: activeTag } : {}), ...(showHiddenRecordings ? { hidden: "1" } : {}) };
+  const d = await api(`/api/matches?${query(params)}`);
+  const all = d.matches, matchRows = all.filter((m) => !isPlay(m)), playRows = all.filter((m) => isPlay(m));
+  const rows = kind === "match" ? matchRows : kind === "play" ? playRows : all;
+  const play = kind === "play", isMatch = kind === "match";
+  const count = play ? plural(rows.length, "play session") : isMatch ? plural(rows.length, "match", "matches") : plural(rows.length, "session");
   const empty = play
     ? "No play sessions in this range. The Windows app records Steam games that Steam lists as single-player, and time in other games outside online matches. Choose other games in its settings."
-    : "No online matches in this range.";
-  const minutes = d.matches.reduce((sum, m) => sum + (m.minutes || 0), 0);
+    : isMatch ? "No online matches in this range." : "No sessions in this range.";
+  const minutes = rows.reduce((sum, m) => sum + (m.minutes || 0), 0);
   const exportQuery = query({ game: state.game, kind, ...(activeTag ? { tag: activeTag } : {}), ...(showHiddenRecordings ? { hidden: "1" } : {}) });
+  const tabs = `<div class="seg" role="navigation" aria-label="Session type">
+    <a href="#/sessions"${!kind ? ' aria-current="page"' : ""}>All<span class="seg-count">${f0(all.length)}</span></a>
+    <a href="#/sessions/matches"${isMatch ? ' aria-current="page"' : ""}>Matches<span class="seg-count">${f0(matchRows.length)}</span></a>
+    <a href="#/sessions/play"${play ? ' aria-current="page"' : ""}>Play sessions<span class="seg-count">${f0(playRows.length)}</span></a>
+  </div>`;
   const tagSelect = d.tags?.length ? `<select id="f-tag" aria-label="Tag"><option value="">All tags</option>${d.tags.map((t) => `<option value="${esc(t)}"${activeTag === t ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>` : "";
-  const extraControls = `<div class="controls" style="margin-top:8px">${tagSelect}<label class="check small"><input type="checkbox" id="f-hidden"${showHiddenRecordings ? " checked" : ""}> Show hidden</label><a class="btn" href="/api/export?format=csv&${exportQuery}" download>Export CSV</a><a class="btn" href="/api/export?format=json&${exportQuery}" download>Export JSON</a></div>`;
+  const extraControls = `<div class="controls mt-2">${tabs}${tagSelect}<label class="check small"><input type="checkbox" id="f-hidden"${showHiddenRecordings ? " checked" : ""}> Show hidden</label><a class="btn" href="/api/export?format=csv&${exportQuery}" download>Export CSV</a><a class="btn" href="/api/export?format=json&${exportQuery}" download>Export JSON</a></div>`;
   return {
-    title, page: play ? "play" : "matches",
-    html: `${pageHead(title, d.matches.length ? `${count} · ${dur(minutes)} played` : "", `${filters(d.games, false, false)}${extraControls}`)}${d.matches.length ? `<div id="matches"></div>` : nothing(empty)}`,
+    title: "Sessions", page: "sessions",
+    html: `${pageHead("Sessions", rows.length ? `${count} · ${dur(minutes)} played` : "", `${filters(d.games, false, false)}${extraControls}`)}${rows.length ? `<div id="matches"></div>` : nothing(empty)}`,
     mount() {
       bindFilters();
       const tagEl = document.getElementById("f-tag");
       if (tagEl) tagEl.onchange = () => { activeTag = tagEl.value; refresh(); };
       const hidEl = document.getElementById("f-hidden");
       if (hidEl) hidEl.onchange = () => { showHiddenRecordings = hidEl.checked; refresh(); };
-      if (d.matches.length) dataTable(document.getElementById("matches"), { rows: d.matches, key: "start", link: matchLink, cols: matchColumns(kind), limit: innerWidth <= 1100 ? 15 : 100 });
+      if (rows.length) dataTable(document.getElementById("matches"), { rows, key: "start", link: matchLink, cols: matchColumns(kind), limit: innerWidth <= 1100 ? 15 : 100 });
     },
   };
 }
@@ -245,7 +253,7 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
     ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0, { tone: "clock" }]]), {}],
   ].filter(([title, , series]) => series.length && !(play && ["Lag spikes (ms)", "Packets from the server (per second)", "Ping (ms)", "Lost packets (per second)"].includes(title)));
 }
-const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
+const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}" role="img" aria-label="${esc(title)} over time"></div></section>`).join("")}</div>`;
 
 function discordSummary(m) {
   const title = [m.game, m.arena, m.mode].filter(Boolean).join(" · ");
@@ -262,9 +270,9 @@ function matchMetaPanel(m) {
   if (!state.showNotes) return "";
   const tags = (m.tags || []).join(", ");
   return `<section class="panel section"><h2>Notes and tags</h2>
-    <form id="meta-form" style="display:grid;gap:10px;max-width:640px">
-      <label class="small">Tags <span class="muted">(comma-separated, e.g. DLSS Quality, -30mV UV)</span><input type="text" id="meta-tags" value="${esc(tags)}" placeholder="DLSS Quality, new router" style="display:block;width:100%;margin-top:4px"></label>
-      <label class="small">Note<textarea id="meta-note" rows="2" placeholder="What changed for this recording?" style="display:block;width:100%;margin-top:4px">${esc(m.note || "")}</textarea></label>
+    <form id="meta-form" class="form-stack">
+      <label class="form-field"><span>Tags <span class="muted">(comma-separated, e.g. DLSS Quality, -30mV UV)</span></span><input type="text" id="meta-tags" value="${esc(tags)}" placeholder="DLSS Quality, new router"></label>
+      <label class="form-field"><span>Note</span><textarea id="meta-note" rows="2" placeholder="What changed for this recording?">${esc(m.note || "")}</textarea></label>
       <div class="controls"><button type="submit" class="btn">Save</button><button type="button" class="btn" id="meta-hide">${m.hidden ? "Restore recording" : "Hide recording"}</button><button type="button" class="btn" id="copy-summary">Copy Discord summary</button><span id="meta-status" class="small muted" role="status"></span></div>
     </form></section>`;
 }
@@ -273,21 +281,21 @@ async function viewMatch([id]) {
   const panels = timePanels(s, { play: isPlay(m), anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
-    title: `${m.game}, ${day(m.start)}`, page: recordingsPage(m),
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), `<div class="controls"><button type="button" class="btn" id="head-copy-summary">Copy summary</button><button type="button" class="btn" id="head-delete">Delete</button><span id="head-action-status" class="small muted" role="status"></span></div>`, `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
+    title: `${m.game}, ${day(m.start)}`, page: "sessions",
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), `<div class="controls"><button type="button" class="btn" id="head-copy-summary">Copy summary</button><button type="button" class="btn btn-danger" id="head-delete">Delete</button><span id="head-action-status" class="small muted" role="status"></span></div>`, `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
         ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", [m.ping_samples > 0 ? `${pingText(m.ping_sum_ms / m.ping_samples, m.ping_estimated)}${m.ping_estimated ? " est." : ""}` : "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`].filter(Boolean).join(" · ")],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
       ${insightsPanel(m)}
-      ${matchMetaPanel(m)}
+      ${panels.length ? `<div class="section-head mt-4"><span class="muted small zoom-hint">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
+      ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
       ${displayPanel(m)}
       ${stutterPanel(m)}
-      ${panels.length ? `<div class="section-head" style="margin:20px 0 -6px"><span class="muted small zoom-hint">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
-      ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
-      <section class="panel section"><h3 style="margin-bottom:8px">${isPlay(m) ? "Play session" : "Match"} details</h3>${matchFacts(m)}</section>
-      <section class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">PC at recording start</h3>${pcFacts(m)}</section>
+      ${matchMetaPanel(m)}
+      <section class="panel section"><h3 class="mb-2">${isPlay(m) ? "Play session" : "Match"} details</h3>${matchFacts(m)}</section>
+      <section class="panel mt-4"><h3 class="mb-2">PC at recording start</h3>${pcFacts(m)}</section>
       <details class="panel"><summary>Every PresentMon metric</summary><div id="raw"></div></details>`,
     mount() {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
@@ -301,7 +309,14 @@ async function viewMatch([id]) {
       };
       const headDel = document.getElementById("head-delete");
       if (headDel) headDel.onclick = async () => {
-        if (!confirm("Permanently delete this recording? This cannot be undone.")) return;
+        const ok = await confirmDialog({
+          title: `Delete ${isPlay(m) ? "play session" : "match"}?`,
+          message: `Permanently delete this ${m.game} recording from ${when(m.start)}? This cannot be undone.`,
+          confirmLabel: "Delete recording",
+          cancelLabel: "Cancel",
+          danger: true,
+        });
+        if (!ok) return;
         headDel.disabled = true;
         if (headStatus) headStatus.textContent = "Deleting…";
         try {

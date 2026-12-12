@@ -62,3 +62,32 @@ test('the browser bar takes the chosen theme, not only the device one', () => {
   p.appearance.set('theme', 'dark');
   assert.equal(p.metas[0].content, '#0b0c19');
 });
+
+test('primary button gradients and shared secondary text meet AA in every theme and accent', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../static/app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  const rgb = hex => hex.match(/[0-9a-f]{2}/gi).map(n=>parseInt(n,16));
+  const luminance = color => color.map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((a,n,i)=>a+n*[.2126,.7152,.0722][i],0);
+  const ratio = (a,b) => (Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
+  const mix = (a,b,p) => a.map((n,i)=>n*p+b[i]*(1-p));
+  for(const theme of ['dark','light']) for(const accent of ['blue','purple','rose']) {
+    const tokens = {};
+    for(const [,selector,body] of rules) {
+      const sel=selector.trim();
+      if(!/^:root(?:\[data-(?:theme|accent)="[a-z]+"\])*$/.test(sel)) continue;
+      if([...sel.matchAll(/\[data-(theme|accent)="([a-z]+)"\]/g)].some(([,key,value])=>({theme,accent})[key]!==value)) continue;
+      for(const [,key,value] of body.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-f]{6})/gi)) tokens[key]=rgb(value);
+    }
+    const filled = tokens['--accent-fill'], other=tokens['--accent-fill-2'];
+    for(let step=0;step<=20;step++) {
+      const end = mix(filled,other,.6);
+      assert.ok(ratio([255,255,255],mix(filled,end,step/20))>=4.5,`${theme}/${accent} primary gradient`);
+    }
+    for(const fg of ['--text','--muted','--inactive','--link']) for(const bg of ['--panel','--raised']) {
+      assert.ok(ratio(tokens[fg],tokens[bg])>=4.5,`${theme}/${accent} ${fg} on ${bg}`);
+    }
+  }
+  const finalsCss=fs.readFileSync(path.join(__dirname,'../static/finals.css'),'utf8');
+  const deep=rgb(finalsCss.match(/--f-red-deep:\s*(#[0-9a-f]{6})/i)[1]);
+  assert.ok(ratio([255,255,255],deep)>=4.5,'Finals filled labels');
+});

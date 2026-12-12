@@ -11,6 +11,7 @@ const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private
 const state = {
   kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), gameMarks: stored("gameMarks", "icons"), liveSpan: stored("liveSpan", "10"), showNotes: stored("showNotes", "off") === "on",
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
+  serverSearch: "", serverFlagged: false,
   benchTest: "",
   compare: { game: "", profile: "", gpu_driver: "", display_config: "", version: "", arena: "", mode: "" }, baseline: {}, selected: {}, compareBar: "fps_avg", compareAll: "", refineOpen: false,
   pcs: [], live: [], connect: {},
@@ -93,6 +94,7 @@ const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="mut
 const ICONS = {
   overview: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>', // Lucide "layout-grid"
   live: '<path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/>', // Lucide "radio"
+  sessions: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>', // Lucide "layers"
   matches: '<path d="m13 19 6-6"/><path d="M14.5 17.5 3.586 6.586A2 2 0 0 1 3 5.172V3h2.172a2 2 0 0 1 1.414.586L17.5 14.5"/><path d="m14.828 6.172 2.586-2.586A2 2 0 0 1 18.828 3H21v2.172a2 2 0 0 1-.586 1.414l-2.586 2.586"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/><path d="m5 14 4 4"/><path d="m5 21-2-2"/><path d="M7.5 16.5 4 20"/>', // Lucide "swords"
   play: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z"/>', // Lucide "square-play"
   games: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258q-.01-.075-.017-.151A4 4 0 0 0 17.32 5"/>', // Lucide "gamepad-2"
@@ -280,5 +282,51 @@ const matchColumns = (kind = "") => [
   { k: "gpu_driver", label: "Driver", l: true, sm: false },
 ].filter((c) => kind !== "play" || !["region", "arena", "ping", "connection", "spikes", "lost_packets"].includes(c.k));
 /** The list a recording belongs in. */
-const recordingsPage = (m) => isPlay(m) ? "play" : "matches";
+const recordingsPage = (m) => isPlay(m) ? "sessions/play" : "sessions/matches";
 const matchLink = (m) => href("match", m.id);
+
+/** Accessible modal confirmation dialog replacing window.confirm(). Restores focus on close. */
+let dismissConfirmation = null;
+function confirmDialog({ title = "Confirm", message = "", confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false } = {}) {
+  const dlg = document.getElementById("confirm-dialog");
+  if (!dlg || dlg.open || typeof dlg.showModal !== "function") return Promise.resolve(false);
+  const opener = document.activeElement;
+  const titleEl = document.getElementById("confirm-title");
+  const msgEl = document.getElementById("confirm-message");
+  const cancelBtn = document.getElementById("confirm-cancel");
+  const okBtn = document.getElementById("confirm-ok");
+  titleEl.textContent = title;
+  msgEl.textContent = message;
+  cancelBtn.textContent = cancelLabel;
+  okBtn.textContent = confirmLabel;
+  okBtn.className = danger ? "btn btn-danger-solid" : "btn btn-primary";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cancelBtn.onclick = null;
+      okBtn.onclick = null;
+      dlg.oncancel = null;
+      dlg.onclick = null;
+      dlg.onclose = null;
+      dismissConfirmation = null;
+      if (dlg.open) dlg.close();
+      if (opener?.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+      resolve(result);
+    };
+    dismissConfirmation = () => finish(false);
+    cancelBtn.onclick = () => finish(false);
+    okBtn.onclick = () => finish(true);
+    dlg.oncancel = (e) => { e.preventDefault(); finish(false); };
+    dlg.onclose = () => finish(false);
+    dlg.onclick = (e) => {
+      if (e.target !== dlg) return;
+      const r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) finish(false);
+    };
+    dlg.showModal();
+    // Focus cancel on destructive confirmations to prevent accidental Enter confirmation.
+    (danger ? cancelBtn : okBtn).focus();
+  });
+}

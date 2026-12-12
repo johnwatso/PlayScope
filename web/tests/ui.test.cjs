@@ -532,3 +532,138 @@ test('Ping vs performance insights work on Servers and The Finals pages', () => 
   const fin = run('finalsPingInsights([{ping:18,info:{placed:1,kills:10,deaths:5}},{ping:20,info:{placed:1,kills:8,deaths:4}},{ping:90,info:{placed:3,kills:5,deaths:5}},{ping:95,info:{placed:4,kills:5,deaths:6}}])');
   assert.ok(fin.includes('Ping vs in-game performance') && fin.includes('2.00') && fin.includes('0.91') && fin.includes('100%') && fin.includes('0%'));
 });
+
+test('Compare overview shows matched KPIs with overall average as secondary when like-for-like is active', () => {
+  const html = run(`(() => {
+    const sel = { name: "26.11.1", count: 11, minutes: 100, first: 1700000000, last: 1700086400, pcs: ["Desk", "Lounge"],
+      fps_avg: 162, fps_1pct_low: 110, fps_01pct_low: 80, pc_latency_ms: 17.5, displays: [], trend: [] };
+    const cmp = { all: false, pairs: [[{}, {}]],
+      sel: { name: "26.11.1", count: 6, minutes: 60, fps_avg: 189, fps_1pct_low: 135, fps_01pct_low: 95, pc_latency_ms: 15.2 },
+      base: { name: "26.10.1", count: 6, minutes: 60, fps_avg: 190, fps_1pct_low: 136, fps_01pct_low: 96, pc_latency_ms: 15.0 },
+      margin: { fps_avg: 5 } };
+    return overview("driver", sel, cmp, [sel, { name: "26.10.1" }]);
+  })()`);
+  assert.ok(html.includes('>189<'), 'headline FPS should show matched value 189');
+  assert.ok(html.includes('Overall: 162'), 'secondary overall average should show 162');
+  assert.ok(html.includes('Matched 6 recordings'), 'subtitle should clearly indicate matched scope');
+});
+
+test('Benchmarks adapts presentation for 1, 2, and 3+ runs', () => {
+  const two = run(`benchmarkSection({ test: "Steel Nomad", runs: 2, latest: { score: 7181, start: 1795000000, pc: "Desk", gpu_driver: "26.11.1", profile: "UV" }, best: { score: 7181, start: 1795000000 }, setups: [{ gpu_driver: "26.11.1" }], trend: [[1794000000, 7000, null, null, "26.10.1", "Stock", "Desk"], [1795000000, 7181, null, null, "26.11.1", "UV", "Desk"]] }, 0)`);
+  assert.ok(two.includes('bench-pair') && two.includes('Previous run') && two.includes('Latest run') && two.includes('+181 pts'));
+  assert.ok(!two.includes('id="b-0"'), '2 runs should show compact comparison instead of empty trend chart');
+  const three = run(`benchmarkSection({ test: "Steel Nomad", runs: 3, latest: { score: 7181, start: 1795000000, pc: "Desk", gpu_driver: "26.11.1", profile: "UV" }, best: { score: 7181, start: 1795000000 }, setups: [{ gpu_driver: "26.11.1" }], trend: [[1793000000, 6900, null, null, "26.9.1", "Stock", "Desk"], [1794000000, 7000, null, null, "26.10.1", "Stock", "Desk"], [1795000000, 7181, null, null, "26.11.1", "UV", "Desk"]] }, 0)`);
+  assert.ok(three.includes('id="b-0"') && !three.includes('bench-pair'), '3+ runs should render trend chart');
+});
+
+test('matched averages retain overall context even when all recordings have a partner', () => {
+  const html = run(`(() => {
+    const part = (key, minutes, fps_avg) => ({key:[key], minutes, fps_avg, count:1, points:[]});
+    const sel = {name:'new', count:2, minutes:100, first:1, last:2, pcs:['Desk'], trend:[], displays:[], fps_avg:110,
+      contexts:[part('A',90,100),part('B',10,200)]};
+    const base = {name:'old', count:2, minutes:100, contexts:[part('A',10,100),part('B',90,200)]};
+    return overview('driver',sel,compareSides(sel,base),[sel,base]);
+  })()`);
+  assert.ok(html.includes('>150<'));
+  assert.ok(html.includes('Overall: 110'));
+  assert.ok(html.includes('time both sides played'));
+});
+
+test('Sessions tabs and legacy routes use the same list and exports ignore the global kind', async () => {
+  const calls = [];
+  const sandbox = vm.createContext({ PlayScopeLocations: require('../static/locations.js'), localStorage: { getItem:()=>null }, URLSearchParams, Intl,
+    fetch: async url => { calls.push(url); return {ok:true,json:async()=>({games:['Game'],matches:[
+      {id:'old',game:'Game',minutes:5}, {id:'play',game:'Game',minutes:10,session_kind:'play'}]})}; } });
+  vm.runInContext(appSource(),sandbox);
+  const exec = code => vm.runInContext(code,sandbox);
+  exec('state.kind="play"; state.pc="Desk"; state.days="7"');
+  for (const [page,args,kind,count] of [['sessions',[], '',2],['sessions',['matches'],'match',1],['sessions',['play'],'play',1],['matches',[],'match',1],['play',[],'play',1]]) {
+    const view = await exec(`VIEWS[${JSON.stringify(page)}](${JSON.stringify(args)})`);
+    assert.equal(view.page,'sessions');
+    assert.ok(view.html.includes(`${count} ${kind==='match'?'match':kind==='play'?'play session':'sessions'}`));
+    const exportUrl = new URL(view.html.match(/href="([^\"]*format=csv[^\"]*)"/)[1],'http://localhost');
+    assert.equal(exportUrl.searchParams.get('kind') || '',kind);
+    assert.equal(exportUrl.searchParams.get('pc'),'Desk');
+  }
+  for(const url of calls) assert.equal(new URL(url,'http://localhost').searchParams.has('kind'),false);
+});
+
+test('confirmation settles once, ignores padding clicks and cleans up every dismissal path', async () => {
+  const focused = [];
+  const opener = {isConnected:true,focus:options=>focused.push(['opener',options])};
+  const elements = Object.fromEntries(['confirm-dialog','confirm-title','confirm-message','confirm-cancel','confirm-ok'].map(id=>[id,{focus:()=>focused.push([id])}]));
+  const dlg = elements['confirm-dialog'];
+  Object.assign(dlg,{open:false,showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getBoundingClientRect:()=>({left:10,top:10,right:200,bottom:200})});
+  const sandbox = vm.createContext({localStorage:{getItem:()=>null},Intl,URLSearchParams,document:{activeElement:opener,getElementById:id=>elements[id]}});
+  vm.runInContext(appSource(),sandbox);
+  const exec = code=>vm.runInContext(code,sandbox);
+  const first = exec('confirmDialog({title:"Delete?",message:"<unsafe>",danger:true})');
+  assert.equal(elements['confirm-message'].textContent,'<unsafe>');
+  assert.equal(focused.at(-1)[0],'confirm-cancel');
+  assert.equal(await exec('confirmDialog()'),false);
+  dlg.onclick({target:dlg,clientX:20,clientY:20});
+  assert.equal(dlg.open,true);
+  elements['confirm-ok'].onclick();
+  assert.equal(await first,true);
+  assert.equal(focused.at(-1)[0],'opener');
+  assert.equal(focused.at(-1)[1].preventScroll,true);
+  for(const dismiss of [()=>dlg.oncancel({preventDefault(){}}),()=>dlg.close(),()=>dlg.onclick({target:dlg,clientX:0,clientY:0}),()=>exec('dismissConfirmation()')]) {
+    const promise = exec('confirmDialog({danger:true})');
+    dismiss();
+    assert.equal(await promise,false);
+    for(const key of ['onclick','oncancel','onclose']) assert.equal(dlg[key],null);
+    assert.equal(exec('dismissConfirmation'),null);
+  }
+});
+
+test('polling defers a transition during text entry and applies it once editing ends', async () => {
+  let editing=true, changed=true, refreshes=0;
+  const sandbox=vm.createContext({localStorage:{getItem:()=>null},Intl,URLSearchParams,
+    document:{hidden:false,activeElement:{matches:()=>editing},getElementById:()=>null},location:{hash:'#/overview'},
+    loadChange:()=>{const result=changed; changed=false; return result;},onRefresh:()=>refreshes++});
+  vm.runInContext(appSource(),sandbox);
+  const exec=code=>vm.runInContext(code,sandbox);
+  exec('watchLive=async()=>{}; loadLive=async()=>loadChange(); drawHeader=()=>{}; drawLive=()=>{}; feedLive=async()=>{}; schedulePoll=()=>{}; route=async()=>onRefresh()');
+  await exec('pollLive()');
+  assert.equal(refreshes,0);
+  editing=false;
+  await exec('pollLive()');
+  await exec('pollLive()');
+  assert.equal(refreshes,1);
+});
+
+test('compact PC status updates without replacing the open PC selector', () => {
+  const dot={}, barDot={}, nav={classList:{toggle(){}}}, box={dataset:{},querySelector:()=>null};
+  const els={status:{},'last-recording':{},pc:box,'bar-pc':{querySelector:selector=>selector==='.pc-dot'?barDot:null}};
+  const sandbox=vm.createContext({localStorage:{getItem:()=>null},Intl,URLSearchParams,
+    document:{getElementById:id=>els[id],querySelector:selector=>selector==='.who .pc-dot'?dot:nav}});
+  vm.runInContext(appSource(),sandbox);
+  const exec=code=>vm.runInContext(code,sandbox);
+  exec('state.pcs=[{name:"Desk",last:100}]; drawHeader(); state.live=[{name:"Desk",now:{game:"Game",fps:60}}]; drawHeader()');
+  assert.equal(barDot.className,'pc-dot live');
+  assert.equal(dot.className,'pc-dot live');
+  exec('drawHeader(true)');
+  assert.equal(barDot.className,'pc-dot down');
+  exec('state.live=[]; drawHeader()');
+  assert.equal(els.status.innerHTML,'Not recording');
+});
+
+test('Live distinguishes unavailable telemetry from measured zero and does not reuse stale current readings', () => {
+  const missing = run('liveStats({t:[1,2],fps:[60,null]})');
+  assert.ok(missing.includes('>–</dd>'));
+  assert.ok(missing.includes('Not recorded'));
+  assert.ok(!missing.includes('>0</dd>'));
+  const zero = run('liveStats({t:[1,2],fps:[60,0],max_rx_gap_ms:[20,20],spike:[0,0],lost_packets:[0,0]})');
+  assert.equal((zero.match(/>0<\/dd>/g) || []).length,3);
+  assert.ok(!zero.includes('Not recorded'));
+});
+
+test('Compare caveat link focuses its explanation without entering the hash router', () => {
+  const calls=[];
+  const caveat={focus:()=>calls.push('focus'),scrollIntoView:()=>calls.push('scroll')};
+  const sandbox=vm.createContext({localStorage:{getItem:()=>null},Intl,URLSearchParams,document:{getElementById:id=>id==='cmp-caveat'?caveat:null},event:{preventDefault:()=>calls.push('preventDefault')}});
+  vm.runInContext(appSource(),sandbox);
+  vm.runInContext('showCompareCaveat(event)',sandbox);
+  assert.deepEqual(calls,['preventDefault','focus','scroll']);
+  assert.equal(caveat.tabIndex,-1);
+});

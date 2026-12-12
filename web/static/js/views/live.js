@@ -40,9 +40,40 @@ async function viewLive([name]) {
   const playing = name ? state.live : livePcs(), p = name ? playing.find((p) => p.name === name) : playing[0];
   const tabs = playing.length > 1 || (playing.length && !p) ? `<div class="seg" role="group" aria-label="PC">${playing.map((o) => `<a href="${href("live", o.name)}" ${o === p ? 'aria-current="true"' : ""}>${esc(o.name)}</a>`).join("")}</div>` : "";
   if (!p) {
-    const last = (await api(`/api/matches?${new URLSearchParams({ days: "all", pc: name || state.pc, limit: 1, fields: "game,region,start,session_kind" })}`)).matches[0];
-    return { title: "Live", html: `${pageHead("Live", "", tabs)}<div class="empty"><p>${name ? `${esc(name)} isn’t recording a game.` : "No recording in progress."} This page starts by itself when one begins.</p>
-      ${last ? `<p>Last ${isPlay(last) ? "play session" : "match"}: <a href="${matchLink(last)}">${esc(last.game)}${last.region ? ` in ${regionLabel(last.region)}` : ""}, ${when(last.start)}</a></p>` : ""}</div>`, mount() {} };
+    const scopePc = name || state.pc;
+    const knownPcs = state.pcs.filter((x) => !scopePc || x.name === scopePc);
+    const last = (await api(`/api/matches?${new URLSearchParams({ days: "all", pc: scopePc, limit: 1, fields: "game,region,start,minutes,session_kind,fps_avg,fps_1pct_low,gpu_hotspot_max,connection,ping_samples,ping_sum_ms,ping_estimated,pc,icon_url" })}`)).matches[0];
+    const statusTitle = !state.pcs.length ? "No gaming PC connected"
+      : name && !knownPcs.length ? `${esc(name)} is offline or unavailable`
+      : scopePc ? `${esc(scopePc)} isn’t recording` : "No recording in progress";
+    const statusText = !state.pcs.length
+      ? "Connect a Windows gaming PC to see second-by-second frame rate, thermals and network telemetry here."
+      : `${scopePc ? `${esc(scopePc)} isn’t recording a game right now.` : "No game is currently being recorded."} Live telemetry starts automatically when a match or play session begins.`;
+    const recent = last ? `<section class="panel">
+      <div class="live-recent-head">
+        <div><h2 class="mt-0">Most recent ${isPlay(last) ? "play session" : "match"}</h2><p class="muted small">${gameLabel(last)}${last.region ? ` in ${regionLabel(last.region)}` : ""} · ${when(last.start)} · ${dur(last.minutes)}${multiPc() && last.pc ? ` · ${esc(last.pc)}` : ""}</p></div>
+        <a class="btn" href="${matchLink(last)}">Open session →</a>
+      </div>
+      ${stats([
+        ["Average FPS", f0(last.fps_avg), "fps"],
+        ["1% low", f0(last.fps_1pct_low), "fps"],
+        ["GPU hotspot peak", f0(last.gpu_hotspot_max), "°C"],
+        ...(isPlay(last) ? [] : [["Connection", rating(last.connection), "", last.ping_samples > 0 ? pingText(last.ping_sum_ms / last.ping_samples, last.ping_estimated) : ""]]),
+      ])}
+    </section>` : "";
+    return {
+      title: "Live",
+      html: `${pageHead("Live", "Second-by-second telemetry while a game is running.", tabs)}
+        <div class="live-idle">
+          <section class="panel live-idle-status">
+            <div><span class="live-idle-badge"><span class="pc-dot ${!state.pcs.length ? "down" : ""}" aria-hidden="true"></span>${statusTitle}</span><p class="muted small mt-2">${statusText}</p></div>
+            ${!state.pcs.length ? `<a class="btn btn-primary" href="#/pcs">Connect a PC</a>` : `<a class="btn" href="#/sessions">Browse sessions</a>`}
+          </section>
+          ${recent}
+          ${!state.pcs.length ? nothing("") : ""}
+        </div>`,
+      mount() {},
+    };
   }
   const d = await liveSeries(p.name), next = { name: p.name, server: d.server, kind: d.session_kind, game: d.game, start: d.session_start_unix, series: d.series, arrived: Date.now() };
   return {
@@ -69,17 +100,17 @@ async function feedLive() {
   applyLiveData(f, d);
 }
 function liveStats(s, play = false) {
-  const list = (k) => (s[k] || []).filter(isNum), sum = (k) => list(k).reduce((a, b) => a + b, 0), now = (k) => list(k).at(-1);
+  const list = (k) => (s[k] || []).filter(isNum), sum = (k) => list(k).length ? list(k).reduce((a, b) => a + b, 0) : null, now = (k) => s[k]?.at(-1);
   const t = s.t || [], span = t.length ? t.at(-1) - t[0] + 1 : 0, shown = `In the last ${span < 60 ? `${span}s` : dur(span / 60)}`, fps = list("fps");
   return stats([["FPS", f0(now("fps")), "", fps.length ? `Average ${f0(sum("fps") / fps.length)}` : ""], ["PC latency", f1(now("pm_pc_latency_ms")), "ms"],
     ["GPU hotspot", f0(now("gpu_hotspot")), "°C", `CPU ${unit(f0(now("cpu_temp")), "°C")}`],
-    ...(play ? [] : [["Lag spikes", f0(sum("spike")), "", shown], ["Lost packets", f0(sum("lost_packets")), "", shown]])]);
+    ...(play ? [] : [["Lag spikes", f0(list("max_rx_gap_ms").length ? sum("spike") : null), "", list("max_rx_gap_ms").length ? shown : "Not recorded"], ["Lost packets", f0(sum("lost_packets")), "", list("lost_packets").length ? shown : "Not recorded"]])]);
 }
 function drawFeed(changed = true) {
   const f = feed, quiet = Math.round((Date.now() - f.arrived) / 1000);
   document.getElementById("live-state").innerHTML = quiet > 10 ? `Waiting for data from ${esc(f.name)}. Last update ${quiet}s ago.` : `<span class="rating smooth">Live from ${esc(f.name)}</span>`;
   if (!changed) return;
-  const s = f.series, panels = timePanels(s, { play: f.kind === "play", anySpikes: true, anyLost: true }), shape = panels.map(([title, , series]) => title + series.map((l) => l.name)).join();
+  const s = f.series, panels = timePanels(s, { play: f.kind === "play", anySpikes: (s.max_rx_gap_ms || []).some(isNum), anyLost: (s.lost_packets || []).some(isNum) }), shape = panels.map(([title, , series]) => title + series.map((l) => l.name)).join();
   if (f.shape !== shape) { // a metric appeared or went away
     (f.charts || []).forEach(dropChart);
     f.el.innerHTML = `<div id="live-stats"></div>${panelGrid(panels)}`;

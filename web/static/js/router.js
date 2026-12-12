@@ -2,7 +2,7 @@
 // Turns the address into a page, and starts everything once the page has loaded.
 
 // ---------- router ----------
-const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, servers: viewNetwork, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp, finals: viewFinals };
+const VIEWS = { gpu: (args) => viewHardware("gpu", args), cpu: (args) => viewHardware("cpu", args), metrics: ([group, ...args]) => viewHardware(group === "network" ? "network" : "gpu", args), overview: viewOverview, live: viewLive, session: viewSession, sessions: ([tab]) => viewRecordings(tab === "matches" ? "match" : tab === "play" ? "play" : ""), matches: () => viewRecordings("match"), play: () => viewRecordings("play"), match: viewMatch, games: viewGames, benchmarks: viewBenchmarks, servers: viewNetwork, network: viewNetwork, server: viewServer, compare: viewCompare, pcs: viewPcs, updates: viewUpdates, settings: viewUpdates, help: viewHelp, finals: viewFinals };
 const MOVED = { drivers: "#/compare/driver", profiles: "#/compare/profile" };
 function parseHash(hash) {
   const [page, ...args] = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
@@ -11,6 +11,7 @@ function parseHash(hash) {
 const currentPage = () => parseHash(location.hash).page;
 let visit = 0;
 async function route({ keepScroll = false } = {}) {
+  dismissConfirmation?.();
   const mine = ++visit, { page, args } = parseHash(location.hash), app = document.getElementById("app");
   void watchLive();
   if (!Object.hasOwn(VIEWS, page)) { location.replace(Object.hasOwn(MOVED, page) ? MOVED[page] : "#/"); return; }
@@ -21,6 +22,7 @@ async function route({ keepScroll = false } = {}) {
     view = { title: "Error", html: `<div class="note" role="alert"><p><b>This page couldn’t load.</b></p><p>${esc(e.message)}</p><p><button type="button" class="btn" id="retry">Try again</button></p></div>`, mount() { document.getElementById("retry").onclick = () => refresh(); } };
   }
   if (mine !== visit) return; // a newer navigation owns the page
+  pendingLiveRefresh = false;
   charts.slice().forEach(dropChart);
   const focused = keepScroll && document.activeElement?.id;
   document.title = `${view.title} · PlayScope`;

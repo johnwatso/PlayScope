@@ -127,12 +127,12 @@ const entityName = (by, name) => (by === "version" && name === NO_VERSION ? "Ver
 const usedDates = (r) => (day(r.first) === day(r.last) ? day(r.first) : `${day(r.first)} – ${day(r.last)}`);
 const checked = (r, prefix) => (r[`${prefix}_observed_seconds`] < 1 ? "less than 1 second" : dur(r[`${prefix}_observed_seconds`] / 60));
 /** Why a value is missing, or how it was measured. */
-function metricTip(m, r) {
-  if (m.k === "stutter_per_hour") return isNum(r[m.k]) ? `Unusually slow frames, counted one by one over ${checked(r, "stutter")} of checked time in ${plural(r.stutter_matches, "recording")}. Separate from network lag spikes.`
+function metricTip(m, r, matched = false) {
+  if (m.k === "stutter_per_hour") return isNum(r[m.k]) ? `Unusually slow frames, counted one by one${r.stutter_observed_seconds != null ? ` over ${checked(r, "stutter")} of checked time in ${plural(r.stutter_matches, "recording")}` : matched ? " across matched recordings" : ""}. Separate from network lag spikes.`
     : "Not recorded: these recordings were made before the Windows app counted stutters frame by frame.";
-  if (m.k === "slow_seconds_per_hour") return isNum(r[m.k]) ? `Estimated from each second’s longest frame, over ${checked(r, "slow_seconds")} in ${plural(r.slow_seconds_matches, "older recording")}. Can’t count single stutters, so it isn’t mixed with stutter counts.`
+  if (m.k === "slow_seconds_per_hour") return isNum(r[m.k]) ? `Estimated from each second’s longest frame${r.slow_seconds_observed_seconds != null ? `, over ${checked(r, "slow_seconds")} in ${plural(r.slow_seconds_matches, "older recording")}` : matched ? " across matched recordings" : ""}. Can’t count single stutters, so it isn’t mixed with stutter counts.`
     : "Only estimated for older recordings without frame-by-frame stutter counts.";
-  return isNum(r[m.k]) ? `Average over ${dur(r.minutes)} played, weighted by recording length.` : "Not recorded for these recordings.";
+  return isNum(r[m.k]) ? matched ? "Like-for-like average, weighted by the time both sides played under each shared set of conditions." : `Average over ${dur(r.minutes)} played, weighted by recording length.` : "Not recorded for these recordings.";
 }
 
 async function viewCompare([by = "driver", game]) {
@@ -173,12 +173,23 @@ async function viewCompare([by = "driver", game]) {
       };
       document.querySelectorAll("[data-all]").forEach((b) => b.onclick = () => { state.compareAll = b.dataset.all === "true" ? pair : ""; refresh(); });
       document.querySelectorAll("#c-bar button").forEach((b) => b.onclick = () => { state.compareBar = b.dataset.v; drawBars(by, sel, other, rows); });
+      const caveatLink = document.querySelector(".cmp-star");
+      if (caveatLink) caveatLink.onclick = showCompareCaveat;
       if (sel) drawBars(by, sel, other, rows);
       if (sel && sel.trend.length > 1) recordingChart("c-trend", sel, other);
       const table = document.getElementById("rows");
       if (table) dataTable(table, { rows, key: "first", asc: true, cols: allColumns(by, base) });
     },
   };
+}
+/** Keep this in-page link out of the hash router, while moving keyboard focus to its explanation. */
+function showCompareCaveat(e) {
+  e.preventDefault();
+  const caveat = document.getElementById("cmp-caveat");
+  if (!caveat) return;
+  caveat.tabIndex = -1;
+  caveat.focus({ preventScroll: true });
+  caveat.scrollIntoView({ block: "nearest" });
 }
 
 function compareTabs(by) {
@@ -225,15 +236,21 @@ function overview(by, sel, cmp, rows) {
   const title = rows.length > 1
     ? `<label class="cmp-pick"><span class="sr">Show ${noun}</span><select id="c-sel">${options(rows.map((r) => [r.name, `${word} ${entityName(by, r.name)}`]), sel.name)}</select></label>`
     : `<h2>${by === "version" && sel.name === NO_VERSION ? "" : `${word} `}${esc(name)}</h2>`;
+  const matched = Boolean(cmp && !cmp.all && cmp.pairs.length > 0);
+  const shown = matched ? cmp.sel : sel;
+  const subset = matched && cmp.sel.count < sel.count;
   const chip = (m) => (cmp && (cmp.pairs.length || cmp.all) ? changeChip(m, cmp) : "");
+  const scope = matched
+    ? `Matched ${plural(cmp.sel.count, "recording")} (${dur(cmp.sel.minutes)})${subset ? ` of ${f0(sel.count)} total` : ""} · Overall: ${usedDates(sel)}${pcs ? ` · ${pcs}` : ""}`
+    : `${plural(sel.count, "recording")} · ${dur(sel.minutes)} played · ${usedDates(sel)}${pcs ? ` · ${pcs}` : ""}`;
   return `<section class="panel cmp-main" aria-label="${esc(`${word} ${name}`)}">
     <div class="cmp-head">
       <span class="cmp-icon">${icon(ic)}</span>
-      <div class="cmp-title">${title}<p>${plural(sel.count, "recording")} · ${dur(sel.minutes)} played · ${usedDates(sel)}${pcs ? ` · ${pcs}` : ""}</p></div>
+      <div class="cmp-title">${title}<p>${scope}</p></div>
       ${displaySummary(sel.displays)}
     </div>
-    <dl class="kpis">${PRIMARY.map((m) => `<div class="kpi tone-${m.tone}"><dt>${m.label}</dt><dd><span class="kpi-value" tabindex="0" data-tip="${esc(metricTip(m, sel))}">${isNum(sel[m.k]) ? m.f(sel[m.k]) : "–"}${m.u && isNum(sel[m.k]) ? `<small>${m.u}</small>` : ""}</span>${chip(m)}</dd></div>`).join("")}</dl>
-    <dl class="kpis minor">${SECONDARY.map((m) => `<div>${icon(m.icon)}<dt>${m.label}${m.estimate ? ` <span class="muted">(est.)</span>` : ""}</dt><dd tabindex="0" data-tip="${esc(metricTip(m, sel))}">${value(m, sel)}</dd></div>`).join("")}</dl>
+    <dl class="kpis">${PRIMARY.map((m) => `<div class="kpi tone-${m.tone}"><dt>${m.label}</dt><dd><span class="kpi-value" tabindex="0" data-tip="${esc(metricTip(m, shown, matched))}">${isNum(shown[m.k]) ? m.f(shown[m.k]) : "–"}${m.u && isNum(shown[m.k]) ? `<small>${m.u}</small>` : ""}</span>${chip(m)}${matched && isNum(sel[m.k]) ? `<span class="kpi-overall">Overall: ${value(m, sel)}</span>` : ""}</dd></div>`).join("")}</dl>
+    <dl class="kpis minor">${SECONDARY.map((m) => `<div>${icon(m.icon)}<dt>${m.label}${m.estimate ? ` <span class="muted">(est.)</span>` : ""}</dt><dd tabindex="0" data-tip="${esc(metricTip(m, shown, matched))}">${value(m, shown)}</dd></div>`).join("")}</dl>
     <div class="cmp-chart">
       <div class="cmp-chart-head"><h3>FPS by recording</h3><span class="muted small">${sel.trend.length > 1 ? `Each point is one recording${cmp ? `, with ${esc(entityName(by, cmp.base.name))} for reference` : ""}` : ""}</span></div>
       ${sel.trend.length > 1 ? `<div class="chart" id="c-trend" role="img" aria-label="${esc(`Average FPS and 1% low for each recording with ${word} ${name}`)}"></div>`
@@ -354,8 +371,8 @@ function drawBars(by, sel, base, rows) {
 }
 /** One point per recording, on the dates they were played: never joined into one long session. */
 function recordingChart(id, sel, base) {
-  const dots = { showSymbol: true, symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: undefined };
-  const points = (r, i) => r.trend.map((t, n) => [t[0] * 1000, t[i], n]);
+  const dots = { showSymbol: true, symbolSize: 6, smooth: false, sampling: undefined };
+  const points = (r, i) => r.trend.map((t, n) => [t[0] * 1000, t[i], n]).sort((a, b) => a[0] - b[0]);
   const series = [line("Average FPS", points(sel, 1), 0, dots), line("1% low", points(sel, 2), 1, dots)];
   if (base) series.push(line(`${base.name}, average`, points(base, 1), 9, { ...dots, symbolSize: 5, lineStyle: { width: 1.5, type: "dashed", color: INK.muted }, itemStyle: { color: INK.muted, borderColor: INK.panel, borderWidth: 1.5 } }));
   const sources = [sel, sel, base];
