@@ -2,11 +2,9 @@
 //   rustc --test src/week.rs -o /tmp/week && /tmp/week
 
 /// A gap this long between packets from the server = a stall the game shows as loss.
-/// End-of-round / killcam screens drop to ~15 Hz (steady ~65 ms gaps, under 50 pkt/s), so those only
-/// count when the gap is long enough to be a real stall.
-// ponytail: fixed thresholds from COD on Vultr (~63 pkt/s); a game with a different tick rate may need its own.
-pub fn is_stall(rx: u64, gap_ms: u64) -> bool {
-    gap_ms >= 50 && (rx >= 50 || gap_ms >= 90)
+/// Matches the dashboard's 150 ms lag-spike floor so routine jitter and 15-30 Hz lulls don't turn matches yellow.
+pub fn is_stall(_rx: u64, gap_ms: u64) -> bool {
+    gap_ms >= 150
 }
 
 pub struct Match {
@@ -72,7 +70,7 @@ impl Match {
             let normal = |x: u64, tol: u64| x + tol >= exp && x <= exp + tol;
             if self.skip {
                 self.skip = false;
-            } else if mid_gap >= 50 && normal(before, 2) && normal(rx, 3) {
+            } else if mid_gap >= 100 && normal(before, 2) && normal(rx, 3) {
                 let short = (2 * exp) as i64 - mid as i64 - next as i64;
                 if short >= 3 && short <= exp as i64 / 3 {
                     self.loss_events += 1;
@@ -266,18 +264,18 @@ mod tests {
 
     #[test]
     fn stall_rules() {
-        assert!(is_stall(63, 128)); // the 15:24:20 stall
-        assert!(is_stall(59, 85));
+        assert!(is_stall(63, 180));
+        assert!(is_stall(42, 150));
+        assert!(!is_stall(63, 149));
         assert!(!is_stall(63, 32)); // one late packet: not a stall
         assert!(!is_stall(23, 65)); // killcam ~15 Hz
-        assert!(is_stall(42, 120)); // real stall during a low-count second
     }
 
     #[test]
     fn match_row() {
         let mut m = Match::new("2026-11-21 15:28:00".into(), "Modern Warfare 4", "108.61.213.101:44998".into());
-        for (rx, gap) in [(63, 20), (59, 85), (63, 19), (63, 128), (23, 65), (63, 20)] { m.add(rx, gap) }
-        assert_eq!(m.row(), "2026-11-21 15:28:00,Modern Warfare 4,108.61.213.101:44998,0.1,2,128,1,4");
+        for (rx, gap) in [(63, 20), (59, 155), (63, 19), (63, 180), (23, 65), (63, 20)] { m.add(rx, gap) }
+        assert_eq!(m.row(), "2026-11-21 15:28:00,Modern Warfare 4,108.61.213.101:44998,0.1,2,180,1,4");
     }
 
     fn finals(secs: &[(u64, u64)]) -> Match {
@@ -289,11 +287,11 @@ mod tests {
 
     #[test]
     fn lost_vs_late() {
-        // 15:57 OCE: 240 ms gaps, 6 packets never arrive -> loss
-        let m = finals(&[(30, 34), (24, 245), (30, 34), (30, 34), (23, 67), (30, 34), (30, 34)]);
+        // 15:57 OCE: 240 ms and 120 ms gaps, packets never arrive -> loss
+        let m = finals(&[(30, 34), (24, 245), (30, 34), (30, 34), (23, 120), (30, 34), (30, 34)]);
         assert_eq!((m.loss_events, m.lost), (2, 13));
-        // 20:54 OCE: 143 ms gap but the full 30 still arrive -> late, not lost
-        let m = finals(&[(31, 34), (30, 143), (32, 34), (30, 100), (29, 34), (31, 34)]);
+        // 20:54 OCE: 180 ms and 160 ms gaps but the full 30 still arrive -> late, not lost
+        let m = finals(&[(31, 34), (30, 180), (32, 34), (30, 160), (29, 34), (31, 34)]);
         assert_eq!((m.loss_events, m.stalls), (0, 2));
         // COD end of match 23:22:31: normal, a dip, then the rate falls away -> not loss
         let mut m = Match::new("t".into(), "MW4", "s".into());

@@ -12,7 +12,7 @@ const state = {
   kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), gameMarks: stored("gameMarks", "icons"), liveSpan: stored("liveSpan", "10"), showNotes: stored("showNotes", "off") === "on",
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
   benchTest: "",
-  compare: { game: "", profile: "", gpu_driver: "", display_config: "", version: "" }, baseline: {}, selected: {}, compareBar: "fps_avg", compareAll: "", refineOpen: false,
+  compare: { game: "", profile: "", gpu_driver: "", display_config: "", version: "", arena: "", mode: "" }, baseline: {}, selected: {}, compareBar: "fps_avg", compareAll: "", refineOpen: false,
   pcs: [], live: [], connect: {},
 };
 

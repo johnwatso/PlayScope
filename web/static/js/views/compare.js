@@ -200,7 +200,7 @@ const notRecorded = (dim, v) => (dim === "display_config" && v === "Not recorded
 const listText = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 /** The game, and the hand-set filters behind Refine: matching already holds these the same, so they are rarely needed. */
 function compareFilters(d, by, held, art, active) {
-  const labels = { profile: ["Tuning profile", "sliders", "All profiles"], gpu_driver: ["Driver", "driver", "All drivers"], display_config: ["Output configuration", "monitor", "All configurations"], version: ["Game version", "games", "All versions"] };
+  const labels = { profile: ["Tuning profile", "sliders", "All profiles"], gpu_driver: ["Driver", "driver", "All drivers"], display_config: ["Output configuration", "monitor", "All configurations"], version: ["Game version", "games", "All versions"], arena: ["Arena", "games", "All arenas"], mode: ["Mode", "sliders", "All modes"] };
   // Two configurations can read the same in short form (240 Hz and 239.96 Hz); those keep their full description.
   const short = (v) => displayText(d.displays?.[v]), counts = {};
   d.options.display_config?.forEach((v) => { counts[short(v)] = (counts[short(v)] || 0) + 1; });

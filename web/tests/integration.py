@@ -11,6 +11,7 @@ from pathlib import Path
 os.environ["DEFAULT_PC_NAME"] = "Lumi"
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import server
+server.RECORDED_CACHE_TTL = 0  # integration writes directly to InfluxDB between requests
 
 now = int(time.time())
 start = now - 3600

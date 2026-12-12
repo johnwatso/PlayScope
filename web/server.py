@@ -644,8 +644,20 @@ def contexts(ms: list[dict], by: str) -> list[dict]:
 def comparison_data(ms: list[dict], by: str, params: dict) -> dict:
     """Matches grouped by driver, tuning profile, PC or game version, each split into like-for-like parts."""
     key = COMPARE[by]
-    ms = [{**m, "display_config": display.config(m), "version": m.get("version") or NO_VERSION} for m in ms]
+    finals_meta: dict = {}
+    if FINALS.info().get("on"):
+        finals_ms = [m for m in ms if finals.is_finals(m)]
+        if finals_ms:
+            for row in finals.pair(finals_ms, FINALS.matches()):
+                if row.get("round"):
+                    r, fm = row["round"], row["match"]
+                    finals_meta[row["recording"]["id"]] = (r["map"], r["mode"] or fm["mode"])
+    ms = [{**m, "display_config": display.config(m), "version": m.get("version") or NO_VERSION,
+           **({"arena": finals_meta[m["id"]][0], "mode": finals_meta[m["id"]][1]} if m.get("id") in finals_meta else {})} for m in ms]
     fields = [f for f in HELD if f != key]
+    for extra in ("arena", "mode"):
+        if any(m.get(extra) for m in ms):
+            fields.append(extra)
     # Keep option lists independent of selected filters so a filter is always reversible.
     options = {field: sorted({str(m.get(field) or "") for m in ms}) for field in fields}
     selected = {field: params.get(field, [""])[0] for field in fields}

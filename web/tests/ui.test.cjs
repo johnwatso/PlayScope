@@ -504,3 +504,13 @@ test('Matches table and timeline include ping for online matches and omit it for
   assert.ok(run('timePanels({ t: [1, 2], ping_ms: [22, null] }, {}).some(([title]) => title === "Ping (ms)")'));
   assert.ok(!run('timePanels({ t: [1, 2], ping_ms: [22, null] }, { play: true }).some(([title]) => title === "Ping (ms)")'));
 });
+
+test('Fan curve insights highlight high hotspot headroom, large deltas, and balanced thermals', () => {
+  assert.equal(run('fanCurveAnalysis("gpu", [{ minutes: 10, gpu_hotspot_max: 80 }])'), '');
+  const hot = run('fanCurveAnalysis("gpu", [{ minutes: 10, gpu_temp_avg: 65, gpu_hotspot_avg: 90, gpu_hotspot_max: 98, gpu_fan_rpm_avg: 1500, gpu_fan_rpm_max: 1900, gpu_fan_pct_max: 65 }])');
+  assert.ok(hot.includes('Fan curve insights') && hot.includes('98°C') && hot.includes('Fan Control'));
+  const balanced = run('fanCurveAnalysis("gpu", [{ minutes: 10, gpu_temp_avg: 65, gpu_hotspot_avg: 78, gpu_hotspot_max: 82, gpu_fan_rpm_avg: 1400, gpu_fan_rpm_max: 1650 }])');
+  assert.ok(balanced.includes('well balanced'));
+  const cpu = run('fanCurveAnalysis("cpu", [{ minutes: 10, cpu_temp_avg: 68, cpu_temp_max: 70, fan_1_name: "Board / CPU Fan", fan_1_rpm_avg: 1600, fan_1_rpm_max: 1700 }])');
+  assert.ok(cpu.includes('quieter curve'));
+});

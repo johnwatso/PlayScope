@@ -103,6 +103,65 @@ function sparkPoints(values) {
     return part.length ? part.reduce((a, b) => a + b, 0) / part.length : null;
   });
 }
+/** Analyses GPU or CPU temperatures alongside fan speeds across recordings and suggests fan curve improvements. */
+function fanCurveAnalysis(group, rows) {
+  if ((group !== "gpu" && group !== "cpu") || !rows.length) return "";
+  const wAvg = (k) => {
+    const timed = rows.filter((r) => isNum(r[k]) && (r.minutes || 0) > 0);
+    if (timed.length) return timed.reduce((s, r) => s + r[k] * r.minutes, 0) / timed.reduce((s, r) => s + r.minutes, 0);
+    const plain = rows.filter((r) => isNum(r[k]));
+    return plain.length ? plain.reduce((s, r) => s + r[k], 0) / plain.length : null;
+  };
+  const peak = (k) => {
+    const vals = rows.map((r) => r[k]).filter(isNum);
+    return vals.length ? Math.max(...vals) : null;
+  };
+  const notes = [];
+  if (group === "gpu") {
+    const hotAvg = wAvg("gpu_hotspot_avg"), hotMax = peak("gpu_hotspot_max"), coreAvg = wAvg("gpu_temp_avg");
+    const rpmAvg = wAvg("gpu_fan_rpm_avg"), rpmMax = peak("gpu_fan_rpm_max"), pctMax = peak("gpu_fan_pct_max");
+    if (!isNum(rpmAvg) || (!isNum(hotMax) && !isNum(coreAvg))) return "";
+    if (isNum(hotMax) && hotMax >= 95 && ((isNum(pctMax) && pctMax < 85) || (!isNum(pctMax) && isNum(rpmMax) && rpmMax < 2200))) {
+      const cap = isNum(pctMax) ? `${f0(pctMax)}%` : `${f0(rpmMax)} rpm`;
+      notes.push(["warn", `GPU hotspot peaked at ${f0(hotMax)}°C while the fan stayed at or below ${cap}. Raising the top of your fan curve above 80°C should pull peaks down.`]);
+    }
+    if (isNum(hotAvg) && isNum(coreAvg) && hotAvg - coreAvg >= 22) {
+      notes.push(["info", `Hotspot averaged ${f0(hotAvg - coreAvg)}°C above GPU core (${f0(hotAvg)}°C vs ${f0(coreAvg)}°C). In Fan Control, driving the curve from Hotspot (or a Core + Hotspot mix) reacts faster than core temperature alone.`]);
+    }
+    if (isNum(rpmMax) && rpmMax - rpmAvg >= 900 && (!isNum(hotAvg) || hotAvg < 82)) {
+      notes.push(["info", `GPU fan swung by ${f0(rpmMax - rpmAvg)} rpm (avg ${f0(rpmAvg)}, peak ${f0(rpmMax)} rpm) while average hotspot stayed at ${f0(hotAvg)}°C. Adding 3–5°C hysteresis or a gentler mid-range slope in Fan Control can reduce audible ramping.`]);
+    }
+    if (isNum(hotMax) && hotMax < 78 && rpmAvg >= 1800) {
+      notes.push(["good", `GPU hotspot stayed cool (peak ${f0(hotMax)}°C) with the fan averaging ${f0(rpmAvg)} rpm. You likely have room to lower the curve for quieter play.`]);
+    }
+    if (!notes.length) {
+      notes.push(["good", `GPU thermals (peak ${isNum(hotMax) ? `${f0(hotMax)}°C hotspot` : `${f0(coreAvg)}°C core`}) and fan speed (avg ${f0(rpmAvg)} rpm) look well balanced across these recordings.`]);
+    }
+  } else {
+    const cpuAvg = wAvg("cpu_temp_avg"), cpuMax = peak("cpu_temp_max");
+    const headers = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({
+      i, name: rows.find((r) => r[`fan_${i}_name`])?.[`fan_${i}_name`] || `Fan ${i}`,
+      avg: wAvg(`fan_${i}_rpm_avg`), max: peak(`fan_${i}_rpm_max`),
+    })).filter((h) => isNum(h.avg) && h.avg > 0);
+    const fan = headers.find((h) => /\bcpu\b/i.test(h.name)) || headers.sort((a, b) => b.avg - a.avg)[0];
+    if (!fan || (!isNum(cpuMax) && !isNum(cpuAvg))) return "";
+    const label = shortFan(fan.name);
+    if (isNum(cpuMax) && cpuMax >= 88 && isNum(fan.max) && fan.max < 1800) {
+      notes.push(["warn", `CPU peaked at ${f0(cpuMax)}°C while ${label} topped out at ${f0(fan.max)} rpm. Raising the upper curve above 75°C can give more thermal headroom.`]);
+    }
+    if (isNum(fan.max) && fan.max - fan.avg >= 600 && (!isNum(cpuAvg) || cpuAvg < 76)) {
+      notes.push(["info", `${label} swung by ${f0(fan.max - fan.avg)} rpm (avg ${f0(fan.avg)}, peak ${f0(fan.max)} rpm) even though average CPU temp was ${f0(cpuAvg)}°C. Adding hysteresis or response delay in Fan Control helps smooth out short CPU boost spikes.`]);
+    }
+    if (isNum(cpuMax) && cpuMax < 72 && fan.avg >= 1400) {
+      notes.push(["good", `CPU stayed cool (peak ${f0(cpuMax)}°C) with ${label} averaging ${f0(fan.avg)} rpm. You likely have room to run a quieter curve.`]);
+    }
+    if (!notes.length) {
+      notes.push(["good", `CPU thermals (peak ${isNum(cpuMax) ? `${f0(cpuMax)}°C` : `${f0(cpuAvg)}°C`}) and ${label} (avg ${f0(fan.avg)} rpm) look well balanced across these recordings.`]);
+    }
+  }
+  return `<section class="panel section insights"><h2>Fan curve insights</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul>
+    <p class="muted small">Worked out from recorded temperatures and fan speeds across the selected recordings.</p></section>`;
+}
 let hardwareFeed = null;
 async function viewHardware(group, [wanted, source = ""] = []) {
   // Recordings don't change once saved, and switching metric never fetches anything.
@@ -215,6 +274,7 @@ async function viewHardware(group, [wanted, source = ""] = []) {
       <div class="hardware-controls"><label>Readings<select id="hardware-source">${options(choices, source)}</select></label>${metric ? `<label>Metric<select id="hardware-metric">${options(metrics.map((m) => [m.key, `${m.label}${m.unit ? ` (${m.unit})` : ""}`]), metric.key)}</select></label>` : ""}${livePc !== null ? `<label>Time shown<select id="hardware-span">${options(LIVE_SPANS, state.liveSpan)}</select></label>` : ""}</div>
       <p class="muted small" id="hardware-status">${livePc !== null ? (liveData ? `Live from ${esc(livePc)} · ` : `${esc(livePc)} isn’t recording. Waiting for data. `) : ""}${note}</p>
       <div class="chart" id="hardware-chart" role="img" aria-label="${esc(metric?.label || title)} over time"></div><p class="empty" id="hardware-empty" hidden></p></section>
+      ${!series ? fanCurveAnalysis(group, selectedRows) : ""}
       ${rest.length ? `<h2 class="hardware-heading">${headlines.length ? "More" : "All"} ${group === "network" ? "connection" : title} metrics</h2><p class="muted small">${series ? "Averages and peaks within the chart’s time window." : "Averages are weighted by recorded play time; peaks are the highest recorded value; stutter counts are totals."} Choose one to see its graph.</p>
       <div id="hardware-readings">${restCards()}</div>` : ""}${group === "network" ? '<p><a href="#/network">Connection analysis →</a></p>' : ""}`,
     mount() {
