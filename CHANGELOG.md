@@ -24,6 +24,9 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📊 Dashboard
 
 - Line charts across the dashboard now use smoother curves, soft gradient fills on single-series graphs, solid dark-ringed point markers, and cleaner gridlines, and adapt their height, stroke width, axis spacing and point density to stay readable on phones.
+- Match and Live line charts now use semantic metric colours matching the summary cards, and the **Frame rate** chart marks lag spikes, PC freezes and frame stutters along the timeline.
+- Creating an upload token in **Settings** now includes a one-click **Connect this PC** link and **Copy invite link** button pointed at `/api/ingest`.
+- Match detail pages for THE FINALS now show the paired arena and mode in the page header when `finals.id` is enabled.
 - The **Notes and tags** section on match and play session pages is now off by default and can be toggled on or off from **Settings**.
 
 ### 📼 Recording Manager

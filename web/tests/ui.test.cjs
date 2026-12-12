@@ -488,3 +488,12 @@ test('Notes and tags panel is off by default and controlled by the Settings togg
   assert.ok(run('notesPanel()').includes('checked'));
   run('state.showNotes = false');
 });
+
+test('FPS timeline marks lag spikes, PC freezes and frame stutters, omitting network spikes for play sessions', () => {
+  const m = json('fpsEventMarkers([1000, 2000, 3000], { spike: [true, false, false], pc_freeze: [false, true, false], stutter_count: [0, 0, 2] }, false)');
+  assert.equal(m.markLine.data.length, 3);
+  assert.ok(m.sub.includes('lag spikes') && m.sub.includes('PC freezes') && m.sub.includes('frame stutters'));
+  const play = json('fpsEventMarkers([1000, 2000, 3000], { spike: [true, false, false], pc_freeze: [false, false, false], stutter_count: [0, 0, 1] }, true)');
+  assert.equal(play.markLine.data.length, 1);
+  assert.ok(!play.sub.includes('lag spikes') && play.sub.includes('frame stutters'));
+});

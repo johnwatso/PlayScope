@@ -185,22 +185,47 @@ function pcFacts(m) {
     ["PlayScope app version", m.collector_version], ["Sensor read time, average / max", pair(m.sensor_poll_ms_avg, m.sensor_poll_ms_max, f1, " ms")]]);
 }
 
+/** Subtle vertical markers on the FPS chart where lag spikes, PC freezes, or frame stutters occurred. */
+function fpsEventMarkers(t, s, play) {
+  const spikes = [], freezes = [], stutters = [];
+  for (let i = 0; i < t.length; i++) {
+    if (s.pc_freeze?.[i]) freezes.push(t[i]);
+    else if (!play && s.spike?.[i]) spikes.push(t[i]);
+    else if ((s.stutter_count?.[i] || 0) > 0) stutters.push(t[i]);
+  }
+  // Cap evenly so a very rough match doesn't turn the FPS chart into a solid curtain of lines.
+  const cap = (arr, limit) => arr.length <= limit ? arr : Array.from({ length: limit }, (_, i) => arr[Math.floor((i * arr.length) / limit)]);
+  const data = [
+    ...cap(freezes, 12).map((x) => ({ xAxis: x, lineStyle: { color: toneColor("lost"), type: "solid", width: 1.25, opacity: 0.55 } })),
+    ...cap(spikes, 16).map((x) => ({ xAxis: x, lineStyle: { color: toneColor("spike"), type: "dashed", width: 1, opacity: 0.45 } })),
+    ...cap(stutters, 16).map((x) => ({ xAxis: x, lineStyle: { color: toneColor("consistency"), type: "dotted", width: 1, opacity: 0.45 } })),
+  ];
+  const kinds = [
+    spikes.length ? "dashed lines mark lag spikes" : "",
+    freezes.length ? "solid red lines mark PC freezes" : "",
+    stutters.length ? "dotted lines mark frame stutters" : "",
+  ].filter(Boolean);
+  const sub = kinds.length ? `${kinds[0][0].toUpperCase()}${kinds[0].slice(1)}${kinds.length > 1 ? `; ${kinds.slice(1).join("; ")}` : ""}.` : "";
+  return { markLine: data.length ? { silent: true, symbol: "none", label: { show: false }, data } : undefined, sub };
+}
+
 /** The per-second charts, for a finished match or one in progress. Each is [title, what it shows, series, options]. */
 function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, play = false }) {
   const t = (s.t || []).map((x) => x * 1000);
   const has = (k) => (s[k] || []).some(isNum);
   const col = (k) => (s[k] || []).map((v, i) => [t[i], isNum(v) ? v : null]);
-  const lines = (list) => list.filter(([, k]) => has(k)).map(([name, k, slot]) => line(name, col(k), slot));
+  const lines = (list) => list.filter(([, k]) => has(k)).map(([name, k, slot, o]) => line(name, col(k), slot, o));
   const display = has("pm_display_latency") ? ["Display latency", "pm_display_latency", 1] : ["Until displayed", "pm_until_displayed_ms", 1];
   // The height of a bar is how long updates stopped for. Seconds without one stay empty.
   const gaps = (kind) => t.map((x, i) => [x, s[kind]?.[i] ? s.max_rx_gap_ms?.[i] ?? null : null]);
   const froze = (s.pc_freeze || []).some(Boolean);
+  const fpsMarks = fpsEventMarkers(t, s, play);
   return [
-    ["Frame rate (fps)", "", lines([["FPS", "fps", 0]]), { wide: true }],
+    ["Frame rate (fps)", fpsMarks.sub, has("fps") ? [line("FPS", col("fps"), 0, { tone: "fps", markLine: fpsMarks.markLine })] : [], { wide: true }],
     ["Lag spikes (ms)", `Each bar is a moment the game server went quiet. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
       anySpikes || froze ? [bar("Server quiet for", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
     ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
-    ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", has("max_frametime_ms") ? [line("Longest frame", col("max_frametime_ms"), 0, { sampling: "max", smooth: 0.2 })] : [], { digits: 1, fromZero: true }],
+    ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", has("max_frametime_ms") ? [line("Longest frame", col("max_frametime_ms"), 0, { tone: "spike", sampling: "max", smooth: 0.2 })] : [], { digits: 1, fromZero: true }],
     ["Frame stutters each second", "Each unusually slow frame counts once; possible causes use busy-time changes in the same frame.",
       has("stutter_count") ? [["Likely GPU", "stutter_gpu", 0], ["Likely CPU / game", "stutter_cpu", 1], ["Cause unclear", "stutter_unclear", 3]]
         .filter(([, k]) => has(k)).map(([name, k, slot]) => bar(name, col(k), slot, { stack: "stutters" })) : [], { fromZero: true }],
@@ -208,15 +233,15 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
       has("slow_second_estimate") ? [bar("Slow second", col("slow_second_estimate"), 3)] : [], { fromZero: true }],
     ["Latency (ms)", "", lines([["PC latency", "pm_pc_latency_ms", 0], display, ["Render to present", "pm_render_present_latency_ms", 2], ["GPU latency", "pm_gpu_latency_ms", 3]]), { digits: 1 }],
     ["Temperature (°C)", "", lines([["GPU core", "gpu_temp", 0], ["CPU", "cpu_temp", 1], ["GPU hotspot", "gpu_hotspot", 3]]), {}],
-    ["Power (W)", "", lines([["GPU", "gpu_power", 0], ["CPU", "cpu_power", 1]]), { fromZero: true }],
+    ["Power (W)", "", lines([["GPU", "gpu_power", 0, { tone: "power" }], ["CPU", "cpu_power", 1]]), { fromZero: true }],
     ["Load (%)", "", lines([["GPU", "gpu_load", 0], ["CPU", "cpu_load", 1]]), { fromZero: true }],
-    ["Clock speed (MHz)", "", lines([["GPU", "gpu_clock", 0], ["CPU, effective", "cpu_clock_eff", 1]]), {}],
-    ["GPU voltage (V)", "", lines([["GPU voltage", "gpu_voltage", 0]]), { digits: 3 }],
-    ["Packets from the server (per second)", "", lines([["Packets", "rx_pps", 0]]), { fromZero: true }],
+    ["Clock speed (MHz)", "", lines([["GPU", "gpu_clock", 0, { tone: "clock" }], ["CPU, effective", "cpu_clock_eff", 1]]), {}],
+    ["GPU voltage (V)", "", lines([["GPU voltage", "gpu_voltage", 0, { tone: "power" }]]), { digits: 3 }],
+    ["Packets from the server (per second)", "", lines([["Packets", "rx_pps", 0, { tone: "latency" }]]), { fromZero: true }],
     ["Lost packets (per second)", "", anyLost ? [bar("Lost packets", col("lost_packets").map(([x, v]) => [x, v || null]), 3, { barWidth: 3 })] : [], { fromZero: true }],
     // One panel per fan group of four, so a colour is never reused within a chart.
     ...[0, 4].map((from) => ["Fans (rpm)", "", lines(fanList.slice(from, from + 4).map((i, n) => [fanName(i), `fan_${i}_rpm`, n])), {}]),
-    ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0]]), {}],
+    ["GPU fan (rpm)", "", lines([["GPU fan", "gpu_fan_rpm", 0, { tone: "clock" }]]), {}],
   ].filter(([title, , series]) => series.length && !(play && ["Lag spikes (ms)", "Packets from the server (per second)", "Lost packets (per second)"].includes(title)));
 }
 const panelGrid = (panels) => `<div class="charts">${panels.map(([title, sub, , o], i) => `<section class="panel${o.wide ? " wide" : ""}"><h3>${title}</h3>${sub ? `<p>${sub}</p>` : ""}<div class="chart" id="c-${i}"></div></section>`).join("")}</div>`;
@@ -246,7 +271,7 @@ async function viewMatch([id]) {
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: recordingsPage(m),
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [`${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],

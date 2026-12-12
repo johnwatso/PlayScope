@@ -17,10 +17,10 @@ function updateAppearance() {
   charts.slice().forEach((c) => {
     if (c.redraw) return c.redraw(); // drawn in a card's colour
     const option = c.getOption();
-    const series = option.series.map((s) => {
+    const series = option.series.map((s, i) => {
       const fill = s.itemStyle?.color, gradient = fill && typeof fill === "object" && Array.isArray(fill.colorStops);
       const slot = previous.series.indexOf(gradient ? fill.colorStops[0]?.color : fill);
-      const color = INK.series[slot] ?? INK.muted;
+      const color = c._tones?.[i] ? toneColor(c._tones[i]) : (INK.series[slot] ?? INK.muted);
       const hasArea = Boolean(s.areaStyle?.color);
       return {
         itemStyle: { color: gradient ? barFill(color) : color, ...(s.type === "line" ? { borderColor: INK.panel } : {}) },
@@ -39,18 +39,20 @@ function updateAppearance() {
   });
 }
 /** A card's colour, as the stylesheet has it for this theme. */
-const toneColor = (tone) => getComputedStyle(document.documentElement).getPropertyValue(tone === "default" ? "--accent" : `--m-${tone}`).trim() || INK.series[0];
+const toneColor = (tone) => (typeof getComputedStyle === "function" && typeof document !== "undefined" ? getComputedStyle(document.documentElement).getPropertyValue(tone === "default" ? "--accent" : `--m-${tone}`).trim() : "") || INK.series[0];
 const fade = (color, alpha) => /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(alpha * 255).toString(16).padStart(2, "0")}` : color;
 const areaFill = (color, alpha = 0.2) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
   colorStops: [{ offset: 0, color: fade(color, alpha) }, { offset: 1, color: fade(color, 0) }] });
 const line = (name, data, slot, o = {}) => {
-  const color = INK.series[slot] ?? INK.muted;
+  const { tone, ...rest } = o;
+  const color = tone ? toneColor(tone) : (INK.series[slot] ?? INK.muted);
   return {
     name, type: "line", data, showSymbol: false, symbol: "circle", symbolSize: 6, smooth: 0.4, smoothMonotone: "x", sampling: "average", connectNulls: false,
     lineStyle: { width: 1.8, cap: "round", join: "round", color },
     itemStyle: { color, borderColor: INK.panel, borderWidth: 1.25 },
     emphasis: { focus: "series", itemStyle: { borderWidth: 2 } },
-    ...o,
+    ...(tone ? { _tone: tone } : {}),
+    ...rest,
   };
 };
 const barFill = (color) => ({ type: "linear", x: 0, y: 0, x2: 0, y2: 1,
@@ -145,6 +147,7 @@ function chart(id, series, opts) {
   const maxPoints = Math.max(45, Math.round(Math.max(120, width - 56) / 6));
   const isTime = !opts?.x?.type || opts.x.type === "time";
   c._hadDots = series.map((s) => s.type === "line" && s.showSymbol === true && (!s.symbol || s.symbol === "circle"));
+  c._tones = series.map((s) => s._tone || null);
   c._raw = series.map((s) => (isTime && s.type === "line" && Array.isArray(s.data) && Array.isArray(s.data[0]) ? s.data : null));
   c._bucketMode = series.map((s) => (s.sampling === "max" ? "max" : "avg"));
   c._bucketKey = series.map((s, i) => (c._raw[i] && c._raw[i].length > maxPoints ? `0:${c._raw[i].length}:${maxPoints}` : ""));

@@ -125,7 +125,14 @@ async function viewUpdates() {
           const j = await r.json();
           if (!r.ok) throw new Error(j.error);
           box.hidden = false;
-          box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code>${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(location.origin)}/api/ingest</code></p>`;
+          const ingestUrl = `${location.origin}/api/ingest`;
+          const invite = connectLink({ url: ingestUrl, org: state.connect?.org || "home", bucket: state.connect?.bucket || "hopwatch", token: j.token }, location.hostname, location.origin);
+          box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code style="overflow-wrap:anywhere">${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(ingestUrl)}</code></p><div class="controls" style="margin-top:8px"><a class="btn" href="${esc(invite)}">Connect this PC</a><button type="button" class="btn" id="copy-invite">Copy invite link</button></div>`;
+          const copyBtn = document.getElementById("copy-invite");
+          if (copyBtn) copyBtn.onclick = async () => {
+            try { await navigator.clipboard.writeText(invite); say.textContent = "Invite link copied."; }
+            catch { say.textContent = "Couldn’t copy invite link."; }
+          };
           say.textContent = "Token created.";
           document.getElementById("token-label").value = "";
           document.getElementById("token-pc").value = "";

@@ -70,10 +70,11 @@ The first start makes up the database's password and admin token, then creates a
 
 ## Access and privacy
 
-- The dashboard has no login, and anyone on your network can open it. Don't make ports 3060 or 8086 reachable from the internet. As a safety net it refuses visitors from public addresses, but Docker sometimes hides a visitor's real address (Docker Desktop and some IPv6 setups do), so don't rely on that alone. To use it away from home, use a VPN, or a reverse proxy with HTTPS and a login. If that proxy reaches it from a public address, set `ALLOW_PUBLIC=true`.
+- By default the dashboard has no login, and anyone on your network can open it. To require a password, set `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE` in `.env` and restart the dashboard. Don't make port 8086 reachable from the internet. As a safety net the dashboard refuses visitors from public addresses unless `ALLOW_PUBLIC=true` is set (for example behind a reverse proxy or Cloudflare Tunnel with HTTPS).
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
-- Anyone who can open it can see the upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
-- The Windows app uploads over plain HTTP. Never open port 8086 to the internet; use a VPN.
+- Gaming PCs can upload through the dashboard at `/api/ingest` using per-PC or friend upload tokens created on the **Settings** page (with optional PC name pinning, revocation, and one-click `playscope://connect` invite links), so InfluxDB does not need to be exposed.
+- Anyone who can open the dashboard without a password can see the default InfluxDB upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
+- On the **Settings** page you can also toggle the **Notes and tags** panel on match and play session pages (off by default; saved notes and tags are kept when hidden).
 - The web page loads nothing from other sites. The server downloads game icons from Steam, and arena pictures from THE FINALS Wiki for [The Finals page](#the-finals), unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It contacts finals.id only after a key is saved for The Finals page. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
 Known server locations also show country flags before their names. These flags are bundled with PlayScope, including on Windows; unknown locations keep their original label without a guessed country.

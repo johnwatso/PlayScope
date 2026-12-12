@@ -12,18 +12,29 @@ Implemented on `main`, not yet in a published release.
 - ~~**Game thumbnails:** Steam artwork cached by the server for recordings, sessions, Games and Live, with a setting to disable it and initials as a fallback.~~
 - ~~**A better-looking Windows app:** one resizable window with Overview, Activity and Settings pages, which remembers its size and position.~~
 - ~~**Recording Manager:** copies gameplay recordings to a network share outside online matches, checks each copy, names them from templates and can delete them from the PC afterwards.~~
+- ~~**Proxied uploads, tokens and sign-in:** `/api/ingest` on the dashboard, per-PC/friend upload tokens with one-click invite links, HTTPS upload support in the Windows app, and optional password sign-in (`DASHBOARD_PASSWORD`).~~
+- ~~**Insights, notes and export:** "What changed" on Overview, optional Notes and tags (toggleable in Settings), hide/restore recordings, Discord summary copy, and CSV/JSON export.~~
+- ~~**Local store discovery:** Epic Games, GOG and Xbox/Game Pass install metadata discovery in the Windows collector.~~
 
 ## Planned
 
 ### Friends sending their stats to your server
 
-Friends could choose to send their matches to your dashboard from their own homes, through Cloudflare Tunnel. The tunnel could be an optional part of the Docker setup, so no router ports need opening.
+Friends can send their matches to your dashboard from their own homes through `/api/ingest` and per-PC upload tokens (e.g. behind Cloudflare Tunnel or a reverse proxy), without exposing InfluxDB.
 
-- Off by default for the server, and each friend opts in on their own PC.
-- The app uploads over plain HTTP straight to InfluxDB today. This needs HTTPS, and an upload address that can be reached without exposing the database.
-- Each friend gets their own upload token, which can be cancelled without affecting anyone else.
-- The dashboard has no login, so it needs one before it can be opened from outside. Uploads could come first, with the dashboard staying on the home network.
-- Friends can see what is sent before they agree, and can stop at any time. Decide how their existing matches get deleted.
+- ~~Off by default for the server, and each friend opts in on their own PC.~~
+- ~~HTTPS and `/api/ingest` upload support in the Windows app and dashboard.~~
+- ~~Per-PC / friend upload tokens with revocation and one-click `playscope://connect` invite links.~~
+- ~~Optional dashboard password login (`DASHBOARD_PASSWORD` / `DASHBOARD_PASSWORD_FILE`).~~
+- Optional Cloudflare Tunnel profile in `compose.yaml`, clear disclosure of what is sent before a friend opts in, and a way to delete a PC's or friend's matches from the dashboard.
+
+### Enhanced Fan Control support & fan curve suggestions
+
+Integrate with [Fan Control](https://github.com/Rem0o/FanControl.Releases) on Windows so PlayScope understands how your fans are actually controlled and can recommend better curves from real match telemetry.
+
+- **Fan Control plugin:** a lightweight plugin using Fan Control's plugin interface (`FanControl.Plugins`) to share PlayScope's active-game / match state (so Fan Control can switch profiles automatically when a game starts and stay quiet in lobbies) and let PlayScope know which curve drives which fan and temperature sensor.
+- **Fan curve suggestions:** correlate recorded GPU/CPU core & hotspot temperatures, hotspot-to-core delta, fan RPM, and sustained thermal load across matches to suggest concrete curve improvements — such as raising the ramp before hotspot hits 90°C, keeping a steadier floor to stop audible ramping, or tuning hysteresis when temperatures oscillate.
+- **Before/after thermal & noise comparison:** track average fan RPM alongside peak and sustained temperatures across tuning or fan-curve changes on the **Compare** page.
 
 ### More detail for The Finals
 
@@ -31,8 +42,9 @@ Use [finals.id](https://finals.id) to add the map and mode to each match, then f
 
 - ~~Read matches with a personal finals.id API key, pair them with recordings by time, and leave the map and mode empty when it isn't clear.~~ The dashboard's **The Finals** page does this.
 - ~~Optional. PlayScope never asks for a game account's password.~~
+- ~~Show the arena and mode on a match's own page.~~
 - A dashboard holds one key, so it shows one player's matches. Several players would need a key each, tied to their PCs.
-- Show the arena and mode on a match's own page and in **Matches**, and let **Compare** filter by them.
+- Show the arena and mode in **Matches**, and let **Compare** filter by them.
 
 ### More stats
 

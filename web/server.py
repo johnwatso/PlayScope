@@ -696,6 +696,12 @@ def match_detail(mid: str) -> dict | None:
     m["note"] = meta["note"]
     m["tags"] = meta["tags"]
     m["hidden"] = meta["hidden"]
+    if finals.is_finals(m) and FINALS.status().get("on"):
+        paired = finals.pair([m], FINALS.matches())
+        if paired and paired[0].get("round"):
+            r, fm = paired[0]["round"], paired[0]["match"]
+            m["arena"] = r["map"]
+            m["mode"] = r["mode"] or fm["mode"]
     recordings.clean(m)
     return {"match": m, "series": columns(stutters.timeline(secs))}
 
