@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-15
+
+PlayScope 0.15.0 protects queued uploads and recordings, improves dashboard comparisons and adds direct NVIDIA monitoring, diagnostics export and Fan Control support to the Windows app.
+
 ### 🖥️ Windows app
 
 - Added direct NVIDIA GPU telemetry via the driver's own `nvml.dll` (temperature, power, core and memory clocks, load, VRAM, fan speed, driver version and power limit), so NVIDIA cards no longer rely on LibreHardwareMonitor for core metrics and filter out stuck or bogus hotspot readings.
@@ -29,7 +33,6 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Dashboard session links keep the selected game and recording type, including on mixed-game evenings. Hidden recordings stay out of session totals.
 - Dashboard **What changed** uses matching conditions for performance comparisons, flags simultaneous changes together and links each temperature peak to the right recording.
 - The dashboard offers a reload button if a script fails to load. The install script now backs up dashboard notes, tags, hidden flags and upload token records alongside the match database.
-
 - Kept dashboard PC status current on phones and tablets, made global PC changes follow Live deep links, and retained session refreshes deferred while a filter is being edited. Historical recordings no longer imply a PC is currently connected.
 - Fixed dashboard confirmation cleanup and focus restoration when cancelled, closed or navigated away from; retained overall Compare values when matching changes the weights without excluding recordings; and respected reduced motion in Games shortcuts.
 - Fixed the dashboard Live page treating unavailable network readings as zero and showing an old sensor reading as the current value after that sensor stopped reporting.
