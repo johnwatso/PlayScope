@@ -4,7 +4,7 @@ The dashboard also has a **What the numbers mean** page, linked at the bottom of
 
 ## Lag spikes
 
-A lag spike is a second in which the game server sent nothing for at least 100 ms, and for at least three times its usual interval. These don't count:
+A lag spike is a second in which the game server sent nothing for at least 150 ms, and for at least four times its usual interval. These don't count:
 
 - the first and last 15 seconds of a match
 - moments when the server changes how often it sends
@@ -14,11 +14,11 @@ Each match is rated:
 
 | Rating | Lag spikes | or packet loss |
 | --- | --- | --- |
-| Rough | one a minute or more | 1% or more |
-| Some lag | one every four minutes or more | 0.1% or more |
+| Rough | 90 an hour or more | 2% or more |
+| Some lag | 30 an hour or more | 0.5% or more |
 | Smooth | fewer | less |
 
-The 100 ms limit is a judgement, not a measurement of what you feel. Matches without second-by-second data have no rating. The Windows app's own window, its CSV files and the `stall` fields in InfluxDB use a looser rule, any gap of 50 ms or more (90 ms when the server sends slowly), so their counts are higher.
+PlayScope uses the worse of the two ratings. Matches shorter than three minutes or without usable second-by-second network data have no rating. The Windows app and its CSV and InfluxDB `stall` fields count any gap of at least 150 ms, so their counts can be higher than the dashboard’s filtered total.
 
 ## Display and sync
 

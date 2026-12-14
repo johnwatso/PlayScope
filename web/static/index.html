@@ -45,7 +45,7 @@
     <div class="who"><div class="pc-heading"><span class="pc-dot" aria-hidden="true"></span><span id="pc">No PC selected</span><button class="settings-link" id="settings-toggle" type="button" popovertarget="appearance-panel" aria-label="Settings and appearance" aria-haspopup="dialog" aria-controls="appearance-panel" aria-expanded="false"></button></div><span id="status" class="status"></span><span id="last-recording" class="small muted"></span></div>
   </header>
   <button id="nav-scrim" class="nav-scrim" type="button" aria-label="Close navigation" hidden></button>
-  <main id="app" tabindex="-1"><p class="empty">Loading…</p></main>
+  <main id="app" tabindex="-1"><p class="empty" id="startup">Loading…</p></main>
   <p id="announce" class="sr" aria-live="polite"></p>
   <footer><span id="version"></span><span id="timezone">Times are in this browser’s timezone.</span><a href="#/help">What the numbers mean</a></footer>
   <section class="settings-popover" id="appearance-panel" popover="auto" hidden role="dialog" aria-labelledby="appearance-title">
@@ -64,6 +64,7 @@
       <button type="button" class="btn btn-primary" id="confirm-ok">Confirm</button>
     </div>
   </dialog>
+  <script src="/js/startup.js"></script>
   <script src="/echarts.min.js"></script>
   <script src="/locations.js"></script>
   <script src="/js/core.js"></script>

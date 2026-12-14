@@ -259,7 +259,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `install-log.txt` | What the installer did |
 | `push.ini` | Settings |
 | `fancontrol-state.json` | Live game and match state for the Fan Control plugin |
-| `push-queue.lp` | Uploads waiting for the server |
+| `push-queue*.lp` and `push-queue*.target` | Pending uploads and the destination for each queue |
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
 | `regions.tsv` | Cached server locations |
@@ -269,7 +269,13 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `recording-context.csv` | The game, version, driver and FPS of each match and play session, for naming recordings, kept for 400 days |
 | `frames\` | Optional raw PresentMon captures |
 
-CSV files and logs are kept for seven days. Raw captures are capped at about 2 GB. Waiting uploads are capped at 50 MB; beyond that, new uploads may be dropped, but recording on the PC continues.
+CSV files and logs are kept for seven days. Raw captures are capped at about 2 GB.
+
+### Upload recovery
+
+The status bar shows the pending row count for the current destination. A row can be a second of readings, a match summary or a benchmark. If the server refuses access, check the address and token in **Settings**. The app retries on the next upload cycle after a settings change. It also retries automatically after five minutes for access or address errors and 30 seconds for temporary failures. If a batch is too large or contains an invalid row, the app tries smaller batches and keeps rejected rows for retry.
+
+Each upload destination has a separate queue. Changing only the token resumes the same queue. Switching servers, paths or direct InfluxDB buckets leaves pending rows on this PC until you switch back. An older queue without a destination marker is assigned to the first configured destination after upgrading. The app warns when a queue reaches 90% of its 50 MB limit. Once full, new uploads may be dropped. Local recording continues.
 
 ## Graphics card settings
 

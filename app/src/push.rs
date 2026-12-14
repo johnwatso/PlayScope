@@ -1,4 +1,4 @@
-// Optional live push to InfluxDB 2 (line protocol over plain HTTP, LAN only). Off unless push.ini exists:
+// Optional live push to InfluxDB 2 (line protocol over HTTP or HTTPS). Off unless push.ini exists:
 //   C:\ProgramData\Hopwatch\push.ini
 //     url=http://192.168.1.10:8086
 //     org=home
@@ -100,16 +100,22 @@ fn write_target(c: &Config) -> String {
     }
 }
 
-fn classify_status(code: u16, detail: &str) -> Result<(), (bool, String)> {
-    match code {
-        200..=299 => Ok(()),
-        // 400 = bad rows, 401/403 = wrong token, 404 = no such bucket: resending won't help, so drop them.
-        400..=499 if code != 408 && code != 429 => Err((false, format!("HTTP {code}: {detail}"))),
-        _ => Err((true, if code == 0 { "no response".into() } else { format!("HTTP {code}") })),
-    }
+#[derive(Debug, PartialEq)]
+enum Failure { Retry, Settings, Split }
+
+type Upload = Result<(), (Failure, String)>;
+
+fn classify_status(code: u16, detail: &str) -> Upload {
+    let kind = match code {
+        200..=299 => return Ok(()),
+        400 | 413 | 422 => Failure::Split,
+        401 | 403 | 404 => Failure::Settings,
+        _ => Failure::Retry,
+    };
+    Err((kind, if code == 0 { "no response".into() } else { format!("HTTP {code}: {detail}") }))
 }
 
-fn post(c: &Config, body: &str) -> Result<(), (bool, String)> { // Err((retry later?, why))
+fn post(c: &Config, body: &str) -> Upload {
     let target = write_target(c);
     if c.secure {
         #[cfg(all(windows, not(test)))]
@@ -117,22 +123,22 @@ fn post(c: &Config, body: &str) -> Result<(), (bool, String)> { // Err((retry la
             let url = format!("https://{}:{}{target}", c.host, c.port);
             let headers = format!("Authorization: Token {}\r\nContent-Type: text/plain; charset=utf-8\r\n", c.token);
             let resp = crate::winhttp::post(&url, &headers, body.as_bytes(), Duration::from_secs(10))
-                .ok_or((true, "no response".to_string()))?;
+                .ok_or((Failure::Retry, "no response".to_string()))?;
             let text = String::from_utf8_lossy(&resp.body);
             return classify_status(resp.status, text.lines().last().unwrap_or(""));
         }
         #[cfg(not(all(windows, not(test))))]
-        return Err((true, "HTTPS upload requires Windows WinHTTP".to_string()));
+        return Err((Failure::Retry, "HTTPS upload requires Windows WinHTTP".to_string()));
     }
-    let addr = (c.host.as_str(), c.port).to_socket_addrs().map_err(|e| (true, e.to_string()))?
-        .next().ok_or((true, "no address".to_string()))?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| (true, e.to_string()))?;
+    let addr = (c.host.as_str(), c.port).to_socket_addrs().map_err(|e| (Failure::Retry, e.to_string()))?
+        .next().ok_or((Failure::Retry, "no address".to_string()))?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| (Failure::Retry, e.to_string()))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
     let req = format!("POST {target} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Token {}\r\n\
         Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         c.host, c.port, c.token, body.len());
-    s.write_all(req.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(|e| (true, e.to_string()))?;
+    s.write_all(req.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(|e| (Failure::Retry, e.to_string()))?;
     let mut resp = String::new();
     let _ = s.take(4096).read_to_string(&mut resp);
     let code: u16 = resp.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
@@ -155,7 +161,7 @@ pub fn test_connection(config: &Config) -> Result<(), String> {
 
 /// What the window shows, e.g. "Live push: on" / "Live push: 1,234 rows queued (server unreachable)".
 #[derive(Clone, Default, PartialEq)]
-pub struct State { pub enabled: bool, pub queued: u64, pub error: String }
+pub struct State { pub enabled: bool, pub queued: u64, pub nearly_full: bool, pub error: String }
 
 impl State {
     /// The server answered, but said no: a wrong token, organization or bucket.
@@ -181,40 +187,148 @@ impl Pusher {
     /// Before quitting: rows still waiting for the next upload go to the queue on disk and are sent next time.
     pub fn park(&self) {
         match std::fs::read_to_string(self.data.join("push.ini")).ok().and_then(|t| parse_config(&t)) {
-            Some(cfg) => park_rows(&self.shared, &self.data.join("push-queue.lp"), &cfg.pc),
+            Some(cfg) => {
+                if let Ok(queue) = queue_path(&self.shared, &self.data, &cfg) {
+                    let _ = park_rows(&self.shared, &queue, &cfg.pc);
+                }
+            }
             None => self.shared.rows.lock().unwrap().clear(), // push is off: nothing to keep
         }
     }
+}
+
+/// Never send a backlog to a different server. The token is deliberately
+/// excluded so rotating it resumes the same queue. Adopt pre-upgrade queues
+/// for the first configured destination.
+fn queue_path(shared: &Shared, data: &Path, cfg: &Config) -> std::io::Result<PathBuf> {
+    let _lock = shared.queue.lock().unwrap();
+    let target = format!("{}://{}:{}{}", if cfg.secure { "https" } else { "http" },
+                         cfg.host.to_ascii_lowercase(), cfg.port, write_target(cfg));
+    for index in 0.. {
+        let queue = data.join(if index == 0 { "push-queue.lp".into() } else { format!("push-queue-{index}.lp") });
+        let marker = queue.with_extension("target");
+        match std::fs::read_to_string(&marker) {
+            Ok(saved) if saved == target => return Ok(queue),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&marker, &target)?;
+                return Ok(queue)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 fn queue_len(p: &Path) -> u64 { std::fs::read_to_string(p).map(|t| t.lines().count() as u64).unwrap_or(0) }
 
 /// Moves the waiting rows, tagged with the PC, to the end of the queue on disk, unless it is full.
 /// Under the queue lock from taking to writing, so park() can't return while the uploader holds rows not yet written.
-fn park_rows(shared: &Shared, queue: &Path, pc: &str) {
+fn park_rows(shared: &Shared, queue: &Path, pc: &str) -> std::io::Result<()> {
     let _lock = shared.queue.lock().unwrap();
-    let rows: Vec<String> = std::mem::take(&mut *shared.rows.lock().unwrap()).iter().map(|l| with_pc(l, pc)).collect();
-    if rows.is_empty() { return }
-    let size = std::fs::metadata(queue).map(|m| m.len()).unwrap_or(0);
-    if size < QUEUE_CAP {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(queue) {
-            let _ = f.write_all((rows.join("\n") + "\n").as_bytes());
+    let mut rows = std::mem::take(&mut *shared.rows.lock().unwrap());
+    if rows.is_empty() { return Ok(()) }
+    let append = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(queue)?;
+        let size = f.metadata()?.len();
+        if size >= QUEUE_CAP {
+            return Err(std::io::Error::other("Upload queue full. New rows will be dropped."))
+        }
+        let body = rows.iter().map(|l| with_pc(l, pc)).collect::<Vec<_>>().join("\n") + "\n";
+        if let Err(e) = f.write_all(body.as_bytes()) {
+            f.set_len(size)?; // don't leave a partial line in front of the retry
+            return Err(e)
+        }
+        Ok(())
+    };
+    if let Err(e) = append() {
+        // Keep a bounded buffer during a temporary disk failure. Never wait
+        // on the filesystem while holding the sampler's lock.
+        let mut waiting = shared.rows.lock().unwrap();
+        rows.append(&mut waiting);
+        rows.truncate(BATCH);
+        *waiting = rows;
+        return Err(e)
+    }
+    Ok(())
+}
+
+/// A rejected row stays on disk. Only successful requests are acknowledged.
+/// Limit the number of probes if a misconfigured proxy rejects every row.
+fn send_batch<'a>(lines: &[&'a str], send: &mut impl FnMut(&str) -> Upload,
+                  kept: &mut Vec<&'a str>, budget: &mut usize) -> Upload {
+    match send(&lines.join("\n")) {
+        Ok(()) => Ok(()),
+        Err((Failure::Split, reason)) if *budget > 0 => {
+            *budget -= 1;
+            if lines.len() == 1 {
+                kept.push(lines[0]);
+                return Err((Failure::Split, reason))
+            }
+            let (left, right) = lines.split_at(lines.len() / 2);
+            let first = send_batch(left, send, kept, budget);
+            if matches!(first, Err((Failure::Retry | Failure::Settings, _))) {
+                kept.extend_from_slice(right);
+                return first
+            }
+            send_batch(right, send, kept, budget).and(first)
+        }
+        Err((kind, reason)) => {
+            kept.extend_from_slice(lines);
+            Err((if kind == Failure::Split { Failure::Retry } else { kind }, reason))
         }
     }
 }
 
-/// Takes the first `sent` lines off the queue. Only the uploader removes lines, and park() only appends,
-/// so the first lines are still the ones that were sent.
-fn unqueue(shared: &Shared, queue: &Path, sent: usize) {
-    if sent == 0 { return }
-    let _lock = shared.queue.lock().unwrap();
-    let Ok(now) = std::fs::read_to_string(queue) else { return };
-    let rest: Vec<&str> = now.lines().skip(sent).collect();
-    if rest.is_empty() { let _ = std::fs::remove_file(queue); } else { let _ = std::fs::write(queue, rest.join("\n") + "\n"); }
+/// Replace the acknowledged prefix atomically, preserving anything park()
+/// appended while the network request was in flight.
+fn flush_queue(shared: &Shared, queue: &Path, mut send: impl FnMut(&str) -> Upload) -> Upload {
+    let io = |e| (Failure::Retry, format!("Cannot update the upload queue: {e}"));
+    let old = {
+        let _lock = shared.queue.lock().unwrap();
+        match std::fs::read_to_string(queue) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io(e)),
+        }
+    };
+    let lines: Vec<_> = old.lines().collect();
+    let mut kept = Vec::new();
+    let mut result = Ok(());
+    let mut budget = 32;
+    let mut batches = lines.chunks(BATCH);
+    while let Some(batch) = batches.next() {
+        if let Err(failure) = send_batch(batch, &mut send, &mut kept, &mut budget) {
+            let stop = failure.0 != Failure::Split;
+            result = Err(failure);
+            if stop {
+                kept.extend(batches.flatten().copied());
+                break
+            }
+        }
+    }
+    if kept.len() < lines.len() {
+        let _lock = shared.queue.lock().unwrap();
+        let now = std::fs::read_to_string(queue).map_err(io)?;
+        let Some(tail) = now.strip_prefix(&old) else {
+            return Err((Failure::Retry, "Upload queue changed during upload".into()))
+        };
+        if kept.is_empty() && tail.is_empty() {
+            std::fs::remove_file(queue).map_err(io)?;
+        } else {
+            let tmp = queue.with_extension("tmp");
+            let mut pending = kept.join("\n");
+            if !pending.is_empty() { pending.push('\n') }
+            pending.push_str(tail);
+            std::fs::write(&tmp, pending).map_err(io)?;
+            std::fs::rename(tmp, queue).map_err(io)?;
+        }
+    }
+    result
 }
 
 fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
-    let (ini, queue) = (data.join("push.ini"), data.join("push-queue.lp"));
+    let ini = data.join("push.ini");
     let mut last_err = String::new();
     let mut next_try = Instant::now();
     let mut seen: Option<Config> = None;
@@ -238,35 +352,40 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
             works = false;
             next_try = Instant::now();
         }
-        // On disk before anything goes out, so a quit or crash during a slow upload loses nothing.
-        park_rows(shared, &queue, &cfg.pc);
-        let mut err = String::new();
-        // Oldest first, while the server answers; back off 30 s after a failure.
-        if Instant::now() >= next_try {
-            let old = { let _lock = shared.queue.lock().unwrap(); std::fs::read_to_string(&queue).unwrap_or_default() };
-            let lines: Vec<&str> = old.lines().collect();
-            let mut sent = 0;
-            for chunk in lines.chunks(BATCH) {
-                match post(&cfg, &chunk.join("\n")) {
-                    // A refused batch won't be accepted later either, so it is dropped.
-                    Ok(()) => sent += chunk.len(),
-                    Err((false, e)) => { sent += chunk.len(); err = e }
-                    Err((true, e)) => { err = e; break }
-                }
+        let queue = match queue_path(shared, data, &cfg) {
+            Ok(q) => q,
+            Err(e) => {
+                let queued = {
+                    let mut rows = shared.rows.lock().unwrap();
+                    rows.truncate(BATCH);
+                    rows.len() as u64
+                };
+                *state.lock().unwrap() = State { enabled: true, queued, error: format!("Cannot open upload queue: {e}"), ..State::default() };
+                continue
             }
-            unqueue(shared, &queue, sent);
-            // Without this, a wrong token or blocked port would look fine until the first match.
+        };
+        let disk_error = park_rows(shared, &queue, &cfg.pc).err();
+        let mut err = String::new();
+        if Instant::now() >= next_try {
+            let mut delay = 30;
+            if let Err((kind, reason)) = flush_queue(shared, &queue, |body| post(&cfg, body)) {
+                if kind == Failure::Settings { delay = 300 }
+                err = reason;
+            }
             if err.is_empty() && !works { err = test_connection(&cfg).err().unwrap_or_default() }
             works = err.is_empty();
-            if !works { next_try = Instant::now() + Duration::from_secs(30) }
+            if !works { next_try = Instant::now() + Duration::from_secs(delay) }
         } else {
             err = last_err.clone(); // still backing off: nothing new to report
         }
+        if let Some(error) = disk_error { err = format!("Cannot save queued uploads: {error}") }
         if err != last_err {
             log(&if err.is_empty() { "Live push: sending again".to_string() } else { format!("Live push failed: {err}") });
             last_err = err.clone();
         }
-        *state.lock().unwrap() = State { enabled: true, queued: queue_len(&queue), error: err };
+        let nearly_full = std::fs::metadata(&queue).is_ok_and(|m| m.len() >= QUEUE_CAP * 9 / 10);
+        let queued = queue_len(&queue) + shared.rows.lock().unwrap().len() as u64;
+        *state.lock().unwrap() = State { enabled: true, queued, nearly_full, error: err };
     }
 }
 
@@ -345,13 +464,71 @@ mod tests {
         let dir = temp_dir("unqueue");
         let (shared, queue) = (Shared::default(), dir.join("q.lp"));
         shared.rows.lock().unwrap().extend(["a x=1 1".to_string(), "a x=2 2".to_string()]);
-        park_rows(&shared, &queue, "");
-        shared.rows.lock().unwrap().push("a x=3 3".into());
-        park_rows(&shared, &queue, "PC"); // parked while the first two were sent
-        unqueue(&shared, &queue, 2);
+        park_rows(&shared, &queue, "").unwrap();
+        flush_queue(&shared, &queue, |_| {
+            shared.rows.lock().unwrap().push("a x=3 3".into());
+            park_rows(&shared, &queue, "PC").unwrap();
+            Ok(())
+        }).unwrap();
         assert_eq!(std::fs::read_to_string(&queue).unwrap(), "a,pc=PC x=3 3\n");
-        unqueue(&shared, &queue, 1);
+        flush_queue(&shared, &queue, |_| Ok(())).unwrap();
         assert!(!queue.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn temporary_disk_failure_keeps_pending_rows() {
+        let dir = temp_dir("disk");
+        let shared = Shared::default();
+        let queue = dir.join("pending/q.lp");
+        shared.rows.lock().unwrap().push("m x=1 1".into());
+        assert!(park_rows(&shared, &queue, "Desk").is_err());
+        std::fs::create_dir(dir.join("pending")).unwrap();
+        park_rows(&shared, &queue, "Desk").unwrap();
+        assert_eq!(std::fs::read_to_string(&queue).unwrap(), "m,pc=Desk x=1 1\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refused_rows_survive_a_token_change_without_crossing_destinations() {
+        let dir = temp_dir("refused");
+        let shared = Shared::default();
+        let mut cfg = parse_config("url=https://example.com/api/ingest\ntoken=old\npc=Desk").unwrap();
+        let queue = queue_path(&shared, &dir, &cfg).unwrap();
+        let rows = "m,pc=Desk x=1 1\nm,pc=Desk x=2 2\n";
+        std::fs::write(&queue, rows).unwrap();
+        for code in [401, 403, 404, 408, 429, 503] {
+            let mut calls = 0;
+            assert!(flush_queue(&shared, &queue, |_| { calls += 1; classify_status(code, "refused") }).is_err());
+            assert_eq!(calls, 1);
+            assert_eq!(std::fs::read_to_string(&queue).unwrap(), rows);
+        }
+        cfg.host = "other.example.com".into();
+        assert_ne!(queue_path(&shared, &dir, &cfg).unwrap(), queue);
+        cfg.host = "example.com".into();
+        cfg.token = "new".into();
+        assert_eq!(queue_path(&shared, &dir, &cfg).unwrap(), queue);
+        flush_queue(&shared, &queue, |body| { assert_eq!(body, rows.trim_end()); Ok(()) }).unwrap();
+        assert!(!queue.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oversized_batches_split_and_only_bad_rows_wait() {
+        let dir = temp_dir("split");
+        let queue = dir.join("q.lp");
+        let shared = Shared::default();
+        std::fs::write(&queue, "first\nbad\nthird\nfourth\n").unwrap();
+        let mut accepted = Vec::new();
+        let result = flush_queue(&shared, &queue, |body| {
+            if body.lines().count() > 2 { return classify_status(413, "") }
+            if body.contains("bad") { return classify_status(422, "") }
+            accepted.extend(body.lines().map(str::to_string));
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(accepted, ["first", "third", "fourth"]);
+        assert_eq!(std::fs::read_to_string(&queue).unwrap(), "bad\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

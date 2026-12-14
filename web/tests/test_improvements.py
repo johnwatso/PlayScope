@@ -168,7 +168,84 @@ class IngestAndMetaApiTests(unittest.TestCase):
                 httpd.server_close()
 
 
+class ReliabilityTests(unittest.TestCase):
+    def test_pc_pin_preserves_escaped_names_and_quoted_fields(self):
+        line = rb'hopwatch_match,pc=Living\ room,game=The\ Finals,region=A\,B\=C gpu="Two, words",fps=144 123'
+        self.assertEqual(server._validate_and_scope_lines(line, "Alex, PC"),
+                         rb'hopwatch_match,game=The\ Finals,region=A\,B\=C,pc=Alex\,\ PC gpu="Two, words",fps=144 123' + b"\n")
+        self.assertEqual(server._validate_and_scope_lines(line), line + b"\n")
+        with self.assertRaises(server.BadRequest):
+            server._validate_and_scope_lines(rb'hopwatch_match,game=The\ Finals', "Alex")
+
+    def test_filtered_session_stays_together_across_hidden_and_other_games(self):
+        def match(t, game, **extra):
+            return dict(id=t, start=t, end=t+600, minutes=10, pc="Desk", game=game,
+                        gpu_driver="A", profile="Stock", **extra)
+        ms = [match(1000, "Other", hidden=True), match(2000, "Apex"), match(4000, "Other"),
+              match(6000, "Apex"), match(7000, "Apex", session_kind="play")]
+        params = {"game": ["Apex"], "kind": ["match"]}
+        selected, _ = server.selection(params, ms)
+        sessions = server.sessions_of(ms, {m["id"] for m in selected})
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual((sessions[0]["id"], sessions[0]["start"], sessions[0]["end"]), (1000, 2000, 6600))
+        detail = server.session_detail(ms, "1000", params)
+        self.assertEqual(detail["matches"], selected)
+        self.assertEqual(server.session_detail(ms, "1000")["count"], 4)
+        self.assertEqual(server.session_detail(ms, "6000", params)["count"], 1)
+
+    def test_delete_retries_after_seconds_and_preserves_adjacent_recordings(self):
+        summary = dict(_time="2026-12-01T00:00:00Z", pc="Desk", game="The Finals",
+                       minutes=1, server="offline", session_kind="play")
+        start = server.to_unix(summary["_time"])
+        mid = f"{start}~Desk"
+        seconds = [dict(_time=f"2026-12-01T00:01:0{i}Z", session_start_unix=t)
+                   for i, t in enumerate([start, start, start + 62])]
+        def query(q):
+            return [dict(summary)] if "hopwatch_match" in q else seconds
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "DATA", Path(tmp)), \
+             mock.patch.object(server, "flux", side_effect=query), \
+             mock.patch.object(server, "_influx_delete", side_effect=[None, OSError("offline"), None]) as delete:
+            server.get_store().set_meta(mid, note="keep until complete")
+            self.assertEqual(server.delete_match(mid)[0], 502)
+            self.assertEqual(server.get_store().get_meta(mid)["note"], "keep until complete")
+            self.assertEqual(delete.call_args_list[0].args[:2], (start + 60, start + 62))
+            self.assertIn('pc="Desk"', delete.call_args_list[0].args[2])
+            self.assertIn('hopwatch_match', delete.call_args_list[1].args[2])
+            seconds.clear()
+            self.assertEqual(server.delete_match(mid)[0], 200)
+            self.assertFalse(server.get_store().get_meta(mid)["note"])
+            server.get_store().close()
+
+    def test_real_delete_request_uses_utc_and_the_write_token(self):
+        with mock.patch.object(server, "WRITE_TOKEN", "test-write"), \
+             mock.patch.object(server.urllib.request, "urlopen") as send:
+            server._influx_delete(1000, 1001, '_measurement="hopwatch_match"')
+            request = send.call_args.args[0]
+            self.assertIn("/api/v2/delete?", request.full_url)
+            self.assertEqual(request.get_header("Authorization"), "Token test-write")
+            self.assertEqual(json.loads(request.data)["stop"], "1970-01-01T00:16:40.999999999Z")
+
+
 class InsightsTests(unittest.TestCase):
+    def test_multiple_changes_are_reported_once(self):
+        rows = [dict(start=i, pc="Desk", game="Apex", minutes=10, version="1.0",
+                     gpu_driver="A" if i < 3 else "B", profile="Stock" if i < 3 else "UV",
+                     fps_avg=100 if i < 3 else 120) for i in range(6)]
+        found = server.insights_mod.generate(rows)
+        self.assertEqual([i["kind"] for i in found], ["combined_fps"])
+        self.assertIn("driver and tuning profile", found[0]["detail"])
+        for row in rows:
+            row.update(profile="Stock", version=row["gpu_driver"])
+        self.assertEqual([i["kind"] for i in server.insights_mod.generate(rows)], ["combined_fps"])
+
+    def test_peak_identifies_the_hottest_recording_for_each_sensor(self):
+        rows = [dict(id=1, start=10, pc="Desk", game="Apex", gpu_hotspot_max=105, cpu_temp_max=94),
+                dict(id=2, start=20, pc="Den", game="Other", gpu_hotspot_max=96, cpu_temp_max=99)]
+        alerts = {a["kind"]: (a["pc"], a["game"], a["recording_id"], a["latest"])
+                  for a in server.insights_mod.generate(rows)}
+        self.assertEqual(alerts["thermal_gpu"], ("Desk", "Apex", 1, 10))
+        self.assertEqual(alerts["thermal_cpu"], ("Den", "Other", 2, 20))
+
     def test_detects_driver_fps_regression_and_thermal_warning(self):
         ms = [
             {"id": 1, "start": 1000, "end": 1600, "minutes": 10, "pc": "Desk", "game": "The Finals",

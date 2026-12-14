@@ -38,6 +38,14 @@ In Portainer and similar, paste the contents of [`compose.yaml`](https://github.
 
 The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
+## Session history
+
+Overview groups recordings by PC and breaks between games. Filtering by game or recording type keeps those groups together. Session links remember those filters, including after a reload. Choose **Show full session** to see the other visible recordings. Hidden recordings stay out of the totals.
+
+**What changed** holds tuning and game version constant when comparing drivers, and uses the corresponding Compare rules for profiles and game versions. When several settings changed together, a single observation explains why their effects are hard to separate. Temperature alerts link to the recording that reached the peak.
+
+On an individual recording, **Delete** permanently removes its dashboard readings, summary and notes. A retry can finish a partial deletion. If an old recording without a PC tag overlaps another PC’s data and PlayScope cannot safely separate them, it refuses deletion. Enable **Notes and tags** in Settings and hide the recording instead.
+
 ## Display settings and comparisons
 
 Open a recording for **Display and sync**: output resolution and refresh, Windows HDR where available, the game’s V-Sync request, and FreeSync readings where the AMD helper could identify the monitor. Unknown readings are shown separately from off or unsupported; actual VRR activity is not measured.
@@ -73,7 +81,7 @@ The first start makes up the database's password and admin token, then creates a
 - By default the dashboard has no login, and anyone on your network can open it. To require a password, set `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE` in `.env` and restart the dashboard. Don't make port 8086 reachable from the internet. As a safety net the dashboard refuses visitors from public addresses unless `ALLOW_PUBLIC=true` is set (for example behind a reverse proxy or Cloudflare Tunnel with HTTPS).
 - To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
 - Gaming PCs can upload through the dashboard at `/api/ingest` using per-PC or friend upload tokens created on the **Settings** page (with optional PC name pinning, revocation, and one-click `playscope://connect` invite links), so InfluxDB does not need to be exposed.
-- Anyone who can open the dashboard without a password can see the default InfluxDB upload token, which can add data but not read or delete it. Set `CONNECT_BUTTON=false` in `.env` to hide it, then [enter the settings by hand](windows-app.md#entering-the-server-settings-by-hand).
+- Anyone with dashboard access can delete recordings. The default Connect button also shares the InfluxDB bucket write token with the browser. This token permits writes and deletion. Set `CONNECT_BUTTON=false` in `.env` to hide it. Per-PC invites in **Settings** still work through the dashboard.
 - On the **Settings** page you can also toggle the **Notes and tags** panel on match and play session pages (off by default; saved notes and tags are kept when hidden).
 - The web page loads nothing from other sites. The server downloads game icons from Steam, and arena pictures from THE FINALS Wiki for [The Finals page](#the-finals), unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It contacts finals.id only after a key is saved for The Finals page. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
@@ -165,7 +173,7 @@ docker compose pull && docker compose up -d
 - **Removing the updater:** it needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access: the two only share a small folder of settings. To remove it, instead of only turning automatic updates off, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
 - **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.8` gets fixes to 0.8 only, and `:0.8.1` never changes. To go back, set the older number and run `docker compose up -d`.
 - **When the release notes mention Compose or settings changes,** run the [install command](#installing) again, or download the new `compose.yaml` and run `docker compose up -d`.
-- **The install command backs up first.** It copies the database, `compose.yaml` and `.env` to a new folder in `backups`, beside `compose.yaml`. The copies contain passwords and tokens. It never removes old ones, so delete those you don't need.
+- **The install command backs up first.** It copies the running InfluxDB database, a snapshot of `playscope.sqlite3` when present, `compose.yaml` and `.env` to a new folder in `backups`, beside `compose.yaml`. The copies contain passwords and tokens. It never removes old ones, so delete those you don't need.
 - **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run either command. Back up before changing it, and don't move to 3.
 
 ### A setup of your own
@@ -192,12 +200,21 @@ To update from the dashboard's **Settings** page instead, copy the `updater` ser
 
 ## Backups
 
+InfluxDB holds the readings. The dashboard’s separate `playscope.sqlite3` holds notes, tags, hidden recordings and upload token records. The install script takes a consistent snapshot of that file before updating. If InfluxDB is stopped, the script can only back up dashboard metadata. For a manual backup of both databases on a running installation, use a fresh backup directory.
+
 ```sh
 docker compose exec influxdb influx backup /tmp/playscope-backup
 docker compose cp influxdb:/tmp/playscope-backup ./playscope-backup
 ```
 
-Keep the backup, and your `.env` if you have one, somewhere safe.
+If the dashboard has created its SQLite store, include it with the InfluxDB backup.
+
+```sh
+docker compose exec -T web python -c 'import sqlite3 as s; s.connect("file:/data/playscope.sqlite3?mode=ro", uri=True).backup(s.connect("/tmp/playscope.sqlite3"))'
+docker compose cp web:/tmp/playscope.sqlite3 ./playscope-backup/playscope.sqlite3
+```
+
+Keep the backup and your `.env` somewhere safe. When restoring to a fresh dashboard volume, put the snapshot at `/data/playscope.sqlite3` before starting the web service and make it writable by the container user. Restoring an older snapshot restores token revocations only up to that date. Review upload tokens after recovery.
 
 ## Fixes
 

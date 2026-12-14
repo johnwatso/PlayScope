@@ -4,7 +4,7 @@ What might come next for PlayScope. Nothing here is promised, and the order isn'
 
 ## Completed
 
-Implemented on `main`, not yet in a published release.
+Implemented on `main`. See the changelog for release dates.
 
 - ~~**Themes:** light, dark and follow-device themes, with accent colours, in both the dashboard and Windows app.~~
 - ~~**Stutter detection:** frame-level counts and likely causes, match timelines and comparisons, with older slow-second estimates shown separately.~~
@@ -26,7 +26,8 @@ Friends can send their matches to your dashboard from their own homes through `/
 - ~~HTTPS and `/api/ingest` upload support in the Windows app and dashboard.~~
 - ~~Per-PC / friend upload tokens with revocation and one-click `playscope://connect` invite links.~~
 - ~~Optional dashboard password login (`DASHBOARD_PASSWORD` / `DASHBOARD_PASSWORD_FILE`).~~
-- Optional Cloudflare Tunnel profile in `compose.yaml`, clear disclosure of what is sent before a friend opts in, and a way to delete a PC's or friend's matches from the dashboard.
+- ~~Optional Cloudflare Tunnel profile in `compose.yaml`.~~
+- Clear disclosure of what is sent before a friend opts in, and a way to delete a PC's or friend's matches from the dashboard.
 
 ### Enhanced Fan Control support & fan curve suggestions
 
@@ -101,9 +102,9 @@ Connect to [SwiftBot](https://github.com/johnwatso/SwiftBot), a Discord bot app 
 
 Not planned yet, but they fit with the above.
 
-- **Notes and tags on matches**, such as "new router" or "DLSS on", to filter and compare by.
+- **Compare by tag** using saved labels such as "new router" or "DLSS on".
 - **Before and after:** point out when FPS, temperatures or packet loss changed after a driver update or tuning change.
-- **Export and delete from the dashboard:** download matches as CSV, and remove a match, a PC or a friend's data.
+- **Bulk deletion** for a PC or a friend's data. Individual recording deletion and CSV/JSON exports are available.
 - **Tuning details for NVIDIA and Intel cards.** NVIDIA cards have their power limit recorded; clock and voltage offsets on NVIDIA cards, and Intel cards, aren't covered yet.
 - **Code signing for the installer**, so Windows stops warning about it.
 

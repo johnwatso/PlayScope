@@ -29,7 +29,7 @@ ready
 grep -q PlayScope <<<"$(curl -fsS http://127.0.0.1:3060/)"
 before=$(curl -fsS http://127.0.0.1:3060/api/connect)
 
-# The token the dashboard hands out must be able to add data and nothing else.
+# The token the dashboard hands out can write to the bucket but cannot query it.
 python3 - "$before" <<'PY'
 import json, sys, time, urllib.error, urllib.request
 c = json.loads(sys.argv[1])
@@ -150,11 +150,20 @@ grep -q PlayScope <<<"$(curl -fsS "$address")"
 before=$(curl -fsS "$address/api/connect")
 
 # Running it again, from anywhere, updates the same one.
+curl -fsS -H 'Content-Type: application/json' -d '{"note":"test restore","tags":["saved"],"hidden":true}' "$address/api/match/123~Desk/meta" >/dev/null
+curl -fsS -H 'Content-Type: application/json' -d '{"label":"backup check","pc":"Desk"}' "$address/api/tokens" >/dev/null
 echo WEB_PORT=3061 > "$folder/.env"
 PLAYSCOPE_DIR="$work/elsewhere" sh < install.sh | tee "$work/output"
 grep -q "Open ${address%:*}:3061" "$work/output"
 test ! -e "$work/elsewhere"
 ls "$folder"/backups/update-*/influx/*.manifest "$folder"/backups/update-*/.env # it was backed up first
+python3 - "$folder"/backups/update-*/playscope.sqlite3 <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+assert db.execute("SELECT note, tags, hidden FROM match_meta").fetchone() == ("test restore", '["saved"]', 1)
+assert db.execute("SELECT label, pc FROM ingest_tokens").fetchone() == ("backup check", "Desk")
+PY
 test "$before" = "$(curl -fsS http://127.0.0.1:3061/api/connect)"
 installed down -v
 

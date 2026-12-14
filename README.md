@@ -16,7 +16,7 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 
 It starts the dashboard and prints the address to open. There is nothing to configure. You can also [set it up without the script](docs/dashboard.md#without-the-install-script), for example in Portainer.
 
-**Keep it on your home network.** The dashboard has no login, so don't forward its ports on your router or run it on a rented server without protection. See [access and privacy](docs/dashboard.md#access-and-privacy).
+**Keep it on your home network.** Sign-in is off by default. You can [require a dashboard password](docs/dashboard.md#access-and-privacy). Don’t forward its ports on your router or run it on a rented server without protection.
 
 ## 2. Connect your gaming PC
 
@@ -34,6 +34,8 @@ Now play an online match. Steam games are recognised automatically, and single-p
 The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity**, **Recordings** and **Settings** in the sidebar. **Recordings** can copy your gameplay videos to a network share outside online matches; it is off until you turn it on ([details](docs/windows-app.md#recording-manager)).
 
 The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
+
+If the dashboard rejects an upload, the Windows app shows how many rows are waiting. Correcting the token in Settings resumes uploads for that destination. [How the queue works](docs/windows-app.md#upload-recovery).
 
 ## Updates
 

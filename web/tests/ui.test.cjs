@@ -11,6 +11,27 @@ vm.runInContext(appSource(), context);
 const run = (expression) => vm.runInContext(expression, context);
 const json = (expression) => JSON.parse(JSON.stringify(run(expression)));
 
+test('a failed startup script offers a reload while unrelated image failures do not', () => {
+  let onError, button, reloaded = false;
+  const startup = { append: el => { button = el; }, setAttribute: () => {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/js/startup.js'), 'utf8'), {
+    window: { addEventListener: (name, handler, capture) => {
+      assert.equal(name, 'error');
+      assert.equal(capture, true);
+      onError = handler;
+    } },
+    document: { getElementById: id => id === 'startup' ? startup : null, createElement: tagName => ({ tagName }) },
+    location: { reload: () => { reloaded = true; } },
+  });
+  onError({ target: { tagName: 'IMG' } });
+  assert.equal(button, undefined);
+  onError({ target: { tagName: 'SCRIPT' } });
+  assert.equal(button.tagName, 'button');
+  assert.equal(button.textContent, 'Reload dashboard');
+  button.onclick();
+  assert.equal(reloaded, true);
+});
+
 test('only visible Live pages renew viewing interest, including PC selection before data arrives', async () => {
   const calls = [];
   const sandbox = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl,
@@ -666,4 +687,14 @@ test('Compare caveat link focuses its explanation without entering the hash rout
   vm.runInContext('showCompareCaveat(event)',sandbox);
   assert.deepEqual(calls,['preventDefault','focus','scroll']);
   assert.equal(caveat.tabIndex,-1);
+});
+
+test('filtered session links preserve game names and type after a reload', () => {
+  const parsed = json('parseHash(sessionLink("123~Living room", "A/B & C", "play"))');
+  assert.equal(parsed.args[0], '123~Living room');
+  const filters = new URLSearchParams(parsed.args[1]);
+  assert.equal(filters.get('game'), 'A/B & C');
+  assert.equal(filters.get('kind'), 'play');
+  assert.equal(run('sessionLink(123, "", "")'), '#/session/123');
+  assert.match(run('overviewInsights([{recording_id:"123~Living room",title:"Hot",detail:"Peak"}])'), /#\/match\/123~Living%20room/);
 });

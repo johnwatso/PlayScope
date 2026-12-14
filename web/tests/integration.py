@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -9,6 +10,9 @@ import urllib.request
 from pathlib import Path
 
 os.environ["DEFAULT_PC_NAME"] = "Lumi"
+data_dir = tempfile.TemporaryDirectory()
+os.environ["PLAYSCOPE_DATA_DIR"] = data_dir.name
+os.environ["GAME_ARTWORK"] = "false"
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import server
 server.RECORDED_CACHE_TTL = 0  # integration writes directly to InfluxDB between requests
@@ -135,3 +139,53 @@ assert any("Summary limit reached" in v for v in data["options"]["display_config
 filtered = get("/api/compare?" + urllib.parse.urlencode({"by": "pc", "display_config": key}))["rows"]
 assert len(filtered) == 1 and filtered[0]["name"] == "Lumi" and filtered[0]["count"] == 1, filtered
 print("ok: display inventory, unknown vs off, frame-range coverage and output settings comparison filter")
+
+# A legacy recording and a tagged PC share a timestamp. A legacy delete
+# must never select another PC's samples. A tagged delete stays scoped.
+def delete_recording(mid):
+    url = f"http://127.0.0.1:{http.server_port}/api/match/{urllib.parse.quote(str(mid))}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="DELETE")) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+assert delete_recording(start) == 409
+assert delete_recording(f"{start}~Living room") == 200
+assert {m["pc"] for m in get("/api/matches")["matches"] if m["start"] == start} == {"007", "Lumi"}
+assert get(f"/api/match/{start}")["series"]["fps"] == [240, 240]
+assert get(f"/api/match/{start}~007")["series"]["fps"] == [90, 90]
+assert delete_recording(began) == 200
+assert not any(m["start"] == began for m in get("/api/matches")["matches"])
+assert not server.flux(f'from(bucket:"{server.BUCKET}") |> range(start:{began},stop:{began+60})')
+print("ok: legacy and tagged deletion, no cross-PC data loss")
+
+# The collector escapes spaces and punctuation in tags. Exercise the full
+# pinned upload and query against the same database as the other fixtures.
+server.WRITE_TOKEN = server.WRITE_TOKEN or server.TOKEN
+invite = server.get_store().create_token("Test", "Living room, 2")
+body = f'hopwatch_match,pc=Old\\ name,game=The\\ Finals,region=Test minutes=10,fps_avg=170,server="offline",session_kind="play" {start-1800}'
+request = urllib.request.Request(f"http://127.0.0.1:{http.server_port}/api/ingest",
+                                 body.encode(), {"Authorization": "Token " + invite["token"]})
+with urllib.request.urlopen(request) as response:
+    assert response.status == 204
+pinned = get("/api/matches?pc=Living+room%2C+2")["matches"]
+assert len(pinned) == 1 and pinned[0]["game"] == "The Finals" and pinned[0]["fps_avg"] == 170
+assert delete_recording(pinned[0]["id"]) == 200
+assert not get("/api/matches?pc=Living+room%2C+2")["matches"]
+print("ok: per-PC proxy with spaces and commas, including deletion")
+# A rapid restart on the same PC, game and server shares the chart margins.
+first = now - 18000
+second_start = first + 60
+for began in (first, second_start):
+    write([f'hopwatch_match,game=Restart,pc=Desk minutes=1,server="offline",session_kind="play",end_unix={began+60}i {began}',
+           f'hopwatch_second,game=Restart,pc=Desk,server=offline session_start_unix={began}i,fps=70 {began}',
+           f'hopwatch_second,game=Restart,pc=Desk,server=offline session_start_unix={began}i,fps=75 {began+59}'])
+assert get(f"/api/match/{first}~Desk")["series"]["fps"] == [70, 75]
+assert delete_recording(f"{first}~Desk") == 200
+assert get(f"/api/match/{second_start}~Desk")["series"]["fps"] == [70, 75]
+print("ok: adjacent recordings keep their own samples")
+http.shutdown()
+http.server_close()
+server.get_store().close()
+data_dir.cleanup()

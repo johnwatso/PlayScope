@@ -24,9 +24,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, urlencode
 sys.path.insert(0, str(Path(__file__).parent))
 import regions
 import stutters
@@ -52,7 +53,8 @@ INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/"
 ORG = os.environ.get("INFLUX_ORG", "home")
 BUCKET = os.environ.get("INFLUX_BUCKET", "hopwatch")
 TOKEN = secret("INFLUX_TOKEN")
-WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN") if os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no") else ""
+WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN")
+CONNECT_BUTTON = os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no")
 PUBLIC_URL = os.environ.get("INFLUX_PUBLIC_URL", "").rstrip("/")  # where gaming PCs reach InfluxDB; empty = this host on port 8086
 VERSION = os.environ.get("PLAYSCOPE_VERSION", "")  # set in released images only
 ALLOW_PUBLIC = os.environ.get("ALLOW_PUBLIC", "false").lower() in ("true", "1", "yes")
@@ -395,7 +397,7 @@ def rate(count, minutes):
 
 
 # ---------- connection quality, worked out from the per-second rows ----------
-# The collector's own "stall" counts any 50 ms gap, which includes ordinary jitter at 30 updates a second, loading
+# The collector's own "stall" counts any 150 ms gap, which can include loading
 # screens and moments when the PC itself froze. These rules look at the seconds around a gap to leave those out.
 SPIKE_MS = 150       # shorter gaps are absorbed by client interpolation or routine server ticks
 SPIKE_INTERVALS = 4  # and the gap must be this many times the server's usual interval
@@ -405,7 +407,7 @@ RATE_CHANGE = 1.3    # the server changed how often it sends (round end, killcam
 ROUGH_SPIKES, SOME_SPIKES = 90.0, 30.0
 ROUGH_LOSS_PCT, SOME_LOSS_PCT = 2.0, 0.5
 FINDING_LOSS = 60.0  # lost packets an hour before a region is worth pointing out
-QUALITY_VERSION = 2  # bump when spike/rating rules change so persisted SQLite cache recomputes
+QUALITY_VERSION = 3  # bump when spike/rating rules change so persisted SQLite cache recomputes
 
 
 def mark_gaps(secs: list[dict], began=True, ended=True) -> None:
@@ -469,14 +471,15 @@ def with_quality(ms: list[dict]) -> list[dict]:
     for span in spans:
         rows: dict[tuple, list] = {}
         for r in flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {span[0]["start"] - 5}, stop: {max(m["end"] for m in span) + 5})
-          |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "rx_pps" or r._field == "max_rx_gap_ms" or r._field == "max_frametime_ms" or r._field == "fps" or r._field == "pm_between_presents_ms"))
+          |> filter(fn: (r) => r._measurement == "hopwatch_second" and (r._field == "rx_pps" or r._field == "max_rx_gap_ms" or r._field == "max_frametime_ms" or r._field == "fps" or r._field == "pm_between_presents_ms" or r._field == "session_start_unix"))
           |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
           |> group() |> sort(columns: ["_time"])'''):
             r["t"] = to_unix(r.pop("_time"))
             rows.setdefault((pc_name(r.get("pc")), r.get("server")), []).append(r)
         with CACHE_LOCK:
             for m in span:
-                seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5 and r.get("game", m["game"]) == m["game"]]
+                seconds = [dict(r) for r in rows.get((m["pc"], m.get("server")), []) if m["start"] - 5 <= r["t"] < m["end"] + 5
+                           and r.get("game", m["game"]) == m["game"] and r.get("session_start_unix", m["start"]) == m["start"]]
                 found = {**quality(m, seconds), "stutters": stutters.for_match(m, seconds), "quality_version": QUALITY_VERSION}
                 if time.time() - m["end"] > 600:  # a PC that was offline can still be uploading a recent match
                     QUALITY[m["id"]] = found
@@ -515,7 +518,7 @@ def connection(m: dict) -> str | None:
             "some" if spikes >= SOME_SPIKES or loss >= SOME_LOSS_PCT else "smooth")
 
 
-def sessions_of(ms: list[dict]) -> list[dict]:
+def sessions_of(ms: list[dict], visible: set | None = None, anchor: str = "") -> list[dict]:
     """Play sessions, kept separate per PC: two people playing at once are two sessions."""
     out, current = [], {}
     for m in sorted(ms, key=lambda m: m["start"]):
@@ -526,18 +529,36 @@ def sessions_of(ms: list[dict]) -> list[dict]:
             out.append(cur)
         cur["matches"].append(m)
         cur["end"] = max(cur["end"], m["end"])
+    result = []
     for s in out:
+        # A game switch or hidden recording must not move the session boundary.
+        # A date range may start partway through an evening. Keep the original
+        # first in-range ID when resolving a link against the complete history.
+        if anchor:
+            for i, m in enumerate(s["matches"]):
+                if str(m["id"]) == anchor:
+                    s["id"] = m["id"]
+                    s["matches"] = s["matches"][i:]
+                    break
+        if visible is not None:
+            s["matches"] = [m for m in s["matches"] if m["id"] in visible]
+            if not s["matches"]:
+                continue
+            s["start"] = s["matches"][0]["start"]
+            s["end"] = max(m["end"] for m in s["matches"])
+        result.append(s)
         s.update(summary(s["matches"]))
         s["games"] = sorted({m["game"] for m in s["matches"]})
         s["kinds"] = sorted({m.get("session_kind", "match") for m in s["matches"]})
         s["drivers"] = sorted({str(m["gpu_driver"]) for m in s["matches"]})
         s["profiles"] = sorted({str(m["profile"]) for m in s["matches"]})
-    return sorted(out, key=lambda s: -s["start"])
+    return sorted(result, key=lambda s: -s["start"])
 
 
-def session_detail(ms: list[dict], sid: str) -> dict | None:
+def session_detail(ms: list[dict], sid: str, params: dict | None = None) -> dict | None:
     """A session, plus the last earlier one on the same PC with the same games, drivers and profiles."""
-    every = sessions_of(ms)
+    selected, _ = selection(params or {}, ms)
+    every = sessions_of(ms, {m["id"] for m in selected}, sid)
     s = next((s for s in every if str(s["id"]) == sid), None)
     if s is None:
         return None
@@ -624,13 +645,8 @@ def grouped(ms: list[dict], *keys: str) -> list[dict]:
     return sorted(out, key=lambda r: -r["last"])
 
 
-COMPARE = {"driver": "gpu_driver", "profile": "profile", "pc": "pc", "version": "version"}
-# What has to be the same for a comparison to be like-for-like, besides the game. A PC brings its own driver and
-# tuning, so PCs are matched on what they were asked to do: the output settings, game version and recording type.
-CONTEXT = {"driver": ("pc", "profile", "display_config", "version", "kind"),
-           "profile": ("pc", "gpu_driver", "display_config", "version", "kind"),
-           "version": ("pc", "gpu_driver", "profile", "display_config", "kind"),
-           "pc": ("display_config", "version", "kind")}
+COMPARE = insights_mod.COMPARE
+CONTEXT = insights_mod.CONTEXT
 # Filters a person can still set by hand, for the dimensions that are not the one compared.
 HELD = ("profile", "gpu_driver", "display_config", "version")
 CONTEXT_METRICS = ("fps_avg", "fps_1pct_low", "fps_01pct_low", "pc_latency_ms", "stutter_per_hour", "stutter_observed_seconds",
@@ -724,6 +740,7 @@ def match_detail(mid: str) -> dict | None:
       |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.server == {q(m.get("server", ""))} and r.game == {q(m["game"])} and {pc_filter(tag)})
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
       |> group() |> sort(columns: ["_time"])''')
+    secs = [r for r in secs if r.get("session_start_unix", start) == start]
     for r in secs:
         r["t"] = to_unix(r.pop("_time"))
         if recordings.is_play(m):
@@ -752,10 +769,12 @@ def _influx_delete(start_unix: int, stop_unix: int, predicate: str) -> None:
         raise RuntimeError("No InfluxDB write token is configured.")
     query = urlencode({"org": ORG, "bucket": BUCKET})
     start_iso = datetime.fromtimestamp(start_unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    stop_iso = datetime.fromtimestamp(stop_unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Flux ranges exclude stop, but InfluxDB's delete includes it. Keep
+    # the first sample of a new recording starting on the next second.
+    stop_iso = datetime.fromtimestamp(stop_unix - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.999999999Z")
     body = json.dumps({"start": start_iso, "stop": stop_iso, "predicate": predicate}).encode()
-    req = Request(f"{INFLUX}/api/v2/delete?{query}", body, {"Authorization": f"Token {token}", "Content-Type": "application/json"}, method="POST")
-    with urlopen(req, timeout=15) as r:
+    req = urllib.request.Request(f"{INFLUX}/api/v2/delete?{query}", body, {"Authorization": f"Token {token}", "Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as r:
         r.read()
 
 
@@ -773,16 +792,47 @@ def delete_match(mid: str) -> tuple[int, dict]:
       |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
     if not ms:
         return 404, {"error": "Match not found"}
+    if len(ms) != 1 or str(match_id(start, ms[0].get("pc"))) != mid:
+        return 409, {"error": "Cannot identify a unique recording to delete."}
     m = normalise(ms[0])
-    pc_pred = f' AND pc="{_pred_escape(tag)}"' if tag else ""
+    game = m["game"]
+    scope = f' AND game="{_pred_escape(game)}"'
+    if tag:
+        scope += f' AND pc="{_pred_escape(tag)}"'
+    seconds = '_measurement="hopwatch_second"' + scope
+    server_filter = ""
+    if m.get("server"):
+        seconds += f' AND server="{_pred_escape(m["server"])}"'
+        server_filter = f' and r.server == {q(m["server"])}'
+    # Influx cannot express a missing tag in a delete predicate. Never issue a
+    # broader legacy delete if a tagged series could also be selected.
+    if not tag and flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start - 5}, stop: {m["end"] + 5})
+      |> filter(fn: (r) => exists r.pc and r.game == {q(game)} and
+          ((r._measurement == "hopwatch_match" and r._time == time(v: {start * 10**9})) or
+           (r._measurement == "hopwatch_second"{server_filter})))
+      |> limit(n: 1)'''):
+        return 409, {"error": "Another PC overlaps this legacy recording. Hide it instead to preserve both PCs’ data."}
+    # Only include the edge seconds when the collector identifies their
+    # recording. Adjacent matches can reuse the same game and server.
+    rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {start - 5}, stop: {m["end"] + 5})
+      |> filter(fn: (r) => r._measurement == "hopwatch_second" and r.game == {q(game)}{server_filter} and {pc_filter(tag)})
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value") |> group()''')
+    spans = []
+    for row in sorted(rows, key=lambda r: r["_time"]):
+        t = to_unix(row["_time"])
+        if row.get("session_start_unix", start if start <= t < m["end"] else None) != start:
+            continue
+        if spans and t == spans[-1][1]:
+            spans[-1][1] += 1
+        else:
+            spans.append([t, t + 1])
     try:
-        _influx_delete(start, start + 1, f'_measurement="hopwatch_match" AND game="{_pred_escape(m["game"])}"{pc_pred}')
-        sec_pred = f'_measurement="hopwatch_second" AND game="{_pred_escape(m["game"])}"{pc_pred}'
-        if m.get("server"):
-            sec_pred += f' AND server="{_pred_escape(m["server"])}"'
-        _influx_delete(m["start"] - 5, m["end"] + 5, sec_pred)
-    except Exception as e:
-        return 502, {"error": f"Could not delete from InfluxDB: {e}"}
+        # Keep the summary available for a retry until all seconds are gone.
+        for first, stop in spans:
+            _influx_delete(first, stop, seconds)
+        _influx_delete(start, start + 1, '_measurement="hopwatch_match"' + scope)
+    except (OSError, RuntimeError) as e:
+        return 502, {"error": f"Could not finish deleting this recording. Check the database and retry. {e}"}
     with CACHE_LOCK:
         QUALITY.pop(m["id"], None)
         QUALITY.pop(str(m["id"]), None)
@@ -1072,9 +1122,10 @@ def days_param(p) -> float | None:
     return None if d in ("all", "0") else float(d)
 
 
-def selection(p) -> tuple[list[dict], dict]:
+def selection(p, ms=None) -> tuple[list[dict], dict]:
     """Matches for the selected range, PC and game, with the choices that stay available whatever is selected."""
-    ms = matches(days_param(p))
+    if ms is None:
+        ms = matches(days_param(p))
     show_hidden = p.get("hidden", ["0"])[0] in ("1", "true", "yes")
     if not show_hidden:
         ms = [m for m in ms if not m.get("hidden")]
@@ -1319,8 +1370,8 @@ def check_for_updates() -> None:
 
 
 def connect_info() -> dict:
-    """What the Windows app needs to upload here. The token can only add data."""
-    return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if WRITE_TOKEN else {}
+    """Direct database settings offered by the optional Connect button."""
+    return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if CONNECT_BUTTON and WRITE_TOKEN else {}
 
 
 MAX_INGEST_BYTES = 16 << 20  # 16 MB per batch
@@ -1339,6 +1390,24 @@ def _esc_lp_tag(s: str) -> str:
     return s.replace("\\", "\\\\").replace(",", "\\,").replace("=", "\\=").replace(" ", "\\ ")
 
 
+def _pin_pc(line: str, pc: str) -> str:
+    """Split only at unescaped tag separators, leaving the field set untouched."""
+    kept, start, escaped = [], 0, False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in ", ":
+            part = line[start:i]
+            if not part.startswith("pc="):
+                kept.append(part)
+            if char == " ":
+                return ",".join(kept) + ",pc=" + _esc_lp_tag(pc) + line[i:]
+            start = i + 1
+    raise BadRequest("Malformed line protocol")
+
+
 def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
     """Validates InfluxDB line protocol measurements and optionally pins the pc tag for per-PC/friend tokens."""
     try:
@@ -1354,15 +1423,7 @@ def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
         measurement = head.split(",", 1)[0]
         if measurement not in ALLOWED_MEASUREMENTS:
             raise BadRequest(f"Unsupported measurement: {measurement}")
-        if locked_pc:
-            tag_part, sep, rest = line.partition(" ")
-            if not sep:
-                raise BadRequest("Malformed line protocol")
-            parts = tag_part.split(",")
-            kept = [parts[0]] + [t for t in parts[1:] if not t.startswith("pc=")]
-            kept.append(f"pc={_esc_lp_tag(locked_pc)}")
-            line = ",".join(kept) + " " + rest
-        out.append(line)
+        out.append(_pin_pc(line, locked_pc) if locked_pc else line)
     if not out:
         raise BadRequest("Empty ingest payload")
     return ("\n".join(out) + "\n").encode("utf-8")
@@ -1409,6 +1470,11 @@ def number(p, name: str, default: str, low: float, high: float, kind=int):
         return max(low, min(high, kind(p.get(name, [default])[0])))
     except (TypeError, ValueError):
         raise BadRequest(f"{name} must be a number") from None
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    # Leave room for a browser's concurrent cold-cache asset requests.
+    request_queue_size = 64
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1489,7 +1555,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status = influx.write_lines(INFLUX, ORG, BUCKET, WRITE_TOKEN, payload, precision=precision)
         except urllib.error.HTTPError as e:
-            return self.json({"error": f"InfluxDB rejected batch ({e.code})"}, 400 if 400 <= e.code < 500 else 502)
+            return self.json({"error": f"InfluxDB rejected batch ({e.code})"}, e.code if e.code in (400, 413, 422, 429) else 502)
         except urllib.error.URLError as e:
             print("ingest error:", e, flush=True)
             return self.json({"error": "Could not reach InfluxDB"}, 502)
@@ -1538,7 +1604,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"revoked": True, "id": tid})
         if path.startswith("/api/match/"):
             mid = unquote(path.removeprefix("/api/match/")).strip()
-            code, payload = delete_match(mid)
+            try:
+                code, payload = delete_match(mid)
+            except urllib.error.URLError as e:
+                return self.json({"error": influx_error(e)}, 502)
             return self.json(payload, code)
         return self.json({"error": "The dashboard is read-only."}, 405)
 
@@ -1696,10 +1765,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(recording_details(p))
             elif u.path == "/api/connect":
                 self.json(connect_info())
-            elif u.path == "/api/overview":
-                ms, choices = selection(p)
-                every = sessions_of(ms)
-                self.json({**choices, "summary": summary(ms), "insights": insights_mod.generate(ms), "sessions": every[:30], "session_total": len(every)})
+            elif u.path in ("/api/overview", "/api/sessions"):
+                history = matches(days_param(p))
+                ms, choices = selection(p, history)
+                every = sessions_of(history, {m["id"] for m in ms})
+                offset, limit = 0, 30
+                if u.path == "/api/overview":
+                    choices.update(summary=summary(ms), insights=insights_mod.generate(ms))
+                else:
+                    offset = number(p, "offset", "0", 0, 1000000)
+                    limit = number(p, "limit", "20", 1, 100)
+                self.json({**choices, "sessions": every[offset:offset + limit], "session_total": len(every)})
             elif u.path == "/api/export":
                 fmt = p.get("format", ["csv"])[0].lower()
                 ms, _ = selection(p)
@@ -1710,12 +1786,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send(200, export_csv(ms), "text/csv; charset=utf-8",
                               extra_headers={"Content-Disposition": 'attachment; filename="playscope-matches.csv"'})
-            elif u.path == "/api/sessions":
-                # Newest first, a page at a time, for the Overview's session history.
-                ms, choices = selection(p)
-                every = sessions_of(ms)
-                offset, limit = number(p, "offset", "0", 0, 1000000), number(p, "limit", "20", 1, 100)
-                self.json({**choices, "sessions": every[offset:offset + limit], "session_total": len(every)})
             elif u.path == "/api/matches":
                 ms, choices = selection(p)
                 ms = sorted(ms, key=lambda m: -m["start"])
@@ -1737,7 +1807,7 @@ class Handler(BaseHTTPRequestHandler):
                     ms = pick_fields(ms, fields_param)
                 self.json({**choices, "matches": ms})
             elif u.path.startswith("/api/session/"):
-                s = session_detail(matches(None), unquote(u.path.rsplit("/", 1)[1]))
+                s = session_detail(matches(None), unquote(u.path.rsplit("/", 1)[1]), p)
                 self.json(s if s else {"error": "Session not found"}, 200 if s else 404)
             elif u.path.startswith("/api/match/"):
                 d = match_detail(unquote(u.path.rsplit("/", 1)[1]))

@@ -1045,11 +1045,18 @@ fn link(wanted: bool, push: &push::State) -> ui::Link {
         (false, ..) => (Tone::Quiet, "Saved on this PC only", ""),
         // Turned on, and the uploader hasn't tried yet.
         (true, false, _) => (Tone::Warn, "Connecting to the dashboard…", ""),
-        (_, _, true) => (Tone::Good, "Dashboard connected", if push.queued > 0 { "Sending matches" } else { "" }),
-        _ if push.refused() => (Tone::Bad, "The dashboard's server refused this PC", "See Settings"),
-        _ => (Tone::Bad, "Can't reach the dashboard", if push.queued > 0 { "Matches wait on this PC" } else { "" }),
+        _ if push.nearly_full => (Tone::Bad, "Upload queue almost full", "See Settings"),
+        _ if push.error.starts_with("Cannot ") => (Tone::Bad, "Check upload storage", "See Settings"),
+        (_, _, true) => (Tone::Good, "Dashboard connected", ""),
+        _ if push.refused() => (Tone::Bad, "Dashboard refused uploads", "See Settings"),
+        _ => (Tone::Bad, "Can't reach the dashboard", ""),
     };
-    ui::Link { tone, text: text.into(), detail: detail.into(), error: push.error.clone() }
+    let detail = match push.queued {
+        0 => detail.into(),
+        1 => "1 row queued".into(),
+        n => format!("{n} rows queued"),
+    };
+    ui::Link { tone, text: text.into(), detail, error: push.error.clone() }
 }
 
 /// What the window shows. `art` is the picture of the game being played.
@@ -1145,6 +1152,8 @@ fn save_settings() {
         settings_message(&format!("Nothing was saved. Another program uses {}, so choose another overlay shortcut.", form.hotkey.trim()));
         return
     }
+    // Finish the current batch under the old destination before switching.
+    pusher().park();
     match form.save(&data_dir().join("push.ini")) {
         Ok(()) => {
             REREAD.store(true, Ordering::Relaxed);

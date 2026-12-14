@@ -13,14 +13,18 @@ function sessionBadges(s) {
   const names = s.games.join(", ");
   return `<span class="session-game-list" role="img" aria-label="${esc(names)}" title="${esc(names)}">${gameArtwork(sessionArtwork(s, s.games[0]))}${s.games.length > 1 ? `<span class="game-extra" aria-hidden="true">+${s.games.length - 1}</span>` : ""}</span>`;
 }
+// Keep the game and recording type in the link, including after a reload.
+function sessionLink(id, game = state.game, kind = state.kind) {
+  return game || kind ? href("session", id, new URLSearchParams({ game: game || "", kind: kind || "" }).toString()) : href("session", id);
+}
 /** A compact entry point; the complete sortable metrics stay in session history. */
 function recentSessionsPreview(sessions) {
-  return `<section class="panel recent-preview"><div class="section-head"><h2>Recent sessions</h2><button type="button" class="text-btn" id="view-history">View all →</button></div><div class="recent-table"><table><thead><tr><th scope="col" class="l"><span class="sr">Session</span></th><th scope="col"><span class="sr">Games</span></th><th scope="col">Played</th><th scope="col"><span class="label-wide">Recordings</span><abbr class="label-short" title="Recordings">Rec.</abbr></th><th scope="col" class="l">FPS</th></tr></thead><tbody>${sessions.slice(0, 4).map((r) => `<tr data-href="${href("session", r.id)}"><td class="l"><a href="${href("session", r.id)}" aria-label="${esc(when(r.start))} · ${esc(r.games.join(", "))} · ${esc(dur(r.minutes))}" title="${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}"><span class="session-date">${day(r.start)}</span><span class="session-time">${clock(r.start)}</span></a></td><td class="l">${sessionBadges(r)}</td><td>${dur(r.minutes)}</td><td>${f0(r.count)}</td><td class="l">${sparkBars(r.matches)}</td></tr>`).join("")}</tbody></table></div></section>`;
+  return `<section class="panel recent-preview"><div class="section-head"><h2>Recent sessions</h2><button type="button" class="text-btn" id="view-history">View all →</button></div><div class="recent-table"><table><thead><tr><th scope="col" class="l"><span class="sr">Session</span></th><th scope="col"><span class="sr">Games</span></th><th scope="col">Played</th><th scope="col"><span class="label-wide">Recordings</span><abbr class="label-short" title="Recordings">Rec.</abbr></th><th scope="col" class="l">FPS</th></tr></thead><tbody>${sessions.slice(0, 4).map((r) => `<tr data-href="${sessionLink(r.id)}"><td class="l"><a href="${sessionLink(r.id)}" aria-label="${esc(when(r.start))} · ${esc(r.games.join(", "))} · ${esc(dur(r.minutes))}" title="${esc(when(r.start))}${multiPc() ? ` · ${esc(r.pc)}` : ""}"><span class="session-date">${day(r.start)}</span><span class="session-time">${clock(r.start)}</span></a></td><td class="l">${sessionBadges(r)}</td><td>${dur(r.minutes)}</td><td>${f0(r.count)}</td><td class="l">${sparkBars(r.matches)}</td></tr>`).join("")}</tbody></table></div></section>`;
 }
 function overviewInsights(list) {
   if (!list || !list.length) return "";
   const tone = (s) => (s === "bad" || s === "warn" ? "warn" : s === "good" ? "good" : "info");
-  return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}</li>`).join("")}</ul></section>`;
+  return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}${i.recording_id != null ? ` <a href="${href("match", i.recording_id)}">View recording</a>` : ""}</li>`).join("")}</ul></section>`;
 }
 async function viewOverview() {
   const [d, games] = await Promise.all([api(`/api/overview?${query({ game: state.game })}`), api(`/api/games?${query({ game: state.game })}`)]), s = d.summary;
@@ -45,7 +49,7 @@ async function viewOverview() {
       document.querySelectorAll(".recent-table tr[data-href]").forEach((tr) => tr.onclick = (e) => {
         if (!e.target.closest("a") && !String(getSelection())) location.hash = tr.dataset.href;
       });
-      const drawSessions = (limit = 6) => dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", limit, link: (r) => href("session", r.id), cols: [
+      const drawSessions = (limit = 6) => dataTable(document.getElementById("sessions"), { rows: d.sessions, key: "start", limit, link: (r) => sessionLink(r.id), cols: [
         { k: "start", label: "Session", l: true, html: (r) => `${day(r.start)}, ${clock(r.start)}<span class="sub">${clock(r.start)}–${clock(r.end)}</span>` }, COL.pc(),
         { k: "games", label: "Games", l: true, v: (r) => r.games.join(), html: sessionGames },
         { k: "minutes", label: "Played", html: (r) => dur(r.minutes) }, { k: "count", label: "Recordings" },
@@ -73,7 +77,7 @@ const latestSession = (s) => `<section class="panel latest"><div class="latest-h
   <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> ${esc(s.games.join(", "))}</h2></div>
   <p class="muted small">${day(s.start)}, ${clock(s.start)}–${clock(s.end)} · ${recordingCount(s)} · ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p></div>
   <div class="latest-score"><span>Average FPS</span><strong>${f0(s.fps_avg)}</strong></div>
-  <a class="btn primary" href="${href("session", s.id)}">View session →</a></div>
+  <a class="btn primary" href="${sessionLink(s.id)}">View session →</a></div>
   <div class="chart" id="c-latest" role="img" aria-label="Average FPS and 1% low for each recording in the latest session"></div>
   <div class="sr">${s.matches.map((m) => `<a href="${matchLink(m)}">${esc(m.game)}, ${when(m.start)}: ${f0(m.fps_avg)} FPS, 1% low ${f0(m.fps_1pct_low)}</a>`).join(" ")}</div></section>`;
 /** A tooltip uses the selected recording's real samples and escapes all database text. */
@@ -124,13 +128,16 @@ function sessionHighlights(s) {
   return notes.length ? `<section class="panel section insights"><h2>Session highlights</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul></section>` : "";
 }
 
-async function viewSession([id]) {
-  const s = await api(`/api/session/${encodeURIComponent(id)}`), p = s.previous, ms = s.matches;
+async function viewSession([id, filters]) {
+  const params = new URLSearchParams(filters);
+  const game = params.get("game") || "", kind = params.get("kind") || "";
+  const s = await api(`/api/session/${encodeURIComponent(id)}?${new URLSearchParams({game, kind})}`), p = s.previous, ms = s.matches;
   return {
     title: `Session, ${day(s.start)}`, page: "overview",
     html: `${pageHead(day(s.start), [`${clock(s.start)}–${clock(s.end)}`, `${recordingCount(s)}, ${dur(s.minutes)} played`, multiPc() && s.pc, s.games.join(", ")].filter(Boolean).map(esc).join(" · "), "", `<a class="back" href="#/">← Overview</a>`)}
+      ${game || kind ? `<p class="small muted mb-2">Filtered session · <a href="${href("session", s.id)}">Show full session</a></p>` : ""}
       ${summaryStats(s, p)}
-      ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${href("session", p.id)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
+      ${p ? `<p class="muted small" style="margin-top:8px">Percentages compare with <a href="${sessionLink(p.id, game, kind)}">${day(p.start)}</a>, the last session with the same games, driver and tuning.</p>` : ""}
       ${sessionHighlights(s)}
       <section class="panel section"><h3>FPS by recording</h3><div class="chart" id="c-session"></div></section>
       <section class="section"><div class="section-head"><h2>Recordings</h2></div><div id="matches"></div></section>`,

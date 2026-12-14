@@ -15,14 +15,44 @@ lan_address() {
   fi
 }
 
+# Use the installed web image so this also works before the update has been
+# downloaded. SQLite's online backup includes committed changes in the WAL.
+back_up_metadata() {
+  web=$(docker ps -q --latest --filter label=com.docker.compose.project=playscope --filter label=com.docker.compose.service=web) || return 1
+  [ -n "$web" ] || return 0
+  image=$(docker inspect -f '{{.Image}}' "$web") || return 1
+  # The connection is read-only. SQLite may need to create its shared-memory file.
+  docker run --rm --network none --volumes-from "$web" --entrypoint python "$image" -c '
+import pathlib, shutil, sqlite3, sys, tempfile
+source = pathlib.Path("/data/playscope.sqlite3")
+if source.exists():
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = pathlib.Path(tmp) / source.name
+        db = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
+        dest = sqlite3.connect(snapshot)
+        db.backup(dest)
+        dest.close()
+        db.close()
+        with snapshot.open("rb") as f:
+            shutil.copyfileobj(f, sys.stdout.buffer)
+' </dev/null > "$1/metadata.tmp" || return 1
+  if [ -s "$1/metadata.tmp" ]; then
+    mv "$1/metadata.tmp" "$1/playscope.sqlite3"
+  else
+    rm -f "$1/metadata.tmp" # older installations did not have a SQLite store
+  fi
+}
+
 # Copies the database and settings to a new folder in backups/. Old copies are left for the owner to remove.
 back_up() {
-  if [ "$(docker inspect -f '{{.State.Running}}' "$1")" != true ]; then
-    echo "The database isn't running, so it wasn't backed up. Updating doesn't change it."
-    return
-  fi
   copy=backups/update-$(date +%Y%m%d-%H%M%S)
   echo "Backing up to $PWD/$copy"
+  if [ "$(docker inspect -f '{{.State.Running}}' "$1")" != true ]; then
+    echo "InfluxDB is stopped. Only the dashboard metadata can be backed up."
+    (umask 077 && mkdir -p "$copy" && chmod 700 backups "$copy" && back_up_metadata "$copy") ||
+      fail "The dashboard metadata backup failed, so nothing was changed."
+    return
+  fi
   # A container of its own does the work, so nothing is left behind in the database's.
   worker=$(docker run -d --network "container:$1" --volumes-from "$1:ro" --entrypoint influx \
     "$(docker inspect -f '{{.Config.Image}}' "$1")" backup /tmp/backup </dev/null) || fail "The backup didn't start, so nothing was changed."
@@ -33,7 +63,7 @@ back_up() {
     for file in compose.yaml .env; do
       if [ -f "$file" ]; then cp "$file" "$copy/" || exit 1; fi
     done
-    docker cp "$worker:/tmp/backup" "$copy/influx" >/dev/null 2>&1
+    docker cp "$worker:/tmp/backup" "$copy/influx" >/dev/null 2>&1 && back_up_metadata "$copy"
   ); then
     docker rm "$worker" >/dev/null
   else
@@ -106,7 +136,7 @@ If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again.
     echo "If another device can't open it, allow ports $port and 8086 through this computer's firewall."
   fi
   echo "Next, open that address on your gaming PC, go to PCs and follow the steps there."
-  echo "There is no login, so keep it on your home network."
+  echo "Sign-in is off by default. Keep the dashboard on your home network."
 }
 
 main
