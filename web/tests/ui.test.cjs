@@ -757,12 +757,12 @@ test('unavailable timing and measured zero have distinct explanations', () => {
 
 test('latest summary uses the right PC, escapes labels and omits unavailable actions', () => {
   const html = run('lastRecording({start:100, minutes:5, game:"<tag>", pc:"A & B", id:"100~A/B",spikes:1,worst_spike_ms:210})');
-  assert.match(html,/#\/match\/100~A%2FB\/worst/);
+  assert.match(html,/#\/match\/100~A%2FB\/key-moments">Explore key moments<\/a>/);
   assert.match(html,/&lt;tag&gt;/);
   assert.match(html,/A &amp; B/);
   assert.match(html,/Frame stutter capture unavailable/);
   const play=run('lastRecording({start:100,id:100,session_kind:"play",game:"Solo",minutes:3,stutters:{method:"per-frame",count:0,observed_seconds:180}})');
-  assert.doesNotMatch(play,/Connection|spikes|worst/);
+  assert.doesNotMatch(play,/Connection|spikes|key-moments/);
   assert.match(play,/Latest play session/);
   assert.equal(run('lastRecording(null)'),'');
 });

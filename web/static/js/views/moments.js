@@ -142,7 +142,9 @@ function bindMoments(m, report, requested, list, panels, extent) {
   buttons.forEach((button, i) => button.onclick = () => jump(moments[i]));
   if (requested) requestAnimationFrame(() => {
     if (!panel.isConnected) return;
-    const event = requested === "worst" ? moments[0] : moments.find(e => String(e.t - m.start) === requested);
+    // Keep links from earlier dashboard previews working.
+    const first = requested === "key-moments" || requested === "worst";
+    const event = first ? moments[0] : moments.find(e => String(e.t - m.start) === requested);
     if (event) {
       jump(event);
       buttons[moments.indexOf(event)].focus({ preventScroll: true });

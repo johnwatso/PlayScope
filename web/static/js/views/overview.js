@@ -57,7 +57,7 @@ function lastRecording(m) {
     <div class="last-actions">
       <p class="small">${esc(evidence.join(" · "))}</p>
       <a class="btn${known ? "" : " primary"}" href="${matchLink(m)}">View recording</a>
-      ${known ? `<a class="btn primary" href="${href("match", m.id, "worst")}">Jump to worst moment</a>` : ""}
+      ${known ? `<a class="btn primary" href="${href("match", m.id, "key-moments")}">Explore key moments</a>` : ""}
     </div>
   </section>`;
 }
