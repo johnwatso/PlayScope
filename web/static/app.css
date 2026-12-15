@@ -721,3 +721,43 @@ dialog.modal .modal-actions { display: flex; justify-content: flex-end; gap: 8px
 /* Bundled flags render consistently on Windows as well as emoji-capable platforms. */
 .region-label { display: inline-flex; align-items: center; gap: 6px; vertical-align: baseline; max-width: 100%; }
 .region-flag { display: inline-block; flex: none; width: 18px; height: 14px; object-fit: contain; }
+
+/* Most recently finished recording and the timeline linked from it. */
+.last-recording { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px 24px; margin-bottom: 24px; }
+.last-game { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere; }
+.last-label { font-size: 11px; letter-spacing: .08em; font-weight: 600; color: var(--link); text-transform: uppercase; }
+.last-game h2 { margin: 2px 0; font-size: 20px; line-height: 1.2; }
+.last-recording dl { display: flex; gap: clamp(16px, 3vw, 56px); margin: 0; }
+.last-recording dt { font-size: var(--xs); color: var(--muted); }
+.last-recording dd { margin: 4px 0 0; font-size: 24px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; }
+.last-recording .rating { font-size: 18px; vertical-align: 2px; }
+.last-actions { display: flex; align-items: center; gap: 8px; grid-column: 1/-1; padding-top: 12px; border-top: 1px solid var(--line); justify-content: flex-end; }
+.last-actions p { margin-right: auto; color: var(--muted); }
+.last-actions .btn { height: var(--control-h); }
+.range-heading { margin-bottom: 12px; }
+.moments { margin-top: 16px; scroll-margin-top: 16px; }
+.moment-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; }
+.moment { display: flex; align-items: baseline; gap: 10px; padding: 12px; cursor: pointer; border: 1px solid var(--line-strong); border-radius: var(--r); font: inherit; color: var(--text); background: var(--panel); text-align: left; font-variant-numeric: tabular-nums; }
+.moment:hover { background: var(--raised); }
+.moment[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.moment-time { color: var(--link); font-weight: 600; }
+.moment strong { font-weight: 600; }
+.moment-evidence { display: block; color: var(--muted); font-size: var(--xs); margin-top: 2px; }
+.moment-detail:not(:empty), .moments > p + p:not(:empty) { margin-top: 10px; font-size: var(--sm); }
+.moment-detail:empty { display: none; }
+@media (max-width: 850px) {
+  .last-recording { grid-template-columns: minmax(0, 1fr); }
+  .last-recording dl { justify-content: space-between; gap: 6px; }
+  .last-actions { flex-wrap: wrap; }
+  .last-actions p { flex-basis: 100%; }
+}
+@media (max-width: 1100px) { .moments { scroll-margin-top: calc(var(--bar) + 8px); } }
+@media (max-width: 540px) {
+  .last-actions .btn { flex: 1; font-size: var(--xs); padding: 0 6px; }
+  .last-recording dd { font-size: 20px; }
+  .last-recording .rating { font-size: 14px; }
+  .moment { padding: 9px 10px; }
+}
+@media (max-width: 380px) {
+  .last-recording dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

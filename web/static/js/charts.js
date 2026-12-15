@@ -96,6 +96,16 @@ function bucketTime(data, maxPoints, mode = "avg") {
   }
   return out;
 }
+/** Missing samples make elapsed time a poor proxy for the index of a point. */
+function timeIndex(points, t) {
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = Math.floor((hi + lo) / 2);
+    if (points[mid][0] < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 /** Adapts bars, line strokes, dense time-series bucketing and point markers to the chart's actual pixel width. */
 function fitChart(c) {
   const o = c.getOption();
@@ -121,7 +131,9 @@ function fitChart(c) {
       if (s.lineStyle?.width !== width) { patch.lineStyle = { width }; changed = true; }
     }
     if (isTime && c._raw?.[i] && c._raw[i].length > maxPoints) {
-      const raw = c._raw[i], a = Math.max(0, Math.floor((zStart / 100) * raw.length) - 1), b = Math.min(raw.length, Math.ceil((zEnd / 100) * raw.length) + 1);
+      const raw = c._raw[i];
+      const a = zStart > 0 && isNum(z.startValue) ? Math.max(0, timeIndex(raw, z.startValue) - 1) : 0;
+      const b = zEnd < 100 && isNum(z.endValue) ? Math.min(raw.length, timeIndex(raw, z.endValue) + 2) : raw.length;
       const key = `${a}:${b}:${maxPoints}`;
       if (c._bucketKey?.[i] !== key) {
         c._bucketKey[i] = key;
@@ -180,15 +192,21 @@ function dropChart(c) {
 const categories = (data) => ({ type: "category", data });
 /** Drag selects a time range on every chart of the match; double-click or the button goes back.
  * Not on touch screens, where the same drag is a scroll and a zoomed chart was hard to get out of. */
-function linkZoom(list, button) {
-  if (TOUCH) { button.hidden = true; return; }
-  const reset = () => list[0]?.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+function linkZoom(list, button, clearMoment = null) {
+  if (TOUCH && !clearMoment) { button.hidden = true; return; }
+  const reset = () => {
+    clearMoment?.();
+    list[0]?.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+  };
   list.forEach((c) => {
     c.group = "match";
     // A hidden slider holds the zoom that dragging and reset both change. (An "inside" zoom would capture the mouse wheel and stop the page scrolling.)
-    c.setOption({ dataZoom: [{ type: "slider", show: false }], toolbox: { top: -100, feature: { dataZoom: { yAxisIndex: "none", brushStyle: { color: INK.line, opacity: 0.5 } } } } });
-    c.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: true });
-    c.getZr().on("dblclick", reset);
+    c.setOption({ dataZoom: [{ type: "slider", show: false }] });
+    if (!TOUCH) {
+      c.setOption({ toolbox: { top: -100, feature: { dataZoom: { yAxisIndex: "none", brushStyle: { color: INK.line, opacity: 0.5 } } } } });
+      c.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: true });
+      c.getZr().on("dblclick", reset);
+    }
     c.on("dataZoom", () => { const z = c.getOption().dataZoom[0]; button.hidden = !z || (z.start <= 0.01 && z.end >= 99.99); });
   });
   echarts.connect("match");

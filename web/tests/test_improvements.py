@@ -169,6 +169,22 @@ class IngestAndMetaApiTests(unittest.TestCase):
 
 
 class ReliabilityTests(unittest.TestCase):
+    def test_latest_recording_uses_end_time_after_filtering_and_hiding(self):
+        rows = [
+            dict(id="1~A", start=1, end=80, game="Solo", pc="A", session_kind="play", note="private"),
+            dict(id="2~B", start=2, end=60, game="Arena", pc="B", spikes=0),
+            dict(id="3~B", start=3, end=90, game="Arena", pc="B", hidden=True),
+        ]
+        def latest(**filters):
+            selected, _ = server.selection({k: [v] for k, v in filters.items()}, rows)
+            return server.latest_recording(selected)
+
+        self.assertEqual(latest()["id"], "1~A")
+        self.assertNotIn("note", latest())
+        self.assertEqual(latest(kind="match")["spikes"], 0)
+        self.assertEqual(latest(pc="B", game="Arena")["id"], "2~B")
+        self.assertIsNone(latest(game="Absent"))
+
     def test_pc_pin_preserves_escaped_names_and_quoted_fields(self):
         line = rb'hopwatch_match,pc=Living\ room,game=The\ Finals,region=A\,B\=C gpu="Two, words",fps=144 123'
         self.assertEqual(server._validate_and_scope_lines(line, "Alex, PC"),

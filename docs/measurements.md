@@ -62,6 +62,14 @@ The match page shows counts and a timeline. **Compare** shows stutters per hour 
 
 Older matches can show **Slow seconds (estimate)**. The dashboard compares each second’s longest frame against recent average frame times (up to five preceding seconds, needing at least three), using the same three frame-time limits. Gaps or missing frame data reset that baseline. This counts seconds containing a long frame, cannot count individual stutters or identify their cause, and is kept separate from measured counts in comparisons. Matches without enough data show **Not recorded**.
 
+## Key moments
+
+The recording page checks per-second samples inside the recording. A moment can be a frame stutter, an estimated slow second on an older recording, a network spike, a likely PC freeze or a sharp FPS drop. FPS must fall to half or less of the median of the preceding five consecutive seconds with positive FPS. A missing sample resets that baseline.
+
+PlayScope ranks moments by the longest flagged frame or network gap in milliseconds. Ties use the measured stutter count, then the relative FPS drop, then the earlier time. An FPS drop alone has no measured interruption duration, so it ranks after timed interruptions. The page keeps up to three moments, skipping samples within ten seconds of a higher-ranked moment.
+
+A likely GPU or CPU / game label requires more than half the measured stutters in that second to point to the same component. A long frame and a packet gap in the same second can suggest a PC freeze. A network spike and a separate slowdown can also coincide. One-second timing alone cannot tell which happened first. Missing capture limits what PlayScope can detect.
+
 ## Match insights
 
 Each match page starts with up to five short sentences worked out from that match's own figures. Each appears only when its data was recorded:

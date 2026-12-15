@@ -40,6 +40,10 @@ The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from ther
 
 ## Session history
 
+Overview shows the most recently finished recording in the current date range, PC, game and recording type. **View recording** opens its full timeline. When the summary reports stutters, estimated slow seconds, lag spikes or likely PC freezes, **Jump to worst moment** opens the charts around the longest detected interruption.
+
+On a recording, **Key moments** lists up to three [notable interruptions](measurements.md#key-moments). Choose an elapsed time to focus every chart on the same second, with up to ten seconds of context on either side. Copy the address to share that time with someone who has dashboard access. **Reset zoom** restores the whole timeline. FPS drops are detected when the timeline loads, so they can appear here even when there was no jump button on Overview.
+
 Overview groups recordings by PC and breaks between games. Filtering by game or recording type keeps those groups together. Session links remember those filters, including after a reload. Choose **Show full session** to see the other visible recordings. Hidden recordings stay out of the totals.
 
 **What changed** holds tuning and game version constant when comparing drivers, and uses the corresponding Compare rules for profiles and game versions. When several settings changed together, a single observation explains why their effects are hard to separate. Temperature alerts link to the recording that reached the peak.

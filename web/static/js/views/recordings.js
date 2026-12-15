@@ -230,8 +230,8 @@ function timePanels(s, { anySpikes, anyLost, fanList = [], fanName = String, pla
   const fpsMarks = fpsEventMarkers(t, s, play);
   return [
     ["Frame rate (fps)", fpsMarks.sub, has("fps") ? [line("FPS", col("fps"), 0, { tone: "fps", markLine: fpsMarks.markLine })] : [], { wide: true }],
-    ["Lag spikes (ms)", `Each bar is a moment the game server went quiet. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
-      anySpikes || froze ? [bar("Server quiet for", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
+    ["Lag spikes (ms)", `Each bar marks a gap in incoming updates. Taller means longer.${froze ? " Moments when this PC froze are shown separately and aren’t counted." : ""}`,
+      anySpikes || froze ? [bar("Gap in updates", gaps("spike"), 3, { barWidth: 3, barGap: "-100%" }), ...(froze ? [bar("This PC froze", gaps("pc_freeze"), 1, { barWidth: 3 })] : [])] : [], { wide: true, fromZero: true }],
     ["Frame time (ms)", "Whichever of CPU or GPU sits closest to frame time is holding the frame rate back.", lines([["Frame time", "pm_between_presents_ms", -1], ["GPU busy", "pm_gpu_busy_ms", 0], ["CPU busy", "pm_cpu_busy_ms", 1]]), { digits: 2 }],
     ["Longest frame each second (ms)", "Tall peaks show long frames; the stutter counts below use the surrounding frame times.", has("max_frametime_ms") ? [line("Longest frame", col("max_frametime_ms"), 0, { tone: "spike", sampling: "max", smooth: 0.2 })] : [], { digits: 1, fromZero: true }],
     ["Frame stutters each second", "Each unusually slow frame counts once; possible causes use busy-time changes in the same frame.",
@@ -276,8 +276,9 @@ function matchMetaPanel(m) {
       <div class="controls"><button type="submit" class="btn">Save</button><button type="button" class="btn" id="meta-hide">${m.hidden ? "Restore recording" : "Hide recording"}</button><button type="button" class="btn" id="copy-summary">Copy Discord summary</button><span id="meta-status" class="small muted" role="status"></span></div>
     </form></section>`;
 }
-async function viewMatch([id]) {
+async function viewMatch([id, requested]) {
   const { match: m, series: s } = await api(`/api/match/${encodeURIComponent(id)}`);
+  const report = recordingMoments(m, s);
   const panels = timePanels(s, { play: isPlay(m), anySpikes: m.spikes, anyLost: m.lost_packets, fanList: fans(m), fanName: (i) => fanName(m, i) });
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
@@ -289,6 +290,7 @@ async function viewMatch([id]) {
         ...(isPlay(m) ? [] : [["Connection", rating(m.connection), "", [m.ping_samples > 0 ? `${pingText(m.ping_sum_ms / m.ping_samples, m.ping_estimated)}${m.ping_estimated ? " est." : ""}` : "", isNum(m.loss_pct) ? `${f2(m.loss_pct)}% packet loss` : `${f0(m.lost_packets)} lost packets`].filter(Boolean).join(" · ")],
         ["Lag spikes", every(spikeRate), "", m.spikes ? `${f0(m.spikes)} in all, longest ${f0(m.worst_spike_ms)} ms` : ""]])])}
       ${insightsPanel(m)}
+      ${momentPanel(report, m)}
       ${panels.length ? `<div class="section-head mt-4"><span class="muted small zoom-hint">Drag across a chart to zoom in on all of them.</span><button type="button" class="btn" id="zoom-reset" hidden>Reset zoom</button></div>
       ${panelGrid(panels)}` : `<p class="empty">No per-second data was uploaded for this match.</p>`}
       ${displayPanel(m)}
@@ -300,7 +302,7 @@ async function viewMatch([id]) {
     mount() {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
-      if (list.length) linkZoom(list, document.getElementById("zoom-reset"));
+      if (list.length) bindMoments(m, report, requested, list, panels);
       const headStatus = document.getElementById("head-action-status");
       const headCopy = document.getElementById("head-copy-summary");
       if (headCopy) headCopy.onclick = async () => {

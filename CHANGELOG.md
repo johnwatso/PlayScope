@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 📊 Dashboard
+
+- Overview shows the most recently finished recording that matches your filters, with average FPS, 1% low, stutters and connection quality.
+- **Jump to worst moment** opens the recording with all charts focused on the largest detected interruption. **Key moments** highlights up to three timestamps and explains the frame, CPU, GPU or network evidence. You can share the selected time by copying the page link.
+
 ## 0.15.0 - 2026-12-15
 
 PlayScope 0.15.0 protects queued uploads and recordings, improves dashboard comparisons and adds direct NVIDIA monitoring, diagnostics export and Fan Control support to the Windows app.

@@ -49,6 +49,8 @@ Players of THE FINALS can add a [finals.id](https://finals.id) key on the dashbo
 
 New recordings also show [display and sync settings](docs/measurements.md#display-and-sync), with FreeSync details where available and a filter in Compare. Unknown readings stay separate from off; actual VRR activity is not measured.
 
+Open **Overview** to see your latest recording. Choose **Jump to worst moment** when available to inspect a slowdown or lag spike across all charts. [How PlayScope picks key moments](docs/measurements.md#key-moments).
+
 The dashboard’s **GPU** and **CPU** pages show component metrics as cards and line graphs. Choose an overview card to open its graph, then inspect a recording or watch live readings.
 
 Opening **Live** makes the selected PC upload more often. When nobody is watching, uploads use larger batches while keeping every recorded second. The Windows app also lets you know when the dashboard has an update available.

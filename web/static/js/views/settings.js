@@ -200,6 +200,7 @@ async function viewUpdates() {
 
 async function viewHelp() {
   return { title: "What the numbers mean", html: `<article class="prose"><h1>What the numbers mean</h1>
+    <h2>Key moments</h2><p>Choose a time on a recording to zoom every chart around that second. The first moment has the longest flagged frame or network gap. PlayScope also checks for FPS falling by half against the previous five seconds. Up to three moments appear, spaced more than ten seconds apart. A likely CPU or GPU cause needs a matching busy-time jump on most stutters in that second.</p>
     <h2>Insights</h2><p>Each match page starts with a few sentences worked out from that match’s own figures: which part of the PC set the frame rate, high temperatures, a rough connection, how steady frame times were, frame stutters, and FPS against the monitor’s refresh rate and FreeSync range. A sentence only appears when its data was recorded. The limits behind them, such as 85% busy or 100°C, are judgements.</p>
     <h2>Lag spikes</h2><p>During a match the game server sends your PC a steady stream of updates, usually dozens a second. A lag spike is a moment when that stream goes quiet for at least 150 milliseconds, and at least four times longer than the usual wait between updates. In the game it can look like rubber-banding, players skipping, or shots that don’t register.</p>
     <p>“Every 1m 12s” is how often they happened on average. At most one is counted per second. “Longest” is the longest the server was quiet for.</p>

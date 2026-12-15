@@ -698,3 +698,110 @@ test('filtered session links preserve game names and type after a reload', () =>
   assert.equal(run('sessionLink(123, "", "")'), '#/session/123');
   assert.match(run('overviewInsights([{recording_id:"123~Living room",title:"Hot",detail:"Peak"}])'), /#\/match\/123~Living%20room/);
 });
+
+const diagnose = (series, match = {}) => json(`recordingMoments(${JSON.stringify({start:100, end:300, ...match})}, ${JSON.stringify(series)})`);
+
+test('moments rank distinct interruptions, keep simultaneous signals and ignore query margins', () => {
+  const {moments} = diagnose({
+    t:[99,105,110,120,170,190,230,300],
+    spike:[1,1,1,0,1,0,1,1], max_rx_gap_ms:[900,200,500,0,240,15,320,990],
+    stutter_count:[0,0,1,1,0,1,0,0], max_frametime_ms:[5,5,55,280,9,40,8,4],
+  });
+  assert.deepEqual(moments.map(m=>m.t),[110,230,170]);
+  assert.equal(moments[0].title,'Frame and network issues');
+  assert.match(moments[0].evidence,/55.0 ms longest frame.*500 ms packet gap/);
+  assert.match(moments[1].detail,/server pause/);
+});
+
+test('only measured majorities identify a likely busy component', () => {
+  const series = {t:[105,130,150,170],stutter_count:[3,1,2,null],stutter_gpu:[2,0,1,1],
+    stutter_cpu:[0,1,1,null],slow_second_estimate:[null,null,null,1],max_frametime_ms:[60,50,45,35]};
+  const {moments} = diagnose(series);
+  assert.deepEqual(moments.map(m=>m.title),['Likely GPU stutter','Likely CPU or game stutter','Frame stutter']);
+  const older=diagnose({t:[150],slow_second_estimate:[1],stutter_gpu:[1],max_frametime_ms:[33]});
+  assert.equal(older.moments[0].title,'Slow second (estimate)');
+  assert.match(older.coverage,/estimated/);
+});
+
+test('PC freezes take precedence over gaps, and offline play never gets network diagnoses', () => {
+  const s={t:[125,170],spike:[1,1],pc_freeze:[1,0],max_rx_gap_ms:[400,240],max_frametime_ms:[250,12]};
+  assert.equal(diagnose(s).moments[0].title,'Likely PC freeze');
+  const offline=diagnose(s,{session_kind:'play'});
+  assert.deepEqual(offline.moments,[]);
+  assert.doesNotMatch(offline.coverage,/network/i);
+});
+
+test('sharp drops need five consecutive positive FPS samples and allow a measured zero', () => {
+  const t=[100,101,102,103,104,105], fps=[94,100,102,120,100,50];
+  assert.equal(diagnose({t,fps}).moments[0].title,'Sharp FPS drop');
+  assert.equal(diagnose({t:[...t.slice(0,5),108],fps}).moments.length,0);
+  for (const last of [51,null,0]) {
+    fps[5]=last;
+    assert.equal(diagnose({t,fps}).moments.length,last===0?1:0);
+  }
+  fps[3]=null;
+  assert.equal(diagnose({t,fps}).moments.length,0);
+});
+
+test('unavailable timing and measured zero have distinct explanations', () => {
+  const missing=diagnose({}), measured=diagnose({t:[100],stutter_count:[0],max_rx_gap_ms:[12]}, {end:101});
+  assert.equal(missing.measured,false);
+  assert.match(missing.coverage,/Frame stutter capture unavailable.*Network timing unavailable/);
+  assert.equal(measured.measured,true);
+  assert.equal(measured.coverage,'');
+  assert.deepEqual(measured.moments,[]);
+  const partial=diagnose({t:[100,101],stutter_count:[0,0]});
+  assert.match(partial.coverage,/2 of 200 seconds/);
+  assert.match(run(`momentPanel(${JSON.stringify(partial)}, {spikes:2})`),/summary reports interruptions/);
+});
+
+test('latest summary uses the right PC, escapes labels and omits unavailable actions', () => {
+  const html = run('lastRecording({start:100, minutes:5, game:"<tag>", pc:"A & B", id:"100~A/B",spikes:1,worst_spike_ms:210})');
+  assert.match(html,/#\/match\/100~A%2FB\/worst/);
+  assert.match(html,/&lt;tag&gt;/);
+  assert.match(html,/A &amp; B/);
+  assert.match(html,/Frame stutter capture unavailable/);
+  const play=run('lastRecording({start:100,id:100,session_kind:"play",game:"Solo",minutes:3,stutters:{method:"per-frame",count:0,observed_seconds:180}})');
+  assert.doesNotMatch(play,/Connection|spikes|worst/);
+  assert.match(play,/Latest play session/);
+  assert.equal(run('lastRecording(null)'),'');
+});
+
+test('zoom uses elapsed timestamps even with a long capture gap', () => {
+  const data='[[100,1],[110,2],[10000,3],[10010,4]]';
+  assert.equal(run(`timeIndex(${data},9999)`),2);
+  assert.equal(run(`timeIndex(${data},10000)`),2);
+  assert.equal(run(`timeIndex(${data},11000)`),4);
+  assert.equal(run('momentTime(3723)'),'1:02:03');
+});
+
+test('a shared moment zooms the timeline on touch and reset preserves existing markers', () => {
+  const actions=[], marks=[], detail={}, reset={};
+  let hash;
+  const button={setAttribute(name,v){ this[name]=v; },focus(){}};
+  const panel={isConnected:true,querySelectorAll:()=>[button],querySelector:()=>detail,scrollIntoView(){}};
+  const plot={setOption(o){if(o.series) marks.push(o.series[0].markLine.data);},
+    dispatchAction(a){actions.push(a);},on(){}};
+  const sandbox=vm.createContext({
+    localStorage:{getItem:()=>null}, Intl, URLSearchParams, matchMedia:()=>({matches:true}),
+    document:{getElementById:id=>id==='moments'?panel:reset,addEventListener(){}},
+    requestAnimationFrame:fn=>fn(), history:{replaceState:(_,__,url)=>{hash=url;}},
+    plot,
+  });
+  vm.runInContext(appSource(),sandbox);
+  sandbox.echarts={connect(){}};
+  vm.runInContext(`bindMoments({id:"100~Living room",start:100}, {moments:[{t:130,detail:"Evidence"}]}, "30",
+    [plot], [["FPS","",[{markLine:{data:[{xAxis:102000}]}}]]])`,sandbox);
+  assert.equal(hash,'#/match/100~Living%20room/30');
+  assert.equal(button['aria-pressed'],'true');
+  assert.equal(detail.textContent,'00:30 · Evidence');
+  assert.equal(actions[0].startValue,120000);
+  assert.equal(actions[0].endValue,140000);
+  assert.equal(marks[0][1].xAxis,130000);
+  reset.onclick();
+  assert.equal(hash,'#/match/100~Living%20room');
+  assert.equal(button['aria-pressed'],'false');
+  assert.equal(marks[1].length,1);
+  assert.equal(marks[1][0].xAxis,102000);
+  assert.equal(actions[1].end,100);
+});

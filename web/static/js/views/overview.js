@@ -26,13 +26,50 @@ function overviewInsights(list) {
   const tone = (s) => (s === "bad" || s === "warn" ? "warn" : s === "good" ? "good" : "info");
   return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}${i.recording_id != null ? ` <a href="${href("match", i.recording_id)}">View recording</a>` : ""}</li>`).join("")}</ul></section>`;
 }
+/** Summary only. Per-second samples are fetched when the player opens the recording. */
+function lastRecording(m) {
+  if (!m) return "";
+  const st = m.stutters, play = isPlay(m), legacy = st?.method === "estimate";
+  const known = hasReportedMoment(m);
+  const evidence = [];
+  if (st?.method === "per-frame" && st.count) {
+    const causes = [[st.gpu, "likely GPU"], [st.cpu, "likely CPU or game"], [st.unclear, "unclear"]];
+    evidence.push(causes.filter(([n]) => n > 0).map(([n, label]) => `${f0(n)} ${label}`).join(" · "));
+  }
+  if (!play && m.spikes > 0) evidence.push(`${plural(m.spikes, "lag spike")} · longest ${f0(m.worst_spike_ms)} ms`);
+  if (!play && m.pc_freezes > 0) evidence.push(plural(m.pc_freezes, "likely PC freeze"));
+  if (!play && !isNum(m.spikes)) evidence.push("Network timing unavailable.");
+  if (!st) evidence.push("Frame stutter capture unavailable.");
+  else if (legacy) evidence.push("Slow seconds are estimated from older frame timing.");
+  else if (st.observed_seconds < m.minutes * 60 * 0.9) evidence.push(`Frame coverage ${f0(st.observed_seconds / (m.minutes * 60) * 100)}%`);
+  if (!evidence.length) evidence.push(play ? "No stutters in the frames checked." : "No stutters or lag spikes in the samples checked.");
+  const metrics = [
+    ["Average FPS", f0(m.fps_avg)], ["1% low", f0(m.fps_1pct_low)],
+    [legacy ? "Slow sec. (est.)" : "Stutters", st ? f0(st.count) : "–"],
+    ...(play ? [] : [["Connection", m.connection ? rating(m.connection) : (isNum(m.spikes) ? "Unrated" : "–")]]),
+  ];
+  return `<section class="panel last-recording" aria-labelledby="last-title">
+    <div class="last-game">${gameArtwork(m, true)}<div>
+      <p class="last-label">Latest ${play ? "play session" : "match"}</p><h2 id="last-title">${esc(m.game)}</h2>
+      <p class="muted small">${esc([m.pc, when(m.start), dur(m.minutes)].filter(Boolean).join(" · "))}</p>
+    </div></div>
+    <dl>${metrics.map(([k,v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+    <div class="last-actions">
+      <p class="small">${esc(evidence.join(" · "))}</p>
+      <a class="btn${known ? "" : " primary"}" href="${matchLink(m)}">View recording</a>
+      ${known ? `<a class="btn primary" href="${href("match", m.id, "worst")}">Jump to worst moment</a>` : ""}
+    </div>
+  </section>`;
+}
+
 async function viewOverview() {
   const [d, games] = await Promise.all([api(`/api/overview?${query({ game: state.game })}`), api(`/api/games?${query({ game: state.game })}`)]), s = d.summary;
   const recordings = d.sessions.flatMap((session) => session.matches).sort((a, b) => a.start - b.start).slice(-40);
   return {
     title: "Overview",
     html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
-      ${s.count ? summaryStats(s, null, recordings, true) : nothing("No recordings in this range.")}
+      ${lastRecording(d.latest)}
+      ${s.count ? `<h2 class="range-heading">Performance <span class="period-note">· ${RANGE_NAMES[state.days]}</span></h2>${summaryStats(s, null, recordings, true)}` : nothing("No recordings in this range.")}
       ${overviewInsights(d.insights)}
       ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
       ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.session_total > d.sessions.length ? `Latest ${d.sessions.length} of ${d.session_total} sessions. ` : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.session_total > d.sessions.length ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,

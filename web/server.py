@@ -555,6 +555,16 @@ def sessions_of(ms: list[dict], visible: set | None = None, anchor: str = "") ->
     return sorted(result, key=lambda s: -s["start"])
 
 
+def latest_recording(ms: list[dict]) -> dict | None:
+    """An overlapping session on another PC may have started later but finished first."""
+    if not ms:
+        return None
+    m = max(ms, key=lambda r: (r["end"], r["start"], str(r["id"])))
+    fields = ("id", "pc", "game", "icon_url", "session_kind", "start", "end", "minutes", "fps_avg",
+              "fps_1pct_low", "stutters", "spikes", "worst_spike_ms", "pc_freezes", "connection")
+    return {k: m[k] for k in fields if k in m}
+
+
 def session_detail(ms: list[dict], sid: str, params: dict | None = None) -> dict | None:
     """A session, plus the last earlier one on the same PC with the same games, drivers and profiles."""
     selected, _ = selection(params or {}, ms)
@@ -1771,7 +1781,7 @@ class Handler(BaseHTTPRequestHandler):
                 every = sessions_of(history, {m["id"] for m in ms})
                 offset, limit = 0, 30
                 if u.path == "/api/overview":
-                    choices.update(summary=summary(ms), insights=insights_mod.generate(ms))
+                    choices.update(summary=summary(ms), insights=insights_mod.generate(ms), latest=latest_recording(ms))
                 else:
                     offset = number(p, "offset", "0", 0, 1000000)
                     limit = number(p, "limit", "20", 1, 100)
