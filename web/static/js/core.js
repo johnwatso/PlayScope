@@ -11,7 +11,7 @@ const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private
 const state = {
   kind: stored("kind", ""), days: stored("days", "30"), pc: stored("pc", ""), game: "", gameAxis: stored("gameAxis", "matches"), gameMarks: stored("gameMarks", "icons"), liveSpan: stored("liveSpan", "10"), showNotes: stored("showNotes", "off") === "on",
   rules: { minimum: stored("networkMinimum", "3"), spikes: stored("networkSpikes", "60"), loss: stored("networkLoss", "60") },
-  serverSearch: "", serverFlagged: false,
+  serverSearch: "", serverFlagged: false, starred: false, region: "",
   benchTest: "",
   compare: { game: "", profile: "", gpu_driver: "", display_config: "", version: "", arena: "", mode: "" }, baseline: {}, selected: {}, compareBar: "fps_avg", compareAll: "", refineOpen: false,
   pcs: [], live: [], connect: {},
@@ -44,7 +44,7 @@ function every(perHour) {
   return `every ${dur(s / 60)}`;
 }
 const perHour = (n, minutes) => (isNum(n) && minutes > 0 ? (n * 60) / minutes : null);
-const RATINGS = { smooth: "Smooth", some: "Some lag", rough: "Rough" };
+const RATINGS = { smooth: "Smooth", some: "Some lag", rough: "Unstable" };
 const rating = (r) => (RATINGS[r] ? `<span class="rating ${r}">${RATINGS[r]}</span>` : `<span class="muted" title="Too short to judge">–</span>`);
 const verdict = (a) => `<span class="rating ${esc(a.status)}">${esc(a.label)}</span>`;
 function delta(a, b, higherIsBetter = true) {
@@ -92,6 +92,9 @@ const profileText = (p) => (p && p !== "unlabelled" ? esc(p) : `<span class="mut
 // ---------- pieces ----------
 /** Lucide 1.89.0 icons, copied verbatim from lucide-static (see lucide-LICENSE.txt): one per page in the menu, the rest for headline numbers and controls. */
 const ICONS = {
+  health: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>',
+  expand: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>',
   overview: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>', // Lucide "layout-grid"
   live: '<path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/>', // Lucide "radio"
   sessions: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>', // Lucide "layers"

@@ -51,6 +51,8 @@ New recordings also show [display and sync settings](docs/measurements.md#displa
 
 Open **Overview** to see your latest recording. Choose **Explore key moments** to see how frame rate and network activity changed at the same time. [How PlayScope picks key moments](docs/measurements.md#key-moments).
 
+[Customise Overview](docs/dashboard.md#finding-your-way-around), explore hosting regions under **Servers**, or use **Compare → Before and after** to check a driver or hardware change. [System health](docs/dashboard.md#system-health) shows PC check-ins, sensor coverage, database access and backup reports.
+
 The dashboard’s **GPU** and **CPU** pages show component metrics as cards and line graphs. Choose an overview card to open its graph, then inspect a recording or watch live readings.
 
 Opening **Live** makes the selected PC upload more often. When nobody is watching, uploads use larger batches while keeping every recorded second. The Windows app also lets you know when the dashboard has an update available.

@@ -24,7 +24,7 @@ function recentSessionsPreview(sessions) {
 function overviewInsights(list) {
   if (!list || !list.length) return "";
   const tone = (s) => (s === "bad" || s === "warn" ? "warn" : s === "good" ? "good" : "info");
-  return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}${i.recording_id != null ? ` <a href="${href("match", i.recording_id)}">View recording</a>` : ""}</li>`).join("")}</ul></section>`;
+  return `<section class="panel section insights"><h2>What changed</h2><ul>${list.map((i) => `<li class="${tone(i.severity)}"><b>${esc(i.title)}</b> — ${esc(i.detail)}${i.evidence ? ` <span class="small muted">${esc(i.evidence)}</span>` : ""}${i.recording_id != null ? ` <a href="${href("match", i.recording_id)}">View recording</a>` : ""}</li>`).join("")}</ul></section>`;
 }
 /** Summary only. Per-second samples are fetched when the player opens the recording. */
 function lastRecording(m) {
@@ -69,13 +69,18 @@ async function viewOverview() {
     title: "Overview",
     html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
       ${lastRecording(d.latest)}
-      ${s.count ? `<h2 class="range-heading">Performance <span class="period-note">· ${RANGE_NAMES[state.days]}</span></h2>${summaryStats(s, null, recordings, true)}` : nothing("No recordings in this range.")}
+      ${recordingHealth(d.latest)}
+      ${s.count ? `<div class="section-head"><h2>Performance <span class="period-note">· ${RANGE_NAMES[state.days]}</span></h2>
+        <button type="button" class="text-btn" id="customise">Edit cards</button></div>
+        <div id="my-metrics">${summaryStats(s, null, recordings, true)}</div>
+        ${activityPanel(d.activity || [])}` : nothing("No recordings in this range.")}
       ${overviewInsights(d.insights)}
       ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
       ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.session_total > d.sessions.length ? `Latest ${d.sessions.length} of ${d.session_total} sessions. ` : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.session_total > d.sessions.length ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
     mount() {
       bindFilters(); drawLive();
       if (!d.sessions.length) return;
+      bindDashboard();
       sessionChart("c-latest", d.sessions[0]);
       document.getElementById("view-history").onclick = () => {
         const history = document.getElementById("session-history");
@@ -160,7 +165,7 @@ function sessionHighlights(s) {
   }
   const rough = (s.matches || []).filter((m) => m.connection === "rough");
   if (rough.length) {
-    notes.push(["warn", `${plural(rough.length, "match", "matches")} had a rough connection (${rough.map((m) => clock(m.start)).join(", ")}).`]);
+    notes.push(["warn", `${plural(rough.length, "match", "matches")} had an unstable connection (${rough.map((m) => clock(m.start)).join(", ")}).`]);
   }
   return notes.length ? `<section class="panel section insights"><h2>Session highlights</h2><ul>${notes.map(([tone, text]) => `<li class="${tone}"><span class="sr">${INSIGHT_LABELS[tone]}: </span>${esc(text)}</li>`).join("")}</ul></section>` : "";
 }

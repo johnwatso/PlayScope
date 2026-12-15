@@ -56,8 +56,9 @@ class StoreAndAuthTests(unittest.TestCase):
             try:
                 with mock.patch.object(server, "AUTH", a), mock.patch.object(server, "DATA", Path(tmp)):
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                    c.request("GET", "/api/pcs")
-                    self.assertEqual(c.getresponse().status, 401)
+                    for path in ("/api/pcs", "/api/search", "/api/health"):
+                        c.request("GET", path)
+                        self.assertEqual(c.getresponse().status, 401)
                     c.request("GET", "/")
                     r = c.getresponse()
                     self.assertEqual(r.status, 302)
@@ -242,6 +243,46 @@ class ReliabilityTests(unittest.TestCase):
             self.assertEqual(json.loads(request.data)["stop"], "1970-01-01T00:16:40.999999999Z")
 
 
+class HealthTests(unittest.TestCase):
+    def test_visible_history_and_bounded_heartbeats(self):
+        rows = [{"pc":"Desk", "id":1, "end":10, "game":"A", "fps_avg":120},
+                {"pc":"Desk", "id":2, "end":12, "game":"Hidden", "hidden":True}]
+        with mock.patch.object(server, "HEARTBEATS", {}), mock.patch.object(server, "recorded", return_value=rows), \
+             mock.patch.object(server, "flux", return_value=[]):
+            for n in range(260):
+                server.remember_agent(str(n), {})
+            self.assertEqual(len(server.HEARTBEATS), 256)
+            for info in server.HEARTBEATS.values():
+                info["seen"] -= 86401
+            server.remember_agent("Desk", {"collector":["0.16.0"], "queued":["0"], "uploaded":["123"]})
+            pc, = server.health_info()["pcs"]
+            self.assertEqual((pc["id"], pc["collector"], pc["queued"], pc["uploaded"]), (1, "0.16.0", 0, 123))
+            self.assertTrue(pc["sensors"]["Frame rate"])
+            self.assertFalse(pc["sensors"]["Frame timing"])
+            server.remember_agent("Desk", {"collector":["<invalid>"], "queued":["-1"], "uploaded":["9"*15]})
+            pc, = server.health_info()["pcs"]
+            for key in ("collector", "queued", "uploaded"):
+                self.assertIsNone(pc[key])
+
+    def test_unavailable_database_keeps_installation_reports(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "DATA", Path(tmp)), \
+             mock.patch.object(server.influx, "query_flux", side_effect=OSError("offline")):
+            (Path(tmp) / "last-backup").write_text("12345 120")
+            (Path(tmp) / "db-size").write_text("bad input")
+            health = server.health_info()
+            self.assertTrue(health["history_unavailable"])
+            self.assertEqual(health["database"], "Unavailable")
+            self.assertEqual(health["backup"], {"at":12345, "bytes":120*1024})
+            self.assertIsNone(health["storage"])
+            self.assertIsNone(health["retention"])
+
+    def test_ping_tiers_keep_sample_counts_separate(self):
+        row = dict(ping_samples=2, ping_sum_ms=20, minutes=10)
+        tier, = server.ping_tiers([dict(row, spikes=0), dict(row, ping_estimated=True, pm_pc_latency_ms_avg=9)])
+        self.assertEqual((tier["count"],tier["timed"],tier["latency_count"],tier["estimates"]), (2,1,1,1))
+        self.assertFalse(tier["ping_estimated"])
+
+
 class InsightsTests(unittest.TestCase):
     def test_multiple_changes_are_reported_once(self):
         rows = [dict(start=i, pc="Desk", game="Apex", minutes=10, version="1.0",
@@ -250,6 +291,9 @@ class InsightsTests(unittest.TestCase):
         found = server.insights_mod.generate(rows)
         self.assertEqual([i["kind"] for i in found], ["combined_fps"])
         self.assertIn("driver and tuning profile", found[0]["detail"])
+        self.assertIn("3 vs 3", found[0]["evidence"])
+        rows[0]["fps_avg"] = None
+        self.assertIn("Small sample · 3 vs 2", server.insights_mod.generate(rows)[0]["evidence"])
         for row in rows:
             row.update(profile="Stock", version=row["gpu_driver"])
         self.assertEqual([i["kind"] for i in server.insights_mod.generate(rows)], ["combined_fps"])

@@ -161,7 +161,7 @@ pub fn test_connection(config: &Config) -> Result<(), String> {
 
 /// What the window shows, e.g. "Live push: on" / "Live push: 1,234 rows queued (server unreachable)".
 #[derive(Clone, Default, PartialEq)]
-pub struct State { pub enabled: bool, pub queued: u64, pub nearly_full: bool, pub error: String }
+pub struct State { pub enabled: bool, pub queued: u64, pub last_upload: Option<u64>, pub nearly_full: bool, pub error: String }
 
 impl State {
     /// The server answered, but said no: a wrong token, organization or bucket.
@@ -332,6 +332,7 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
     let mut last_err = String::new();
     let mut next_try = Instant::now();
     let mut seen: Option<Config> = None;
+    let mut last_upload = None;
     let mut works = false; // these settings have reached the server since the last failure
     let mut last_flush = Instant::now();
     loop {
@@ -349,6 +350,7 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
         };
         if seen.as_ref() != Some(&cfg) {
             seen = Some(cfg.clone());
+            last_upload = None;
             works = false;
             next_try = Instant::now();
         }
@@ -368,7 +370,11 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
         let mut err = String::new();
         if Instant::now() >= next_try {
             let mut delay = 30;
-            if let Err((kind, reason)) = flush_queue(shared, &queue, |body| post(&cfg, body)) {
+            if let Err((kind, reason)) = flush_queue(shared, &queue, |body| {
+                post(&cfg, body)?;
+                last_upload = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
+                Ok(())
+            }) {
                 if kind == Failure::Settings { delay = 300 }
                 err = reason;
             }
@@ -385,7 +391,7 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
         }
         let nearly_full = std::fs::metadata(&queue).is_ok_and(|m| m.len() >= QUEUE_CAP * 9 / 10);
         let queued = queue_len(&queue) + shared.rows.lock().unwrap().len() as u64;
-        *state.lock().unwrap() = State { enabled: true, queued, nearly_full, error: err };
+        *state.lock().unwrap() = State { enabled: true, queued, last_upload, nearly_full, error: err };
     }
 }
 

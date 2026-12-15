@@ -83,7 +83,7 @@ test('rates read as how often something happened', () => {
 });
 test('a short or unrated match is not called smooth', () => {
   assert.ok(!run('rating(null)').includes('Smooth'));
-  assert.ok(run('rating("rough")').includes('Rough'));
+  assert.ok(run('rating("rough")').includes('Unstable'));
 });
 test('trend breaks after a session gap, using match end rather than start', () => {
   assert.deepEqual(json('trendPoints([[1000,200,150,5000],[6000,210,160,6500],[10000,190,140,10500]],1,2700)'),
@@ -541,7 +541,7 @@ test('Fan curve insights highlight high hotspot headroom, large deltas, and bala
 test('Session highlights detect best/lowest FPS, thermal drift, and rough matches', () => {
   assert.equal(run('sessionHighlights({ games: ["The Finals"], matches: [{ start: 1, game: "The Finals", fps_avg: 200 }] })'), '');
   const html = run('sessionHighlights({ games: ["The Finals"], matches: [{ start: 1000, game: "The Finals", fps_avg: 220, gpu_hotspot_max: 74 }, { start: 2000, game: "The Finals", fps_avg: 215, gpu_hotspot_max: 75 }, { start: 3000, game: "The Finals", fps_avg: 195, gpu_hotspot_max: 81 }, { start: 4000, game: "The Finals", fps_avg: 190, gpu_hotspot_max: 83, connection: "rough" }] })');
-  assert.ok(html.includes('Session highlights') && html.includes('Best FPS') && html.includes('drifted down') && html.includes('rough connection'));
+  assert.ok(html.includes('Session highlights') && html.includes('Best FPS') && html.includes('drifted down') && html.includes('unstable connection'));
   const summary = run('discordSummary({ game: "The Finals", arena: "Seoul", mode: "Ranked", minutes: 15, fps_avg: 198, fps_1pct_low: 145, ping_samples: 10, ping_sum_ms: 240, ping_estimated: false })');
   assert.ok(summary.includes('Seoul') && summary.includes('24 ms'));
 });
@@ -809,4 +809,59 @@ test('a shared moment zooms the timeline on touch and reset preserves existing m
   assert.equal(marks[1].length,1);
   assert.equal(marks[1][0].xAxis,102000);
   assert.equal(actions[1].end,100);
+});
+
+test('ping comparisons distinguish zero, missing data and small samples', () => {
+  const low = {label:'Low', count:12, timed:2, spikes_per_hour:0, rated:0};
+  const high = {label:'High', count:10, timed:2, spikes_per_hour:18, estimates:1, rated:0};
+  const panel = (a,b) => run('pingTierPanel('+JSON.stringify([a,b])+')');
+  const html = panel(low,high);
+  assert.match(html,/None were measured/);
+  assert.match(html,/Includes estimated ping/);
+  assert.doesNotMatch(html,/×|Infinity|NaN/);
+  for (const row of [{...low,timed:1},{...low,spikes_per_hour:null}]) {
+    assert.match(panel(row,high),/Collecting data/);
+    assert.doesNotMatch(panel(row,high),/similar|No clear increase|×|None were measured/);
+  }
+});
+
+test('before and after uses measured samples and requires separated ranges for a trend', () => {
+  const compare = (a,b,dir=1) => json('reviewChange('+[a,b].map(rows=>JSON.stringify(rows.map(x=>({x})))).join(',')+',"x",'+dir+')');
+  assert.equal(compare([99,100,101],[107,108,109]).trend,'Improvement');
+  assert.equal(compare([99,100,101],[107,108,109],-1).trend,'Regression');
+  assert.equal(compare([99,100,101],[106,107,108]).trend,'');
+  assert.equal(compare([99,100,109],[109,110,111]).trend,'');
+  assert.equal(compare([99,100,null],[109,110,111]).trend,'');
+  assert.equal(compare([0,0,0],[109,110,111]).pct,null);
+  assert.deepEqual(compare([null],[0]),{from:null,to:0,pct:null,n:0,m:1,trend:''});
+  assert.match(run('(()=>{ const r={id:4}; return reviewResults([r],[r],"single") })()'),/different recordings/);
+});
+
+test('hardware detection ignores missing components and separates driver rollbacks', () => {
+  const rows = [{id:1,start:1,gpu:'A',gpu_driver:'1'}, {id:2,start:2,gpu:'A',cpu:'X',gpu_driver:'2'},
+    {id:3,start:3,gpu:'unknown',cpu:'X',gpu_driver:'unknown'}, {id:4,start:4,gpu:'B',cpu:'X',gpu_driver:'1'}];
+  const changes = mode => json('changePoints('+JSON.stringify(rows.slice().reverse())+',"'+mode+'").map(p=>[p.id,p.before.length,p.after.length])');
+  assert.deepEqual(changes('hardware'),[['4',3,1]]);
+  assert.deepEqual(changes('driver'),[['4',1,1],['2',1,1]]);
+});
+
+test('play activity uses local days, duration weighting and best recorded FPS per game', () => {
+  const stats=json(`(()=>{
+    const row=(d,minutes,fps_avg)=>({start:+new Date(2026,4,d,12)/1000,game:"A",minutes,fps_avg});
+    return activityStats([row(13,20,null),row(14,5,100),row(15,15,200)],new Date(2026,4,20));
+  })()`);
+  assert.deepEqual(stats.current,{minutes:20,fps:175});
+  assert.deepEqual(stats.previous,{minutes:20,fps:null});
+  assert.equal(stats.best[0].fps_avg,200);
+  assert.equal(stats.cells.at(-1).key,'2026-05-20');
+  assert.match(run('recordingHealth({})'),/No temperature data.*Network not measured.*No frame timing/);
+});
+
+test('unrated and unmapped locations remain visible without implying a rating', () => {
+  const card=run('regionPanel({regions:["Sydney, AU","Unknown"].map(region=>({region,game:"<test>",count:1,rated:0,rough:0,network_metrics:{}})),history:[]})');
+  assert.equal(card.match(/class="map-pin/g).length,1);
+  assert.match(card,/Unmapped locations/);
+  assert.match(card,/Unrated/);
+  assert.doesNotMatch(card,/0\/0|<test>/);
+  assert.equal(run('fileSize(null)'),'Not reported');
 });

@@ -14,7 +14,7 @@ Each match is rated:
 
 | Rating | Lag spikes | or packet loss |
 | --- | --- | --- |
-| Rough | 90 an hour or more | 2% or more |
+| Unstable | 90 an hour or more | 2% or more |
 | Some lag | 30 an hour or more | 0.5% or more |
 | Smooth | fewer | less |
 
@@ -46,7 +46,7 @@ The range comes from an AMD FreeSync block in the monitor’s EDID, or from its 
 
 FPS inside the range does not prove FreeSync was working. Low frame rate compensation can keep VRR working below that range, and driver overrides can alter behaviour. Hardware validation with actual gameplay is still needed; software tests and a successful Windows build do not establish that a particular monitor/driver combination reports correctly.
 
-**Compare** labels recordings by their most frequently sampled output configuration and only compares recordings with the same one ([comparisons](#comparisons)). Changed or missing settings remain visible. This does not hold graphics quality, maps, modes, internal resolution, effective V-Sync or frame caps constant.
+The matched tabs in **Compare** label recordings by their most frequently sampled output configuration and only compare recordings with the same one ([comparisons](#comparisons)). Changed or missing settings remain visible. This does not hold graphics quality, maps, modes, internal resolution, effective V-Sync or frame caps constant.
 
 ## Frame stutters
 
@@ -76,7 +76,7 @@ Each match page starts with up to five short sentences worked out from that matc
 
 - Which part set the frame rate, from how much of each frame the CPU and GPU were busy for. Both at 85% or more is evenly matched; neither means something else, such as a frame rate cap, V-Sync or the game, limited FPS.
 - A GPU hotspot of 100°C or more, or a CPU of 90°C or more.
-- A rough connection, in online matches only.
+- An unstable connection, in online matches only.
 - Uneven frame times, when the 1% low is under half the average, or steady ones, at 70% or more.
 - No frame stutters in at least three minutes of checked frames, or 30 or more an hour.
 - An average FPS more than 10% above the refresh rate, and time below or inside the monitor's FreeSync range when at least half the frame time was checked.
@@ -101,7 +101,9 @@ A gap of 45 minutes starts a new session. Change this with `SESSION_GAP_MIN` on 
 
 ### Comparisons
 
-**Compare** sets one driver, tuning profile, PC or game version of a game against a baseline, like-for-like. Each one's recordings are split by everything else that affects performance: the PC, tuning profile, driver, output settings, game version and whether it was an online match or a play session (leaving out the thing being compared; PCs are matched on output settings, game version and recording type only, since each PC has its own driver and tuning). Only groups both sides have are compared. Each side is averaged within a group, weighted by recording length, and the groups are combined using the same weight for both sides: half the harmonic mean of the two sides' playing time in that group, so a group counts for little unless both sides played it. Without this, a driver mostly used on a faster PC or at a lower resolution would look faster. Recordings with no counterpart are left out and listed. **Use all recordings** shows the plain averages instead.
+**Before and after** uses the median for each metric, giving each recording with that reading equal weight. Percentages use the first median as the baseline and stay blank when it is zero or missing. FPS and latency get an improvement or regression label only when each side has at least three readings, their ranges do not overlap and the medians differ by at least 8%. This is a descriptive rule. Other changes can explain the difference.
+
+The other tabs in **Compare** set one driver, tuning profile, PC or game version of a game against a baseline, like-for-like. Each one's recordings are split by everything else that affects performance: the PC, tuning profile, driver, output settings, game version and whether it was an online match or a play session (leaving out the thing being compared; PCs are matched on output settings, game version and recording type only, since each PC has its own driver and tuning). Only groups both sides have are compared. Each side is averaged within a group, weighted by recording length, and the groups are combined using the same weight for both sides: half the harmonic mean of the two sides' playing time in that group, so a group counts for little unless both sides played it. Without this, a driver mostly used on a faster PC or at a lower resolution would look faster. Recordings with no counterpart are left out and listed. **Use all recordings** shows the plain averages instead.
 
 A change is marked better or worse only when it is larger than the usual variation between recordings: twice the standard error of the difference, from how much each recording's value varies around its group's average. That needs at least two more recordings than groups. Average FPS, 1% and 0.1% lows, PC latency and measured stutters are judged this way; other changes stay grey. Higher FPS and lower PC latency and stutter rates count as better; GPU clock, voltage and power are only shown as different. Fewer than 3 recordings or 20 minutes on either side is flagged as **Not much data**.
 
@@ -139,7 +141,7 @@ Lookups happen on your own machines, so server addresses aren't sent to anyone e
 
 ## Servers
 
-Servers are listed by game and address. One is marked as a repeat problem after at least 3 matches, 15 minutes and 2 sessions, when two-thirds of its matches pass the limit. The limits start at 60 lag spikes or 60 lost packets an hour. You can change them on the page, and your browser remembers them.
+Servers are listed by game and address. The **Worth monitoring** filter includes servers with repeated lag or packet loss after at least 3 matches, 15 minutes and 2 sessions, when two-thirds of its matches pass the limit. The limits start at 60 lag spikes or 60 lost packets an hour. You can change them on the page, and your browser remembers them.
 
 ### Server advice
 
@@ -147,12 +149,12 @@ PlayScope never blocks anything. Each piece of advice shows its evidence, for th
 
 | Advice | Needs |
 | --- | --- |
-| Too few matches | Fewer than 3 matches of 3 minutes or more with loss measured, 15 minutes in total, or 2 sessions |
+| Collecting data | Fewer than 3 matches of 3 minutes or more with loss measured, 15 minutes in total, or 2 sessions |
 | No repeated issues | Enough history, and no repeated loss |
-| Watch | Repeated loss, but not enough to suggest blocking |
-| Consider blocking | All of the conditions below |
+| Worth monitoring | Elevated loss with limited evidence about the cause |
+| Explore alternatives | All of the conditions below |
 
-**Consider blocking** needs:
+**Explore alternatives** needs:
 
 - at least 5 matches and 30 minutes with loss measured as a percentage, covering at least 80% of the recorded time
 - two-thirds of those matches at 1% loss or more, across at least 3 sessions
@@ -160,4 +162,4 @@ PlayScope never blocks anything. Each piece of advice shows its evidence, for th
 
 A cleaner server is another address for the same game within 90 minutes, with the same tuning and graphics driver. It must have at most 0.2% loss, and be better by at least 3 times and 0.5 percentage points. If servers in one session disagree, that session doesn't count. If other servers were bad too, the problem isn't blamed on this one.
 
-Matches from before packet totals were recorded can lead to **Watch** at 60 lost packets an hour, but not to **Consider blocking** or **No repeated issues**. Ping, lag spikes and FPS never cause advice. One address can host many games and its quality can change, so the advice describes your own connections only.
+Matches from before packet totals were recorded can lead to **Worth monitoring** at 60 lost packets an hour, but not to **Explore alternatives** or **No repeated issues**. Ping, lag spikes and FPS never cause advice. One address can host many games and its quality can change, so the advice describes your own connections only.

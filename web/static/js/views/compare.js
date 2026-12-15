@@ -193,7 +193,7 @@ function showCompareCaveat(e) {
 }
 
 function compareTabs(by) {
-  return `<div class="cmp-tabs" role="navigation" aria-label="Compare by">${Object.entries(BY).map(([k, [label, , , ic]]) =>
+  return `<div class="cmp-tabs" role="navigation" aria-label="Compare by"><a href="#/review"${by==="review" ? ' aria-current="page"' : ""}>${icon("compare")}Before and after</a>${Object.entries(BY).map(([k, [label, , , ic]]) =>
     `<a href="${href("compare", k)}"${k === by ? ` aria-current="page"` : ""}>${icon(ic)}${label.includes(" ") ? `<span class="label-wide">${label}</span><span class="label-short">${label.split(" ").at(-1).replace(/^./, (c) => c.toUpperCase())}</span>` : `<span>${label}</span>`}</a>`).join("")}</div>`;
 }
 /** A labelled select with an icon inside it. */

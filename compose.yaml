@@ -157,7 +157,14 @@ services:
         }
         if grep -q ^checking /data/updater-status 2>/dev/null; then say failed "Stopped during an update."; fi
         next=0
+        storage=0
         while :; do
+          if [ "$$(date +%s)" -ge "$$storage" ]; then
+            if usage=$$(compose exec -T influxdb du -sk /var/lib/influxdb2 2>/dev/null); then
+              echo "$$(date +%s) $$(echo "$$usage" | cut -f1)" > /data/db-size
+            fi
+            storage=$$(($$(date +%s) + 3600))
+          fi
           touch /data/updater-seen
           if [ -e /data/update-now ]; then
             rm -f /data/update-now

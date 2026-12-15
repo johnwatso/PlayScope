@@ -68,7 +68,7 @@ function insights(m) {
   if (isNum(m.cpu_temp_max) && m.cpu_temp_max >= 90) out.push(["warn", `The CPU peaked at ${f0(m.cpu_temp_max)}°C, close to where many CPUs slow down to protect themselves.`]);
   if (!isPlay(m) && m.connection === "rough") {
     const rate = perHour(m.spikes, m.minutes);
-    out.push(["warn", `The connection was rough${isNum(rate) && rate > 0 ? `, with ${f0(rate)} lag spikes an hour` : ""}${isNum(m.loss_pct) && m.loss_pct >= 2 ? ` and ${f2(m.loss_pct)}% packet loss` : ""}.`]);
+    out.push(["warn", `The connection was unstable${isNum(rate) && rate > 0 ? `, with ${f0(rate)} lag spikes an hour` : ""}${isNum(m.loss_pct) && m.loss_pct >= 2 ? ` and ${f2(m.loss_pct)}% packet loss` : ""}.`]);
   }
   if (isNum(m.fps_avg) && m.fps_avg > 0 && isNum(m.fps_1pct_low)) {
     const ratio = m.fps_1pct_low / m.fps_avg;
@@ -283,7 +283,7 @@ async function viewMatch([id, requested]) {
   const spikeRate = perHour(m.spikes, m.minutes);
   return {
     title: `${m.game}, ${day(m.start)}`, page: "sessions",
-    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), `<div class="controls"><button type="button" class="btn" id="head-copy-summary">Copy summary</button><button type="button" class="btn btn-danger" id="head-delete">Delete</button><span id="head-action-status" class="small muted" role="status"></span></div>`, `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
+    html: `${pageHead(`${isPlay(m) ? "Play session: " : ""}${gameLabel(m, true)}${m.region ? ` in ${regionLabel(m.region)}` : ""}`, [m.arena, m.mode, `${day(m.start)}, ${clock(m.start)}–${clock(m.end)}`, dur(m.minutes), multiPc() && m.pc, m.version && m.version !== NO_VERSION && `Version ${m.version}`, `Driver ${m.gpu_driver}`, m.profile !== "unlabelled" && m.profile].filter(Boolean).map(esc).join(" · "), `<div class="controls"><button class="btn" id="save-card">Save image</button><button type="button" class="btn" id="head-copy-summary">Copy summary</button><button type="button" class="btn btn-danger" id="head-delete">Delete</button><span id="head-action-status" class="small muted" role="status"></span></div>`, `<a class="back" href="#/${recordingsPage(m)}">← ${isPlay(m) ? "Play sessions" : "Matches"}</a>`)}
       ${stats([["Average FPS", f0(m.fps_avg), "", gpuBusy(isNum(m.fps_avg) && isNum(m.pm_gpu_busy_ms_avg) ? Math.min(100, (m.fps_avg * m.pm_gpu_busy_ms_avg) / 10) : null)], ["1% low", f0(m.fps_1pct_low), "fps", `0.1% low ${f0(m.fps_01pct_low)}`],
         latencyStat({ pc_latency_ms: m.pm_pc_latency_ms_avg, until_displayed_ms: m.pm_until_displayed_ms_avg }),
         ["GPU hotspot peak", f0(m.gpu_hotspot_max), "°C", `CPU peak ${unit(f0(m.cpu_temp_max), "°C")}`],
@@ -303,6 +303,11 @@ async function viewMatch([id, requested]) {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
       if (list.length) bindMoments(m, report, requested, list, panels, x);
+      document.getElementById("save-card").onclick = () => savePerformanceImage(m.game, `${when(m.start)} · ${dur(m.minutes)}`, [
+        ["Average FPS", f0(m.fps_avg)], ["1% low", f0(m.fps_1pct_low)], ["PC latency", unit(f1(m.pm_pc_latency_ms_avg)," ms")],
+        [m.stutters?.method === "estimate" ? "Slow seconds (est.)" : "Stutters", f0(m.stutters?.count)],
+        ["GPU hotspot", unit(f0(m.gpu_hotspot_max),"°C")], isPlay(m) ? ["CPU peak", unit(f0(m.cpu_temp_max),"°C")] : ["Connection", RATINGS[m.connection] || "Unrated"]
+      ]);
       const headStatus = document.getElementById("head-action-status");
       const headCopy = document.getElementById("head-copy-summary");
       if (headCopy) headCopy.onclick = async () => {

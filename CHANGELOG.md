@@ -10,6 +10,19 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - Overview shows the most recently finished recording that matches your filters, with average FPS, 1% low, stutters and connection quality.
 - Choose **Explore key moments** on Overview to review up to three highlights from the recording. Each highlight shows what the frame, CPU, GPU or network readings suggest, with up to ten seconds of context on either side. You can share the selected time by copying the page link.
+- Customise the dashboard’s Overview cards, see weekly changes and play activity, and open personal bests for each game.
+- The dashboard’s Servers page has a hosting region map, comparison cards, connection history and filters. Save favourite servers, names and notes in your browser. Advice shows the available evidence and uses more neutral wording.
+- In **Compare → Before and after**, compare two recordings, date ranges, driver updates or hardware changes. Save selections in your browser and check sample counts and other changes alongside the results.
+- Search the dashboard with Ctrl+K or ⌘K, collapse the sidebar, use mobile shortcuts, expand charts and save a recording summary as a PNG.
+
+### 🩺 System health
+
+- The dashboard shows uptime, updates, database access, retention, PC check-ins and available sensors. The Windows app reports its version, pending rows and last successful upload.
+- **compose.yaml changed.** Download the updated file for hourly database size reports. The updated **install.sh** reports the time and size of the last full backup it completed.
+
+### 🐛 Bug fixes
+
+- Dashboard ping comparisons show measured rates when the baseline is zero and flag missing readings or small samples. Overview insights count only recordings with the relevant readings.
 
 ## 0.15.0 - 2026-12-15
 

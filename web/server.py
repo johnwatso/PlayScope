@@ -560,7 +560,7 @@ def latest_recording(ms: list[dict]) -> dict | None:
     if not ms:
         return None
     m = max(ms, key=lambda r: (r["end"], r["start"], str(r["id"])))
-    fields = ("id", "pc", "game", "icon_url", "session_kind", "start", "end", "minutes", "fps_avg",
+    fields = ("id", "pc", "game", "icon_url", "session_kind", "start", "end", "minutes", "fps_avg", "gpu_hotspot_max", "cpu_temp_max",
               "fps_1pct_low", "stutters", "spikes", "worst_spike_ms", "pc_freezes", "connection")
     return {k: m[k] for k in fields if k in m}
 
@@ -992,7 +992,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     """Conservative advice based on repeat loss and comparable same-session peers.
 
     Policy v1 is independent of user-configurable diagnostic flags. Legacy loss
-    counts can support Watch, but cannot establish a percentage-based block case.
+    counts can support monitoring, but cannot establish percentage-based advice.
     """
     valid = [m for m in rows if measured(m, ("minutes", "lost_packets")) and m["minutes"] >= 3]
     percent = [m for m in valid if loss_measurement(m) is not None]
@@ -1028,7 +1028,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
             conflicting_sessions.add(sid)
     # If peer observations conflict within a session, that session is not clean contrast evidence.
     better_sessions -= conflicting_sessions
-    result = {"status":"insufficient", "label":"Too few matches", "priority":1, "version":1,
+    result = {"status":"insufficient", "label":"Collecting data", "priority":1, "version":1,
               "matches":len(valid), "minutes":round(minutes,1), "sessions":sessions,
               "loss_matches":len(percent), "high_loss_matches":len(bad), "high_loss_sessions":bad_sessions,
               "compared_sessions":len(compared_sessions), "better_peer_sessions":len(better_sessions),
@@ -1044,9 +1044,9 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     contrast = len(better_sessions) >= 2 and len(better_sessions) >= math.ceil(len(compared_sessions) * 2 / 3)
     complete = total_minutes > 0 and covered_minutes / total_minutes >= 0.8
     if repeated and contrast and complete:
-        result.update(status="avoid", label="Consider blocking", priority=3)
+        result.update(status="avoid", label="Explore alternatives", priority=3)
     elif bad or legacy_bad:
-        result.update(status="watch", label="Watch", priority=2)
+        result.update(status="watch", label="Worth monitoring", priority=2)
     elif len(percent) >= 3 and covered_minutes >= 15 and complete:
         result.update(status="clear", label="No repeated issues", priority=0)
     else:
@@ -1054,7 +1054,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     if bad:
         result["reasons"].append(f"Estimated loss reached 1% in {len(bad)} of {len(percent)} measured matches across {bad_sessions} sessions.")
     if legacy_bad:
-        result["reasons"].append(f"{len(legacy_bad)} older captures exceeded 60 estimated lost packets/hour; counts alone cannot support a blocking recommendation.")
+        result["reasons"].append(f"{len(legacy_bad)} older captures reached 60 estimated lost packets per hour. Counts alone give limited evidence.")
     if better_sessions:
         result["reasons"].append(f"Other servers had at most 0.2% estimated loss in {len(better_sessions)} comparable sessions, with substantially less loss.")
     if broad_sessions:
@@ -1062,7 +1062,7 @@ def server_assessment(rows: list[dict], peers: list[dict], session_ids: dict) ->
     if not complete and bad:
         result["reasons"].append("Percentage-based loss measurements cover less than 80% of recorded time; the evidence is incomplete.")
     if result["status"] == "watch":
-        result["reasons"].append("Blocking needs at least 5 percentage-measured matches, 30 minutes, high loss across 3 sessions, and cleaner alternatives in at least 2 sessions and two-thirds of compared sessions.")
+        result["reasons"].append("“Explore alternatives” requires at least 5 matches with loss percentages, 30 minutes, high loss across 3 sessions, and cleaner alternatives in at least 2 sessions and two-thirds of compared sessions.")
     if result["status"] == "clear":
         result["reasons"].append(f"None of {len(percent)} percentage-measured matches reached 1% estimated loss.")
     if not compared_sessions and bad:
@@ -1093,7 +1093,10 @@ def ping_tiers(ms: list[dict]) -> list[dict]:
                     "ping_ms": nm["ping_ms"], "ping_estimated": nm["ping_estimated"],
                     "fps_avg": s["fps_avg"], "fps_1pct_low": s["fps_1pct_low"], "pc_latency_ms": s["pc_latency_ms"],
                     "spikes_per_hour": s["spikes_per_hour"], "loss_pct": nm["loss_pct"],
-                    "rough": rough, "rated": len(rated)})
+                    "rough": rough, "rated": len(rated),
+                    "estimates": sum(bool(r.get("ping_estimated")) for r in rows),
+                    "timed": sum(measured(r, ("spikes",)) and (r.get("minutes") or 0) > 0 for r in rows),
+                    "latency_count": sum(isinstance(r.get("pm_pc_latency_ms_avg"), (float, int)) for r in rows)})
     return out
 
 
@@ -1259,6 +1262,73 @@ def live_interest(pc: str, renew: bool = False) -> bool:
                 return False
             watchers[pc] = now + WATCH_TTL
         return "" in watchers or pc in watchers
+
+
+# Heartbeats are self-reported, expire and never confer access. Keep the public
+# heartbeat endpoint separate from the authenticated health view.
+BOOT = time.monotonic()
+HEARTBEATS = {}
+
+
+def remember_agent(pc, params):
+    def count(key):
+        value = params.get(key, [""])[0]
+        return int(value) if re.fullmatch(r"[0-9]{1,11}", value) else None
+    version = params.get("collector", [""])[0]
+    report = {"seen": int(time.time()), "collector": version if re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", version) else None,
+              "queued": count("queued"), "uploaded": count("uploaded")}
+    with watch_lock:
+        HEARTBEATS.pop(pc, None)
+        HEARTBEATS[pc] = report
+        if len(HEARTBEATS) > 256:
+            del HEARTBEATS[next(iter(HEARTBEATS))]
+
+
+def size_report(name):
+    try:
+        at, kib = map(int, (DATA / name).read_text().split())
+        return {"at": at, "bytes": kib * 1024} if at > 0 and kib >= 0 else None
+    except (ValueError, OSError):
+        return None
+
+
+def health_info():
+    preview = flux is not _default_flux
+    result = {"uptime": int(time.monotonic() - BOOT), **version_info(), "updater": updater_info(),
+              "backup": size_report("last-backup"), "storage": size_report("db-size"),
+              "database": "Preview" if preview else "Unavailable", "retention": None}
+    with watch_lock:
+        hosts = {pc: dict(info) for pc, info in HEARTBEATS.items() if time.time() - info["seen"] < 86400}
+    try:
+        if not preview:
+            probe = f'from(bucket: {q(BUCKET)}) |> range(start: -1m) |> filter(fn: (r) => r._measurement == "hopwatch_match" and r._field == "minutes") |> limit(n: 1)'
+            influx.query_flux(INFLUX, ORG, TOKEN, probe, timeout=4)
+            result["database"] = "Connected"
+        for m in recorded(None):
+            if m.get("hidden"):
+                continue
+            pc = hosts.setdefault(m["pc"], {})
+            if m["end"] < pc.get("recorded", 0):
+                continue
+            pc.update(recorded=m["end"], id=m["id"], game=m["game"], version=m.get("collector_version"),
+                      sensors={name: m.get(key) is not None for name, key in
+                               (("Frame rate", "fps_avg"),
+                                ("GPU power", "gpu_power_avg"), ("CPU power", "cpu_power_avg"),
+                                ("GPU hotspot", "gpu_hotspot_max"), ("CPU temperature", "cpu_temp_max"))})
+            pc["sensors"]["Frame timing"] = stutters.measured(m) is not None
+    except (OSError, RuntimeError, ValueError, urllib.error.URLError):
+        result["history_unavailable"] = True
+    if result["database"] == "Connected":
+        try:
+            request = urllib.request.Request(INFLUX + "/api/v2/buckets?" + urlencode({"org": ORG, "name": BUCKET}),
+                                             headers={"Authorization": "Token " + TOKEN})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                bucket = next(b for b in json.load(response)["buckets"] if b["name"] == BUCKET)
+            result["retention"] = next((r["everySeconds"] for r in bucket["retentionRules"] if r["type"] == "expire"), 0)
+        except (OSError, ValueError, KeyError, StopIteration, TypeError):
+            pass  # A bucket reader may be unable to list retention policies.
+    result["pcs"] = [{"name": name, **value} for name, value in sorted(hosts.items())]
+    return result
 
 
 def agent_info(pc: str, server: str = "") -> dict:
@@ -1749,9 +1819,25 @@ class Handler(BaseHTTPRequestHandler):
                 spikes = number(p, "spikes", str(ROUGH_SPIKES), 1.0, 1000000.0, float)
                 loss = number(p, "loss", "60", 1.0, 1000000.0, float)
                 ms, choices = selection({**p, "kind": ["match"]})
-                self.json({**choices, "regions": region_networks(ms), "servers": server_networks(ms, minimum, spikes, loss),
+                choices["locations"] = sorted({m.get("region") or "Unknown" for m in ms if regions.server_ip(m.get("server"))})
+                region = p.get("region", [""])[0]
+                # Keep comparable peers from other regions when evaluating server advice.
+                servers = server_networks(ms, minimum, spikes, loss)
+                if region:
+                    servers = [s for s in servers if (s["region"] or "Unknown") == region]
+                    ms = [m for m in ms if (m.get("region") or "Unknown") == region]
+                self.json({**choices, "regions": region_networks(ms), "servers": servers,
                            "ping_tiers": ping_tiers(ms),
+                           "history": [{**network_metrics([m]), "id": m["id"], "start": m["start"], "game": m["game"],
+                                        "server": str(regions.server_ip(m.get("server")) or ""), "region": m.get("region"), "spikes": m.get("spikes")}
+                                       for m in sorted(ms, key=lambda r: r["start"])],
                            "region_data": regions.status(), "rules": {"minimum": minimum, "spikes": spikes, "loss": loss}})
+            elif u.path == "/api/search":
+                self.json([{**{k: m[k] for k in ("id", "start", "game", "pc")}, "region": m.get("region"),
+                            "ip": str(regions.server_ip(m.get("server")) or "") if not recordings.is_play(m) else None}
+                           for m in reversed(recorded(None)) if not m.get("hidden")])
+            elif u.path == "/api/health":
+                self.json(health_info())
             elif u.path == "/api/pcs":
                 self.json({"pcs": pcs()})
             elif u.path == "/api/tokens":
@@ -1762,6 +1848,7 @@ class Handler(BaseHTTPRequestHandler):
                 pc = p.get("pc", [""])[0]
                 if not pc or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
                     return self.json({"error": "Not a valid PC name"}, 400)
+                remember_agent(pc_name(pc), p)
                 self.json(agent_info(pc, p.get("server", [""])[0]))
             elif u.path == "/api/updates":
                 self.json({**version_info(), **updater_info()})
@@ -1781,7 +1868,8 @@ class Handler(BaseHTTPRequestHandler):
                 every = sessions_of(history, {m["id"] for m in ms})
                 offset, limit = 0, 30
                 if u.path == "/api/overview":
-                    choices.update(summary=summary(ms), insights=insights_mod.generate(ms), latest=latest_recording(ms))
+                    choices.update(summary=summary(ms), insights=insights_mod.generate(ms), latest=latest_recording(ms),
+                                   activity=pick_fields(ms, "game,start,minutes,fps_avg,fps_1pct_low,pc"))
                 else:
                     offset = number(p, "offset", "0", 0, 1000000)
                     limit = number(p, "limit", "20", 1, 100)
@@ -1797,7 +1885,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, export_csv(ms), "text/csv; charset=utf-8",
                               extra_headers={"Content-Disposition": 'attachment; filename="playscope-matches.csv"'})
             elif u.path == "/api/matches":
-                ms, choices = selection(p)
+                # Before/after uses summary fields only. Avoid loading per-second quality data for all time.
+                history = recorded(days_param(p)) if p.get("summary") == ["1"] else None
+                ms, choices = selection(p, history)
                 ms = sorted(ms, key=lambda m: -m["start"])
                 if "limit" in p:
                     ms = ms[:number(p, "limit", "1", 1, 100000)]
@@ -1814,6 +1904,8 @@ class Handler(BaseHTTPRequestHandler):
                         if paired:
                             ms = [{**m, "arena": paired[m["id"]][0], "mode": paired[m["id"]][1]} if m.get("id") in paired else m for m in ms]
                 if fields_param:
+                    if "display_config" in fields_param.split(","):
+                        ms = [dict(m, display_config=display.config(m)) for m in ms]
                     ms = pick_fields(ms, fields_param)
                 self.json({**choices, "matches": ms})
             elif u.path.startswith("/api/session/"):

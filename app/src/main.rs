@@ -1738,6 +1738,9 @@ fn start_heartbeat() {
         // The server being played on, only while neither the provider lists nor an earlier answer place it.
         let server = STATUS.get().and_then(|s| s.lock().unwrap().server.map(|(ip, ..)| ip)).filter(|ip| regions::lookup(*ip).is_none());
         Some((form.dashboard_url()?, form.config().ok()?.pc, server))
+    }, || {
+        let push = PUSH.get()?.state.lock().ok()?;
+        push.enabled.then_some((push.queued, push.last_upload))
     }, |state| {
         push::set_upload_every(state.upload_secs);
         if let Some((ip, location)) = &state.location { regions::learn(*ip, location) }

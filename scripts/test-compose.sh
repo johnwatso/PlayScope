@@ -99,6 +99,7 @@ settled() { # the updater is there, and has finished what it was doing
 }
 compose restart updater
 settled
+curl -fsS http://127.0.0.1:3060/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["storage"]["bytes"] > 0'
 set_updates '{"auto": false}' | grep -q '"auto": false'
 old=$(web_image)
 printf 'FROM %s\nLABEL test=newest\n' "$image" | docker build -q -t "$image" - >/dev/null
@@ -164,6 +165,7 @@ assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 assert db.execute("SELECT note, tags, hidden FROM match_meta").fetchone() == ("test restore", '["saved"]', 1)
 assert db.execute("SELECT label, pc FROM ingest_tokens").fetchone() == ("backup check", "Desk")
 PY
+curl -fsS http://127.0.0.1:3061/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["backup"]["bytes"] > 0'
 test "$before" = "$(curl -fsS http://127.0.0.1:3061/api/connect)"
 installed down -v
 

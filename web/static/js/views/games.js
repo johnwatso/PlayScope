@@ -1,12 +1,13 @@
 "use strict";
 // The Games page.
 
-async function viewGames() {
-  const d = await api(`/api/games?${query()}`);
+async function viewGames([title] = []) {
+  const d = await api(`/api/games?${title ? new URLSearchParams({days:"all",game:title}) : query()}`);
+  if (title) d.games = d.games.filter(g => g.game === title);
   const jump = d.games.length > 2 ? `<div class="game-jump" role="navigation" aria-label="Jump to game">${d.games.map((g, i) => `<button type="button" data-jump="game-${i}">${gameArtwork(g)}<span>${esc(g.game)}</span></button>`).join("")}</div>` : "";
   return {
     title: "Games",
-    html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Recording by recording"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${filters()}`)}
+    html: `${pageHead("Games", "", `<div class="controls"><div class="seg" id="axis" role="group" aria-label="Chart spacing">${[["matches", "Recording by recording"], ["time", "By date"]].map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.gameAxis === v}">${l}</button>`).join("")}</div></div>${title ? '<a href="#/games">All games</a> · All time' : filters()}`)}
       ${jump}
       ${d.games.length ? d.games.map((g, i) => `<section class="section${i ? "" : " mt-0"}" id="game-${i}"><div class="section-head"><h2>${gameLabel(g, true)}</h2><span class="muted small">${recordingCount(g)}, ${dur(g.minutes)}, last played ${day(g.last)} · ${g.versions > 1 ? `<a href="${href("compare", "version", g.game)}">Compare versions</a> · ` : ""}<a href="${href("compare", "driver", g.game)}">Compare drivers</a></span></div>
         ${summaryStats(g)}<div class="panel mt-3"><h3>FPS by recording</h3><div class="chart" id="g-${i}"></div></div></section>`).join("") : nothing("No recordings in this range.")}`,

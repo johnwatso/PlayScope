@@ -38,6 +38,22 @@ In Portainer and similar, paste the contents of [`compose.yaml`](https://github.
 
 The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from there. Docker Compose runs both, on Linux AMD64 or ARM64. InfluxDB 3 does not work.
 
+## Finding your way around
+
+Use the search icon or **Ctrl+K** (**⌘K** on Mac) to find games, PCs, servers and visible recordings across all dates. Collapse the desktop sidebar with the button at its foot. Phones have shortcuts along the bottom. Use the expand button on a chart to fill the window and **Esc** to return.
+
+On **Overview**, choose **Edit cards** to hide or move metrics by dragging or using the arrows. **Play activity** groups the selected recordings by their start date in your browser’s time zone, up to 12 weeks. Select a day for play time and games. For longer ranges, the weekly comparison covers today and the previous six days against the seven days before that. Average FPS is weighted by recorded time. Each **Personal best** opens the recording with the highest average FPS for that game in the selection.
+
+On **Servers**, choose a pin to filter by hosting region, or a card for one game in a region. Locations are approximate. The map uses a local copy of [Natural Earth land outlines](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/). Regions without a known location stay in the list. Connection history separates measured and estimated ping. Select a point to open the recording. Open an address to add a favourite, name or note for that game. **Connection preferences** controls which repeated readings the filter includes. [Server advice](measurements.md#server-advice) uses its own rules.
+
+Card layouts, server favourites, names, notes and saved comparison selections live in the current browser. Clearing its site data removes them.
+
+## System health
+
+**System health** shows dashboard uptime, version and update status. It checks access to the InfluxDB bucket and shows retention when the read token can see it. The updater in the new `compose.yaml` measures database directory size hourly. The new `install.sh` reports the time and size of the last full backup it completed. This record does not track copies deleted or moved later. Older installations can show **Not reported**.
+
+PC check-ins are self-reported. The dashboard keeps the latest report in memory for up to a day or until it restarts. Queue and upload details need an updated Windows app. Sensor coverage comes from the last visible recording on each PC. A missing reading can also mean the sensor is unsupported. Choose **Refresh** for a new report.
+
 ## Session history
 
 Overview shows the most recently finished recording in the current date range, PC, game and recording type. **View recording** opens its full timeline. When the summary reports stutters, estimated slow seconds, lag spikes or likely PC freezes, **Explore key moments** opens the charts at the first highlighted timestamp.
@@ -48,13 +64,17 @@ Overview groups recordings by PC and breaks between games. Filtering by game or 
 
 **What changed** holds tuning and game version constant when comparing drivers, and uses the corresponding Compare rules for profiles and game versions. When several settings changed together, a single observation explains why their effects are hard to separate. Temperature alerts link to the recording that reached the peak.
 
+On an individual recording, **Save image** downloads a PNG summary including the game and time. It leaves out the PC name, server address and notes.
+
 On an individual recording, **Delete** permanently removes its dashboard readings, summary and notes. A retry can finish a partial deletion. If an old recording without a PC tag overlaps another PC’s data and PlayScope cannot safely separate them, it refuses deletion. Enable **Notes and tags** in Settings and hide the recording instead.
 
 ## Display settings and comparisons
 
 Open a recording for **Display and sync**: output resolution and refresh, Windows HDR where available, the game’s V-Sync request, and FreeSync readings where the AMD helper could identify the monitor. Unknown readings are shown separately from off or unsupported; actual VRR activity is not measured.
 
-**Compare** sets one driver, tuning profile, PC or game version of a game against another, like-for-like: only recordings made under the same conditions are compared, and the panel lists what was matched and what was left out. See [how comparisons work](measurements.md#comparisons). **Refine** narrows the page to one tuning profile, driver, output configuration or game version by hand.
+**Compare → Before and after** uses all visible dates for the selected game. Pick two recordings or two non-overlapping date ranges, or pick one PC and a recorded driver or hardware change. Each change compares consecutive groups with known readings, so a rollback gets its own entry. Check the other differences listed beside the results. **Save comparison** remembers the selection and recalculates it from available recordings when reopened.
+
+The matched tabs in **Compare** set one driver, tuning profile, PC or game version of a game against another, like-for-like: only recordings made under the same conditions are compared, and the panel lists what was matched and what was left out. See [how comparisons work](measurements.md#comparisons). **Refine** narrows the page to one tuning profile, driver, output configuration or game version by hand.
 
 Output settings are shown as badges: the resolution (named, such as **1440p** or **UWQHD**, when it matches a common mode exactly, otherwise its size), refresh rate, HDR, FreeSync and the game's VSync request. Green means on; **?** means the reading is unknown, which is kept separate from off. Hover or focus a badge for the exact value. The resolution is the output's, not the game's render resolution. Older recordings show **Output not recorded**. [Measurement details](measurements.md#display-and-sync).
 
@@ -62,7 +82,7 @@ Output settings are shown as badges: the resolution (named, such as **1440p** or
 
 Each recording shows the version of the game it was played on, from Windows app versions after 0.11.0. It is the version written in the game's program file. If a game keeps the same version there across Steam updates, Steam's build number is added, as in `2.21 (build 16438211)`; a game with no version in its file is shown by its Steam build alone. Older recordings show **Not recorded**.
 
-On **Games**, a dashed line on each game's FPS chart marks where a new version was first played. **Compare → Game version** shows each version against a baseline version. It matches the PC, driver, tuning and output settings automatically, so a difference comes from the game update itself.
+On **Games**, a dashed line on each game's FPS chart marks where a new version was first played. **Compare → Game version** shows each version against a baseline version. It matches the PC, driver, tuning and output settings automatically, although the game mode, map or other conditions can still explain a difference.
 
 ## Appearance
 

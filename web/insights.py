@@ -23,7 +23,12 @@ def _wavg(ms: list[dict], key: str) -> float | None:
     return sum(v * mw for v, mw in pts) / w if w > 0 else statistics.fmean(p[0] for p in pts)
 
 
-def _stutter_rate(ms: list[dict]) -> float | None:
+def _evidence(a, b):
+    label = "Small sample" if min(a, b) < 3 else "Repeated measurements"
+    return f"{label} · {a} vs {b} readings"
+
+
+def _stutter_rate(ms: list[dict]) -> tuple[float | None, int]:
     obs, count, measured = 0.0, 0, 0
     for m in ms:
         s = m.get("stutters") or {}
@@ -31,7 +36,7 @@ def _stutter_rate(ms: list[dict]) -> float | None:
             measured += 1
             obs += s["observed_seconds"]
             count += s.get("count") or 0
-    return count * 3600 / obs if measured >= 2 and obs >= 180 else None
+    return (count * 3600 / obs if measured >= 2 and obs >= 180 else None), measured
 
 
 def _driver_or_version_changes(ms: list[dict], by: str) -> list[dict]:
@@ -74,13 +79,15 @@ def _driver_or_version_changes(ms: list[dict], by: str) -> list[dict]:
                     "pc": pc,
                     "title": f"{game}: avg FPS {abs(pct):.0f}% {direction} on {by} {cur_val}",
                     "detail": f"{cur_fps:.0f} FPS across {cur_count} matched recordings vs {prev_fps:.0f} FPS on {by} {prev_val} ({prev_count} matched recordings).",
+                    "evidence": _evidence(cur_count, prev_count),
                     "delta_pct": round(pct, 1),
                     "latest": max(m["start"] for m in cur_ms),
                 })
-        cur_st, prev_st = _stutter_rate(cur_ms), _stutter_rate(prev_ms)
+        (cur_st, cur_n), (prev_st, prev_n) = _stutter_rate(cur_ms), _stutter_rate(prev_ms)
         if cur_st is not None and prev_st is not None and cur_st >= 12 and cur_st >= max(prev_st * 2.0, prev_st + 10):
             out.append({
                 "kind": f"{dim}_stutters",
+                "evidence": _evidence(cur_n, prev_n),
                 "severity": "warn",
                 "game": game,
                 "pc": pc,
@@ -120,6 +127,8 @@ def _combined_changes(ms: list[dict]) -> list[dict]:
         out.append({"kind": "combined_fps", "severity": "info", "game": game, "pc": pc,
                     "title": f"{game} on {pc} averaged {now:.0f} FPS, previously {before:.0f}",
                     "detail": f"The {settings} changed together. These recordings cannot separate their effects.",
+                    "evidence": _evidence(*(sum(isinstance(m.get("fps_avg"), (int, float)) for m in rows)
+                                            for rows in (a, b))),
                     "latest": latest(a)})
     return out
 
@@ -134,7 +143,8 @@ def _thermal_alerts(ms: list[dict]) -> list[dict]:
         ("gpu_hotspot_max", "GPU hotspot", 95, 102, "thermal_gpu"),
         ("cpu_temp_max", "CPU temperature", 92, 98, "thermal_cpu"),
     ):
-        hot = [m for m in recent if isinstance(m.get(key), (int, float)) and m[key] >= threshold]
+        measured = [m for m in recent if isinstance(m.get(key), (int, float))]
+        hot = [m for m in measured if m[key] >= threshold]
         if not hot:
             continue
         peak = max(hot, key=lambda m: m[key])
@@ -144,7 +154,8 @@ def _thermal_alerts(ms: list[dict]) -> list[dict]:
             "kind": kind, "severity": "bad" if peak[key] >= high else "warn",
             "game": game, "pc": pc, "recording_id": peak.get("id"),
             "title": f"{label} reached {peak[key]:.0f}°C",
-            "detail": f"Peak during {where}. {len(hot)} of the last {len(recent)} recordings reached {threshold}°C or more.",
+            "detail": f"Peak during {where}. {len(hot)} of {len(measured)} recent recordings with readings reached {threshold}°C or more.",
+            "evidence": "Single occurrence" if len(hot) == 1 else "Repeated across recordings",
             "latest": peak["start"],
         })
     return out
@@ -161,8 +172,9 @@ def _network_alerts(ms: list[dict]) -> list[dict]:
             "severity": "warn",
             "game": rough[0].get("game", ""),
             "pc": rough[0].get("pc", ""),
-            "title": f"{len(rough)} of the last {len(online)} matches had a rough connection",
+            "title": f"{len(rough)} of the last {len(online)} matches had an unstable connection",
             "detail": f"Elevated lag spikes or packet loss{where}. Check the Servers page to see if one server or region stands out.",
+            "evidence": "Repeated across rated matches",
             "latest": rough[0]["start"],
         }]
     return []

@@ -1,7 +1,8 @@
 // Heartbeat to the dashboard. Every 5 s, GET /api/agent?pc=<name> asks whether someone has this PC's Live page open,
 // so uploads go out every 2 s then and every 15 s otherwise, and whether the dashboard has an update waiting.
-// Only the PC name is sent, never the InfluxDB token, and the game server's address while this PC can't place it,
-// so the dashboard can answer with where it is. An old, unreachable or confused dashboard means uploads every
+// Sends PC name, collector version, pending row count and last successful upload time when available,
+// plus the server address when a location is needed. Never sends the InfluxDB token.
+// An old, unreachable or confused dashboard means uploads every
 // 2 s, as before this existed, and no update notice.
 // http:// is asked directly. https:// goes through WinHTTP, so Windows checks the certificate.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/agent.rs -o /tmp/agent && /tmp/agent
@@ -113,23 +114,27 @@ pub fn parse_reply(body: &str) -> Option<Reply> {
     Some(Reply { watching, upload_secs, version, update, location })
 }
 
-pub fn fetch(host: &str, port: u16, pc: &str, server: Option<IpAddr>) -> Option<Reply> {
+fn fetch(host: &str, port: u16, pc: &str, server: Option<IpAddr>, status: &str) -> Option<Reply> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-    s.write_all(request(host, port, pc, server).as_bytes()).ok()?;
+    let req = request(host, port, pc, server).replacen(" HTTP/1.0", &format!("{status} HTTP/1.0"), 1);
+    s.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
     s.take(64 << 10).read_to_end(&mut raw).ok()?;
     parse_response(&String::from_utf8_lossy(&raw))
 }
 
 /// Asks once: `dashboard` is the saved or guessed dashboard address, this PC's name and a server to place, or None without one.
-pub fn ask(dashboard: Option<Ask>) -> State {
+#[cfg(test)]
+fn ask(dashboard: Option<Ask>) -> State { ask_with_status(dashboard, "") }
+
+fn ask_with_status(dashboard: Option<Ask>, status: &str) -> State {
     let server = dashboard.as_ref().and_then(|d| d.2);
     State::from_reply(dashboard.and_then(|(origin, pc, server)| match target(&origin) {
-        Some((host, port)) => fetch(&host, port, &pc, server),
-        None => fetch_https(&https_url(&origin, &pc, server)?),
+        Some((host, port)) => fetch(&host, port, &pc, server, status),
+        None => fetch_https(&(https_url(&origin, &pc, server)? + status)),
     }), server)
 }
 
@@ -194,12 +199,18 @@ pub fn fetch_https(url: &str) -> Option<Reply> {
 pub fn fetch_https(_: &str) -> Option<Reply> { None }
 
 /// Asks every 5 s in the background. `apply` hears every answer, also a fallback, so nothing stays stale.
-pub fn start(dashboard: impl Fn() -> Option<Ask> + Send + 'static, apply: impl Fn(&State) + Send + 'static) -> Arc<Mutex<State>> {
+pub fn start(dashboard: impl Fn() -> Option<Ask> + Send + 'static,
+             uploads: impl Fn() -> Option<(u64, Option<u64>)> + Send + 'static, apply: impl Fn(&State) + Send + 'static) -> Arc<Mutex<State>> {
     let state: Arc<Mutex<State>> = Default::default();
     let shared = state.clone();
     std::thread::spawn(move || loop {
         let started = Instant::now();
-        let now = ask(dashboard());
+        let mut status = format!("&collector={}", percent(option_env!("CARGO_PKG_VERSION").unwrap_or("dev")));
+        if let Some((queued, last)) = uploads() {
+            status += &format!("&queued={queued}");
+            if let Some(t) = last { status += &format!("&uploaded={t}") }
+        }
+        let now = ask_with_status(dashboard(), &status);
         apply(&now);
         *shared.lock().unwrap() = now;
         std::thread::sleep(EVERY.saturating_sub(started.elapsed()));
@@ -474,9 +485,9 @@ mod tests {
     fn keeps_asking_and_hands_on_every_answer() {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\n\r\n{\"protocol\":1,\"watching\":true,\"upload_interval_s\":2,\"version\":\"0.9.3\",\"update\":null}");
         let (tx, rx) = std::sync::mpsc::channel();
-        let state = start(move || Some((format!("http://127.0.0.1:{port}"), "PC".into(), None)), move |s| { let _ = tx.send(s.clone()); });
+        let state = start(move || Some((format!("http://127.0.0.1:{port}"), "PC".into(), None)), || Some((7, Some(123))), move |s| { let _ = tx.send(s.clone()); });
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), State { upload_secs: FAST, dashboard_version: Some("0.9.3".into()), dashboard_update: None, location: None });
-        got.join().unwrap();
+        assert!(got.join().unwrap().contains("&queued=7&uploaded=123 HTTP/1.0"));
         // The listener is gone, so the next answer, 5 s later, is the fallback.
         let started = Instant::now();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), State::default());

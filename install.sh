@@ -63,7 +63,17 @@ back_up() {
     for file in compose.yaml .env; do
       if [ -f "$file" ]; then cp "$file" "$copy/" || exit 1; fi
     done
-    docker cp "$worker:/tmp/backup" "$copy/influx" >/dev/null 2>&1 && back_up_metadata "$copy"
+    docker cp "$worker:/tmp/backup" "$copy/influx" >/dev/null 2>&1 && back_up_metadata "$copy" || exit 1
+    # Only report the timestamp and allocated KiB. The backup stays on the host.
+    if [ -n "${web:-}" ] && [ -n "${image:-}" ]; then
+      size=$(du -sk "$copy" | cut -f1)
+      docker run --rm --network none --volumes-from "$web" --entrypoint python "$image" -c '
+import pathlib, sys, time
+path = pathlib.Path("/data/last-backup")
+tmp = path.with_suffix(".tmp")
+tmp.write_text(f"{int(time.time())} {int(sys.argv[1])}")
+tmp.replace(path)' "$size" </dev/null || echo "Backup succeeded but its status could not be recorded."
+    fi
   ); then
     docker rm "$worker" >/dev/null
   else

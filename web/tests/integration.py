@@ -43,7 +43,13 @@ matches = get("/api/matches")["matches"]
 assert {m["pc"]: m["fps_avg"] for m in matches} == names, matches
 assert {m["gpu_driver"] for m in matches} == {"566.30"}
 assert [m["pc"] for m in get("/api/matches?pc=Living+room")["matches"]] == ["Living room"]
-assert len(get("/api/overview")["sessions"]) == 3
+overview = get("/api/overview")
+assert len(overview["sessions"]) == len(overview["activity"]) == 3
+assert {r["pc"] for r in get("/api/search")} == set(names)
+health = get("/api/health")
+assert health["database"] == "Connected" and health["retention"] == 0, health
+assert {r["name"] for r in health["pcs"]} == set(names)
+assert all("display_config" in m for m in get("/api/matches?summary=1&fields=display_config")["matches"])
 for m in matches:
     detail = get(f"/api/match/{urllib.parse.quote(str(m['id']))}")
     assert detail["match"]["pc"] == m["pc"]
@@ -59,7 +65,9 @@ for name, fps in names.items():
         assert live_data[metric] == [value], (name, metric)
     assert get(f"{live}&since={now - 2}")["series"] == {}, name
 assert {r["name"] for r in get("/api/compare?by=pc")["rows"]} == set(names)
-assert get("/api/network")["regions"][0]["count"] == 3
+network = get("/api/network")
+assert network["regions"][0]["count"] == len(network["history"]) == 3
+assert get("/api/network?region=Elsewhere")["history"] == []
 
 # A minute on one PC with one lag spike and one moment when the PC itself froze.
 began = start - 7200
