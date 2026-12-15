@@ -89,17 +89,21 @@ docker push -q "$image" # the good one again, for the rest
 # The Updates page can stop automatic updates, and ask for one now.
 updates() { curl -fsS http://127.0.0.1:3060/api/updates; }
 set_updates() { curl -fsS -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:3060/api/updates; }
-settled() { # the updater is there, and has finished what it was doing
+settled() { # Wait for this update, not the status left behind by the previous one.
   for _ in $(seq 60); do
-    if updates 2>/dev/null | python3 -c 'import json,sys; u=json.load(sys.stdin); sys.exit(not (u["available"] and u["state"] != "checking" and not u["requested"]))'; then return; fi
+    if updates 2>/dev/null | python3 -c 'import json,sys; u=json.load(sys.stdin); sys.exit(not (u["available"] and u["state"] == sys.argv[1] and not u["requested"]))' "$1"; then return; fi
     sleep 2
   done
   echo "The updater did not settle" >&2
   return 1
 }
 compose restart updater
-settled
-curl -fsS http://127.0.0.1:3060/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)["storage"]["bytes"] > 0'
+settled current
+storage_reported() {
+  curl -fsS http://127.0.0.1:3060/api/health | python3 -c 'import json,sys; sys.exit(not (json.load(sys.stdin)["storage"] or {}).get("bytes"))'
+}
+for _ in $(seq 15); do storage_reported && break; sleep 1; done
+storage_reported
 set_updates '{"auto": false}' | grep -q '"auto": false'
 old=$(web_image)
 printf 'FROM %s\nLABEL test=newest\n' "$image" | docker build -q -t "$image" - >/dev/null
@@ -115,7 +119,7 @@ for _ in $(seq 60); do
 done
 test "$(web_image)" != "$old"
 ready
-settled
+settled updated
 updates | grep -q '"state": "updated"'
 updates | grep -q '"auto": false' # kept by the new version
 test "$database" = "$(compose ps -q influxdb)"

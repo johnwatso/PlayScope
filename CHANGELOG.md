@@ -18,7 +18,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 🩺 System health
 
 - The dashboard shows uptime, updates, database access, retention, PC check-ins and available sensors. The Windows app reports its version, pending rows and last successful upload.
-- **compose.yaml changed.** Download the updated file for hourly database size reports. The updated **install.sh** reports the time and size of the last full backup it completed.
+- **compose.yaml changed.** Download the updated file for hourly database size reports. The updater checks for dashboard updates before measuring storage. The updated **install.sh** reports the time and size of the last full backup it completed.
 
 ### 🐛 Bug fixes
 
