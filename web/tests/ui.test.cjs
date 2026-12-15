@@ -775,6 +775,11 @@ test('zoom uses elapsed timestamps even with a long capture gap', () => {
   assert.equal(run('momentTime(3723)'),'1:02:03');
 });
 
+test('a jump near either edge clips to the timeline without shifting the opposite edge', () => {
+  assert.deepEqual(json('momentWindow(106,{min:101000,max:180000})'),{startValue:101000,endValue:116000});
+  assert.deepEqual(json('momentWindow(178,{min:101000,max:180000})'),{startValue:168000,endValue:180000});
+});
+
 test('a shared moment zooms the timeline on touch and reset preserves existing markers', () => {
   const actions=[], marks=[], detail={}, reset={};
   let hash;
@@ -791,7 +796,7 @@ test('a shared moment zooms the timeline on touch and reset preserves existing m
   vm.runInContext(appSource(),sandbox);
   sandbox.echarts={connect(){}};
   vm.runInContext(`bindMoments({id:"100~Living room",start:100}, {moments:[{t:130,detail:"Evidence"}]}, "30",
-    [plot], [["FPS","",[{markLine:{data:[{xAxis:102000}]}}]]])`,sandbox);
+    [plot], [["FPS","",[{markLine:{data:[{xAxis:102000}]}}]]], {min:100000,max:300000})`,sandbox);
   assert.equal(hash,'#/match/100~Living%20room/30');
   assert.equal(button['aria-pressed'],'true');
   assert.equal(detail.textContent,'00:30 · Evidence');

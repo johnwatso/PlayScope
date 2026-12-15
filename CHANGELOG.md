@@ -9,7 +9,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 📊 Dashboard
 
 - Overview shows the most recently finished recording that matches your filters, with average FPS, 1% low, stutters and connection quality.
-- **Jump to worst moment** opens the recording with all charts focused on the largest detected interruption. **Key moments** highlights up to three timestamps and explains the frame, CPU, GPU or network evidence. You can share the selected time by copying the page link.
+- **Jump to worst moment** focuses all recording charts on the largest detected interruption, with up to ten seconds of context on each side. **Key moments** highlights up to three timestamps and explains the frame, CPU, GPU or network evidence. You can share the selected time by copying the page link.
 
 ## 0.15.0 - 2026-12-15
 

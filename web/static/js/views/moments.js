@@ -108,7 +108,12 @@ function momentPanel(report, m) {
   </section>`;
 }
 
-function bindMoments(m, report, requested, list, panels) {
+function momentWindow(t, extent) {
+  // ECharts shifts an out-of-bounds range to retain its width. Clip it first.
+  return { startValue: Math.max(extent.min, (t - 10) * 1000), endValue: Math.min(extent.max, (t + 10) * 1000) };
+}
+
+function bindMoments(m, report, requested, list, panels, extent) {
   const panel = document.getElementById("moments"), reset = document.getElementById("zoom-reset");
   const buttons = panel.querySelectorAll("[data-moment]"), detail = panel.querySelector(".moment-detail");
   const { moments } = report;
@@ -129,7 +134,7 @@ function bindMoments(m, report, requested, list, panels) {
   };
   const jump = (event) => {
     select(event);
-    list[0].dispatchAction({ type: "dataZoom", startValue: event.t * 1000 - 10000, endValue: event.t * 1000 + 10000 });
+    list[0].dispatchAction({ type: "dataZoom", ...momentWindow(event.t, extent) });
     reset.hidden = false;
     panel.scrollIntoView({ block: "start" });
   };

@@ -302,7 +302,7 @@ async function viewMatch([id, requested]) {
     mount() {
       const x = { min: s.t?.[0] * 1000, max: s.t?.at(-1) * 1000 }; // same extent everywhere, so linked zooms line up
       const list = panels.map(([, , series, { wide, ...o }], i) => chart(`c-${i}`, series, { x, ...o }));
-      if (list.length) bindMoments(m, report, requested, list, panels);
+      if (list.length) bindMoments(m, report, requested, list, panels, x);
       const headStatus = document.getElementById("head-action-status");
       const headCopy = document.getElementById("head-copy-summary");
       if (headCopy) headCopy.onclick = async () => {
