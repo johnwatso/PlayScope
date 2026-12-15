@@ -1445,45 +1445,36 @@ fn export_diagnostics() {
     let chosen = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().replace('/', "\\");
     if chosen.is_empty() { return }
 
-    let (etw_ok, active_game, push_state) = STATUS.get().map(|s| {
-        let s = s.lock().unwrap();
-        (!s.error, s.game.clone(), format!("enabled={}, queued={}, error={}", s.push.enabled, s.push.queued, s.push.error))
-    }).unwrap_or((false, None, String::new()));
-    let (server_version, server_update, upload_secs) = AGENT.get().map(|a| {
-        let a = a.lock().unwrap();
-        (a.dashboard_version.clone(), a.dashboard_update.clone(), a.upload_secs)
-    }).unwrap_or((None, None, agent::FAST));
-    let saved = saved_settings();
-    let mut pc_names = Vec::new();
-    if !saved.pc.trim().is_empty() { pc_names.push(saved.pc.trim().to_string()); }
-    if let Ok(c) = std::env::var("COMPUTERNAME") { if !c.trim().is_empty() { pc_names.push(c); } }
-    let mut user_names = Vec::new();
-    if let Ok(u) = std::env::var("USERNAME") { if !u.trim().is_empty() { user_names.push(u); } }
-    let snap = diagnostics::AppSnapshot {
-        version: env!("CARGO_PKG_VERSION").into(),
-        server_version,
-        server_update,
-        upload_secs,
-        upload_mode: diagnostics::describe_upload(saved.enabled, &saved.url),
+    let mut snap = diagnostics::AppSnapshot {
+        version: env!("CARGO_PKG_VERSION"),
         is_admin: diagnostics::is_elevated(),
-        generated_at: now_str(),
         exe_dir: exe_dir(),
-        data_dir: data_dir(),
-        etw_ok,
-        fps_notice: FPS_NOTICE.lock().unwrap().text.clone(),
-        push_state,
-        active_game,
-        pc_names,
-        user_names,
+        fps_notice: !FPS_NOTICE.lock().unwrap().text.is_empty(),
+        ..Default::default()
     };
+    if let Some(status) = STATUS.get() {
+        let s = status.lock().unwrap();
+        snap.etw_ok = !s.error;
+        snap.game_active = s.game.is_some();
+        snap.upload_enabled = s.push.enabled;
+        snap.queued = s.push.queued;
+        snap.upload_error = !s.push.error.is_empty();
+    }
+    if let Some(agent) = AGENT.get() {
+        let a = agent.lock().unwrap();
+        snap.server_version = a.dashboard_version.clone();
+        snap.server_update = a.dashboard_update.clone();
+        snap.upload_secs = a.upload_secs;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     *receiver.lock().unwrap() = Some(rx);
     unsafe { Rwidget_set_enabled(widget_find(settings_window(), "diagnostics.export"), R_FALSE); }
     settings_message("Collecting diagnostics…");
     std::thread::spawn(move || {
-        let nvml_text = perf::nvml::probe().format();
-        let inv = perf::inventory(&snap.exe_dir, &snap.data_dir);
-        let report = diagnostics::build_report(&snap, &nvml_text, &inv);
+        let (info, sensors) = perf::inventory_with_sensors(&snap.exe_dir, &data_dir());
+        let probe = perf::nvml::probe();
+        let mut report = diagnostics::build_report(&snap, &info, &sensors);
+        report.push_str(&probe.format());
         let msg = match std::fs::write(&chosen, report) {
             Ok(()) => format!("Saved diagnostics to {chosen}."),
             Err(e) => format!("Could not save diagnostics: {e}"),

@@ -29,7 +29,7 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
       - name: Test collector logic
         run: |
-          for module in week overlay autostart fancontrol perf push regions ping steam version agent winhttp; do
+          for module in week overlay autostart nvml diagnostics fancontrol perf push regions ping steam version agent winhttp; do
             rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module"
             "/tmp/test-$module"
           done

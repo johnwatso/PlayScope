@@ -688,7 +688,7 @@ fn settings_xml(bold: &str) -> String {
         setting("Install updates when no game is running", "", r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="check" Text="Check for updates" OnClicked="updates.check" Slot.VAlign="Center"/><Checkbox Name="updates" Style="Switch" OnChanged="settings.updates" Slot.VAlign="Center"/></HBox>"#),
     ].concat();
     let diagnostics = [
-        setting("Export diagnostics", "Saves an anonymized report (app and server versions, hardware, sensors, drivers and recent logs — with tokens, IPs, server names and user/PC names removed) to share when troubleshooting.",
+        setting("Export diagnostics", "Saves versions, helper status and sensor readings locally. Excludes logs, settings files and match history. Review before sharing.",
             r#"<Button Name="diagnostics.export" Text="Export diagnostics…" OnClicked="diagnostics.export" Slot.VAlign="Center"/>"#),
     ].concat();
     format!(r##"

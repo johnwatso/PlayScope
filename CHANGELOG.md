@@ -6,6 +6,17 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-15
+
+PlayScope 0.16.0 fixes a privacy issue in Windows diagnostics and adds dashboard tools to explore recordings, compare performance and check system health.
+
+**Do not share diagnostics saved by 0.15.0.** Update the Windows app, export a fresh report and review it before sharing. If you already shared a report, check it privately and rotate any exposed credentials.
+
+### 🖥️ Windows app
+
+- **Export diagnostics…** now includes selected status fields, versions and sensor readings. It leaves out logs, settings files, paths, URLs, names and match history.
+- Fixed a crash when exporting diagnostics with Unicode text or missing sensor data.
+
 ### 📊 Dashboard
 
 - Overview shows the most recently finished recording that matches your filters, with average FPS, 1% low, stutters and connection quality.
@@ -26,12 +37,14 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## 0.15.0 - 2026-12-15
 
+**Privacy warning for Windows users** — Do not share diagnostics exported by 0.15.0. Reports can contain private server names, folder paths and tokens embedded in URLs. If you already shared a report, review it privately and rotate any exposed credentials.
+
 PlayScope 0.15.0 protects queued uploads and recordings, improves dashboard comparisons and adds direct NVIDIA monitoring, diagnostics export and Fan Control support to the Windows app.
 
 ### 🖥️ Windows app
 
 - Added direct NVIDIA GPU telemetry via the driver's own `nvml.dll` (temperature, power, core and memory clocks, load, VRAM, fan speed, driver version and power limit), so NVIDIA cards no longer rely on LibreHardwareMonitor for core metrics and filter out stuck or bogus hotspot readings.
-- Added an **Export diagnostics…** button in **Settings** (and the tray menu) that saves an anonymized report with app and server versions, NVML probe results, LibreHardwareMonitor sensors, hardware inventory, helper status, settings and recent logs (scrubbing tokens, WAN/LAN IPs, server hostnames, PC names and Windows usernames).
+- Added **Export diagnostics…** to **Settings** and the tray menu. It saves a local text report. See the privacy warning above before using it.
 - Added the `FanControl.PlayScope.dll` plugin for [Fan Control](https://getfancontrol.com) and live game/match state output (`fancontrol-state.json`), exposing **PlayScope - In Match**, **PlayScope - In Session**, and **PlayScope - Game Active** virtual sensors so Fan Control curves can stay quiet in lobbies and ramp during matches.
 
 ### 📊 Dashboard

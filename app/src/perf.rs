@@ -319,15 +319,20 @@ pub fn hidden(cmd: &mut Command) -> &mut Command {
 /// The hardware details and graphics tuning right now, outside a match: the sensor script's "info" line and,
 /// when installed, the AMD helper's. Blocks for up to 45 s, so call it off the sampler thread.
 pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
-    let shared: Arc<Mutex<(HashMap<String, String>, bool)>> = Default::default();
+    inventory_with_sensors(dir, data).0
+}
+
+/// Keep the one-shot LibreHardwareMonitor sample separate from the hardware inventory.
+/// Diagnostics can compare it with NVML without exporting raw sensor names or files.
+pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, String>, HashMap<String, f64>) {
+    let shared: Arc<Mutex<Shared>> = Default::default();
     let script = dir.join(SENSOR_SCRIPT);
     let sensors = script.is_file().then(|| {
         let sh = shared.clone();
         spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script).arg("-Dir").arg(dir.join("lhm")).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
             move |line| {
-                let mut s = sh.lock().unwrap();
-                if let Some(rest) = line.strip_prefix("info\t") { s.0.extend(kv(rest)) } else if line.starts_with("s\t") { s.1 = true }
+                sensor_line(&mut sh.lock().unwrap(), line);
             })
     }).flatten();
     let amd_exe = dir.join("playscope-amd.exe");
@@ -336,7 +341,7 @@ pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
     let started = Instant::now();
     let (mut sensors, mut amd) = (sensors, amd);
     loop {
-        let sensors_done = sensors.is_none() || shared.lock().unwrap().1 || started.elapsed() > Duration::from_secs(45);
+        let sensors_done = sensors.is_none() || shared.lock().unwrap().sensors_at.is_some() || started.elapsed() > Duration::from_secs(45);
         if sensors_done { if let Some(mut c) = sensors.take() { let _ = c.kill(); let _ = c.wait(); } }
         let amd_done = match amd.as_mut() { None => true, Some(c) => !matches!(c.try_wait(), Ok(None)) || started.elapsed() > Duration::from_secs(10) };
         if amd_done { if let Some(mut c) = amd.take() { let _ = c.kill(); let _ = c.wait(); } }
@@ -344,12 +349,15 @@ pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
         std::thread::sleep(Duration::from_millis(250));
     }
     std::thread::sleep(Duration::from_millis(250)); // the reader threads hand over their last lines
-    let mut info = shared.lock().unwrap().0.clone();
+    let (mut info, readings) = {
+        let sample = shared.lock().unwrap();
+        (sample.info.clone(), sample.sensors.clone())
+    };
     info.extend(amd_info.lock().unwrap().info.clone());
     if let Some(nv) = nvml::Session::open() {
         info.extend(nv.info());
     }
-    info
+    (info, readings)
 }
 
 pub fn stop_pm_session() {
@@ -385,6 +393,14 @@ struct Shared {
     sensors_at: Option<Instant>,
     info: HashMap<String, String>,
     amd_displays: Option<(String, Vec<HashMap<String, String>>)>, // the helper's "displays" status and its "display" lines
+}
+
+fn sensor_line(s: &mut Shared, line: &str) {
+    if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
+    else if let Some(rest) = line.strip_prefix("s\t") {
+        s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
+        s.sensors_at = Some(Instant::now());
+    }
 }
 
 /// The helper's "info", "displays" and "display" lines. At most 8 displays are kept.
@@ -577,12 +593,7 @@ impl Session {
                 spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
                     .arg(&script).arg("-Dir").arg(&lhm_dir).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
                     move |line| {
-                    let mut s = sh.lock().unwrap();
-                    if let Some(rest) = line.strip_prefix("info\t") { s.info.extend(kv(rest)); }
-                    else if let Some(rest) = line.strip_prefix("s\t") {
-                        s.sensors = kv(rest).into_iter().filter_map(|(k, v)| Some((k, v.parse().ok()?))).collect();
-                        s.sensors_at = Some(Instant::now());
-                    }
+                    sensor_line(&mut sh.lock().unwrap(), line);
                 })
             }
         };
@@ -738,6 +749,19 @@ pub fn fmt1(v: Option<f64>) -> String { v.map(|v| format!("{v:.1}")).unwrap_or_d
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sensor_sample_keeps_info_separate_from_numeric_readings() {
+        let mut state = super::Shared::default();
+        super::sensor_line(&mut state, "info\tsensors_status=available\tgpu=Private");
+        assert!(state.sensors_at.is_none());
+        super::sensor_line(&mut state, "s\tgpu_temp=61.500\tgpu_hotspot=99\tinvalid=private");
+        assert!(state.sensors_at.is_some());
+        assert_eq!(state.info["sensors_status"], "available");
+        assert_eq!(state.sensors.len(), 2);
+        assert_eq!(state.sensors["gpu_temp"], 61.5);
+        assert_eq!(state.sensors["gpu_hotspot"], 99.);
+    }
+
     #[test]
     fn tuning_labels() {
         let label = |pairs: &[(&str, &str)]| {

@@ -71,19 +71,25 @@ pub fn status_name(code: i32) -> &'static str {
 /// Summary of a one-shot NVML probe, used in exported diagnostics.
 #[derive(Clone, Debug, Default)]
 pub struct ProbeReport {
-    pub available: bool,
-    pub source: String,
-    pub driver: String,
-    pub gpu_count: u32,
-    pub lines: Vec<String>,
+    available: bool,
+    source: &'static str,
+    driver: String,
+    gpu_count: u32,
+    // Only fixed diagnostics and numeric measurements. Never append device names or OS errors.
+    lines: Vec<String>,
 }
 
 impl ProbeReport {
     pub fn format(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::from("\n=== NVIDIA NVML Probe ===\n");
         out.push_str(&format!("available: {}\n", self.available));
         if !self.source.is_empty() { out.push_str(&format!("library: {}\n", self.source)); }
-        if !self.driver.is_empty() { out.push_str(&format!("driver: {}\n", self.driver)); }
+        // NVML returns a driver string such as 566.36. Reject unexpected text.
+        if let Some((major, minor)) = self.driver.split_once('.') {
+            if [major, minor].iter().all(|p| (1..=5).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit())) {
+                out.push_str(&format!("driver: {}\n", self.driver));
+            }
+        }
         out.push_str(&format!("gpu_count: {}\n", self.gpu_count));
         for line in &self.lines {
             out.push_str(line);
@@ -154,12 +160,12 @@ mod imp {
         Some(std::mem::transmute_copy(&ptr))
     }
 
-    fn load_library() -> Option<(HMODULE, String)> {
+    fn load_library() -> Option<(HMODULE, &'static str)> {
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
         let sys = wide("nvml.dll");
         let h = unsafe { LoadLibraryExW(sys.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if !h.is_null() {
-            return Some((h, "System32\\nvml.dll".into()));
+            return Some((h, "System32"));
         }
         // Fallback for older / non-DCH installs where NVML lives under Program Files\NVIDIA Corporation\NVSMI.
         if let Ok(pf) = std::env::var("ProgramFiles") {
@@ -167,7 +173,7 @@ mod imp {
             let w = wide(&p);
             let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), 0) };
             if !h.is_null() {
-                return Some((h, p));
+                return Some((h, "NVSMI"));
             }
         }
         None
@@ -186,7 +192,7 @@ mod imp {
 
     struct Api {
         dll: HMODULE,
-        source: String,
+        source: &'static str,
         shutdown: FnShutdown,
         driver_version: Option<FnDriverVersion>,
         device_count: FnDeviceCount,
@@ -424,7 +430,7 @@ mod imp {
             }
         };
         r.available = true;
-        r.source = api.source.clone();
+        r.source = api.source;
         r.driver = api.driver();
         let count = match api.count() {
             Ok(n) => n,
@@ -442,8 +448,6 @@ mod imp {
                     continue;
                 }
             };
-            let name = api.name(dev);
-            r.lines.push(format!("gpu[{i}].name: {name}"));
             unsafe {
                 if let Some(f) = api.temperature {
                     let mut t: c_uint = 0;
@@ -526,6 +530,21 @@ pub use imp::{probe, Session};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_keeps_measurements_and_only_numeric_driver_versions() {
+        let mut probe = ProbeReport {
+            driver: "566.36".into(),
+            lines: vec!["gpu[0].temp_c: 61".into()],
+            ..Default::default()
+        };
+        assert!(probe.format().contains("driver: 566.36"));
+        assert!(probe.format().contains("gpu[0].temp_c: 61"));
+        for driver in ["566.36\nuser=私", "192.168.0.1", "user.example", "1.2?token=secret"] {
+            probe.driver = driver.into();
+            assert!(!probe.format().contains("driver:"));
+        }
+    }
 
     fn map(pairs: &[(&str, f64)]) -> HashMap<String, f64> {
         pairs.iter().map(|&(k, v)| (k.to_string(), v)).collect()
