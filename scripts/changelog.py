@@ -38,6 +38,12 @@ def release_notes(notes, version, commit):
 
 To install or update, follow the [guide]({repo}/blob/v{version}/README.md). `SHA256SUMS` covers the downloads.
 
+[Verify the installer]({repo}/blob/v{version}/docs/windows-app.md#verify-the-download) in PowerShell before opening it.
+
+```powershell
+gh attestation verify ./PlayScope-Setup.exe -R johnwatso/PlayScope --signer-workflow johnwatso/PlayScope/.github/workflows/release.yml --source-ref refs/tags/v{version} --deny-self-hosted-runners
+```
+
 **Version {version}**
 
 [Release commit]({repo}/commit/{commit})"""

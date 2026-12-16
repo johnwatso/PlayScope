@@ -83,6 +83,9 @@ jobs:
             dist/FanControl.PlayScope.dll
   sign-windows:
     needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    outputs:
+      authenticode: ${{ steps.sign.outputs.authenticode }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -90,38 +93,24 @@ jobs:
         with:
           name: windows
           path: dist
-      - name: Sign and verify the Windows installer
+      - name: Sign and verify the Windows installer when configured
+        id: sign
         shell: pwsh
         env:
           WINDOWS_SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
           WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PASSWORD)) {
-            throw 'The Windows code-signing certificate or its password is not configured.'
-          }
-          $certificate = Join-Path $env:RUNNER_TEMP 'playscope-signing.pfx'
-          try {
-            [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE))
-            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
-              Where-Object FullName -Match '\\x64\\signtool\.exe$' | Sort-Object FullName -Descending | Select-Object -First 1
-            if (-not $signTool) { throw 'signtool.exe was not found on the Windows runner.' }
-            & $signTool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $certificate /p $env:WINDOWS_SIGNING_PASSWORD dist/PlayScope-Setup.exe
-            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
-            & $signTool.FullName verify /pa /all /tw dist/PlayScope-Setup.exe
-            if ($LASTEXITCODE -ne 0) { throw "signtool verification failed with exit code $LASTEXITCODE." }
-            ./scripts/verify-installer-signature.ps1 -Path dist/PlayScope-Setup.exe
-          } finally {
-            Remove-Item -LiteralPath $certificate -Force -ErrorAction SilentlyContinue
-          }
+        run: ./scripts/sign-installer.ps1 -Path dist/PlayScope-Setup.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-signed
+          name: windows-ready
           path: |
             dist/PlayScope-Setup.exe
             dist/playscope-windows-x64.zip
             dist/FanControl.PlayScope.dll
   docker:
     needs: notes
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -196,17 +185,17 @@ jobs:
           name: docker
           path: dist/
           include-hidden-files: true
-  publish:
+  prepare:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [sign-windows, docker]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    outputs:
+      artifact: ${{ steps.release.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows-signed
+          name: windows-ready
           path: dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -221,18 +210,92 @@ jobs:
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
           python3 scripts/appcast.py "$GITHUB_REF_NAME" dist/PlayScope-Setup.exe "$key" > dist/appcast.xml
           python3 scripts/container-release.py sign dist/container-release.env "$key" dist/container-release.env.sig
-      - name: Publish release
+      - name: Prepare checksums and verification instructions
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTHENTICODE: ${{ needs.sign-windows.outputs.authenticode }}
         run: |
           (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip FanControl.PlayScope.dll playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example container-release.env container-release.env.sig > SHA256SUMS)
-          python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md --verify-tag
+          python3 scripts/changelog.py release "$GITHUB_REF_NAME" > notes.md
+          echo >> notes.md
+          case "$AUTHENTICODE" in
+            true) echo 'Windows should also show PlayScope as the verified publisher.' ;;
+            false) echo 'This installer has no Windows publisher certificate. Verify the GitHub attestation before running it.' ;;
+            *) echo 'Unknown Authenticode result' >&2; exit 1 ;;
+          esac >> notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: release
+        with:
+          name: release
+          path: |
+            notes.md
+            dist/
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: [prepare, docker]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      # Only the finished files enter this job. No checkout, build or signing secrets.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+      - name: Check final release files and image identity
+        env:
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS
+          grep -Fx "web_image=ghcr.io/johnwatso/playscope-dashboard@$DIGEST" container-release.env
+      - name: Attest all release downloads, including SHA256SUMS
+        id: files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'dist/*'
+          create-storage-record: false
+      - uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attest the multi-platform dashboard image
+        id: image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/johnwatso/playscope-dashboard
+          subject-digest: ${{ needs.docker.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Verify provenance before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE_BUNDLE: ${{ steps.files.outputs.bundle-path }}
+          IMAGE_BUNDLE: ${{ steps.image.outputs.bundle-path }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          policy=(-R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+                  --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners)
+          for file in dist/*; do
+            gh attestation verify "$file" --bundle "$FILE_BUNDLE" "${policy[@]}"
+          done
+          gh attestation verify "oci://ghcr.io/johnwatso/playscope-dashboard@$DIGEST" --bundle "$IMAGE_BUNDLE" "${policy[@]}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
   # The README's own command, on a clean computer, from the public links.
   try-it:
     needs: publish
     runs-on: ubuntu-24.04
-    permissions: {}
+    permissions:
+      attestations: read
+      contents: read
     steps:
       - name: Install the dashboard as the README says
         run: |
@@ -240,14 +303,18 @@ jobs:
           address=$(sed -n 's/^PlayScope is ready. Open //p' output)
           curl -fsS "$address" | grep -q PlayScope
           curl -fsS "$address/api/version" | tee /dev/stderr | grep -q "\"${GITHUB_REF_NAME#v}\""
-          curl -fsS "$address/api/connect" | grep -q '"token": "..'
+          curl -fsS "$address/api/connect" | python3 -c 'import json,sys; assert set(json.load(sys.stdin)) == {"org", "bucket"}'
           curl -fsS "$address/api/overview" | grep -q '"sessions": \[\]'
-      - name: Download the Windows installer from the link on the PCs page
+      - name: Verify the public installer against the release tag and workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           curl -fsSLO --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe
           curl -fsSL --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/SHA256SUMS | grep ' PlayScope-Setup.exe$' | sha256sum -c
+          gh attestation verify PlayScope-Setup.exe -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
   try-windows:
-    needs: publish
+    needs: [publish, sign-windows]
+    if: needs.sign-windows.outputs.authenticode == 'true'
     runs-on: windows-latest
     permissions:
       contents: read

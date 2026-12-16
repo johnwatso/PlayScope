@@ -500,6 +500,14 @@ mod tests {
         let started = Instant::now();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), State::default());
         assert!(started.elapsed() >= Duration::from_secs(4), "asked again too soon");
-        assert_eq!(*state.lock().unwrap(), State::default());
+        // The callback sends to rx before the worker updates shared state.
+        // Receiving the fallback does not guarantee the worker has acquired the lock yet.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let observed = state.lock().unwrap().clone();
+            if observed == State::default() { break; }
+            assert!(Instant::now() < deadline, "fallback was not published: {observed:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

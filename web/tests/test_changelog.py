@@ -27,6 +27,8 @@ class Changelog(unittest.TestCase):
         notes = changelog.release_notes("PlayScope 1.2.0 is new.\n\n### 🚀 A\n\n- b ### c", "1.2.0", "abc1234")
         self.assertTrue(notes.startswith("PlayScope 1.2.0 is new.\n\n## 🚀 A\n\n- b ### c\n\n"))
         self.assertIn("/blob/v1.2.0/README.md", notes)
+        self.assertIn("gh attestation verify ./PlayScope-Setup.exe -R johnwatso/PlayScope", notes)
+        self.assertIn("--signer-workflow johnwatso/PlayScope/.github/workflows/release.yml --source-ref refs/tags/v1.2.0", notes)
         self.assertTrue(notes.endswith("**Version 1.2.0**\n\n[Release commit](https://github.com/johnwatso/PlayScope/commit/abc1234)"))
 
     def test_update_window_notes_are_html(self):

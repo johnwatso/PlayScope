@@ -52,7 +52,17 @@ node --test web/tests/*.test.cjs
 
 Pushing a `v*` tag builds and tests everything, publishes the dashboard image for AMD64 and ARM64, and creates a release with the installer, the Windows zip, the dashboard's `compose.yaml`, `install.sh`, `env.example` and offline image, checksums, and signed update feeds for Windows and containers. The container manifest records every image digest and the verified Compose checksum. Changes to the app, dashboard or Docker files must add to the [changelog](../CHANGELOG.md).
 
-The release workflow Authenticode-signs the installer before writing the update feed or checksums. `WINDOWS_SIGNING_CERTIFICATE` must contain a base64-encoded PFX whose simple subject name is `PlayScope`, and `WINDOWS_SIGNING_PASSWORD` must contain its password. The workflow requires a trusted RFC 3161 timestamp and checks the same publisher again after downloading the public release asset; signing or verification failure stops publication.
+### Release verification
+
+No Windows certificate is required. Leave both `WINDOWS_SIGNING_CERTIFICATE` and `WINDOWS_SIGNING_PASSWORD` unset for the default release. To enable Authenticode, set both repository secrets with a base64-encoded PFX for publisher `PlayScope` and its password. Partial configuration, a signing failure, an invalid timestamp or an unexpected publisher blocks publication. The signed path also verifies the public installer again on Windows.
+
+The separate `UPDATE_SIGNING_KEY` is always required. Ed25519 signs the final installer for WinSparkle and the container manifest for dashboard updates. After that step the workflow calculates SHA-256 checksums. A separate job attests every release download and the multi-platform image digest using GitHub Actions. It verifies the bundles against the release workflow, tag and commit before creating the GitHub release. The Docker image is pushed first so its digest is available.
+
+For Windows downloads see [Verify the download](windows-app.md#verify-the-download). To check the dashboard image, sign in to GHCR with Docker, set `tag` to the release tag and `image` to the full `web_image` value from that release's `container-release.env`, including the digest.
+
+```sh
+gh attestation verify "oci://$image" -R johnwatso/PlayScope --signer-workflow johnwatso/PlayScope/.github/workflows/release.yml --source-ref "refs/tags/$tag" --deny-self-hosted-runners
+```
 
 ## Old names
 
