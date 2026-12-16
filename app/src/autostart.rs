@@ -15,24 +15,27 @@ fn run(cmd: &mut Command) -> Option<std::process::Output> {
 }
 
 /// The task starts programs as administrator without asking, so it must only point where administrators alone can write.
-pub fn allowed(dir: &Path, program_files: &str) -> bool {
-    let (dir, root) = (dir.to_string_lossy().to_lowercase(), program_files.trim_end_matches('\\').to_lowercase());
+pub fn allowed(dir: &Path, program_files: &Path) -> bool {
+    let (dir, root) = (dir.to_string_lossy().to_lowercase(), program_files.to_string_lossy().trim_end_matches('\\').to_lowercase());
     !root.is_empty() && dir.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\')) && !dir.contains("..")
 }
 
 /// A task is on unless it, or what starts it, says otherwise.
 fn enabled(xml: &str) -> bool { xml.contains("<Task") && !xml.to_lowercase().contains("<enabled>false</enabled>") }
 
-pub fn is_on() -> bool {
-    run(Command::new("schtasks.exe").args(["/Query", "/TN", TASK, "/XML"]))
+fn schtasks(system32: &Path) -> Command { Command::new(system32.join("schtasks.exe")) }
+fn powershell(system32: &Path) -> Command { Command::new(system32.join("WindowsPowerShell/v1.0/powershell.exe")) }
+
+pub fn is_on(system32: &Path) -> bool {
+    run(schtasks(system32).args(["/Query", "/TN", TASK, "/XML"]))
         .is_some_and(|o| o.status.success() && enabled(&String::from_utf8_lossy(&o.stdout).replace('\0', "")))
 }
 
 /// Does one of the installer's steps.
-fn setup(action: &str, dir: &Path) -> Option<std::process::Output> {
+fn setup(action: &str, dir: &Path, system32: &Path) -> Option<std::process::Output> {
     let script = dir.join(SETUP);
     if !script.is_file() { return None }
-    run(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+    run(powershell(system32).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script).arg("-Action").arg(action).arg("-Dir").arg(dir))
 }
 
@@ -42,22 +45,22 @@ fn failure(output: &str) -> String {
 }
 
 /// Puts PresentMon back if it is missing or damaged.
-pub fn repair_presentmon(dir: &Path) -> Result<(), String> {
-    match setup("presentmon", dir) {
+pub fn repair_presentmon(dir: &Path, system32: &Path) -> Result<(), String> {
+    match setup("presentmon", dir, system32) {
         Some(o) if o.status.success() => Ok(()),
         Some(o) => Err(failure(&String::from_utf8_lossy(&o.stdout))),
         None => Err(failure("")),
     }
 }
 
-pub fn set(on: bool, dir: &Path) -> Result<(), String> {
+pub fn set(on: bool, dir: &Path, system32: &Path) -> Result<(), String> {
     let done = if on {
-        setup("autostart", dir)
+        setup("autostart", dir, system32)
     } else {
         // Turned off, not deleted, like switching it off in Task Scheduler. Updates leave it that way.
-        run(Command::new("schtasks.exe").args(["/Change", "/TN", TASK, "/DISABLE"]))
+        run(schtasks(system32).args(["/Change", "/TN", TASK, "/DISABLE"]))
     };
-    if done.is_some_and(|o| o.status.success()) && is_on() == on { Ok(()) }
+    if done.is_some_and(|o| o.status.success()) && is_on(system32) == on { Ok(()) }
     else { Err(format!("Windows didn't let PlayScope turn {} starting when you sign in.", if on { "on" } else { "off" })) }
 }
 
@@ -78,12 +81,20 @@ mod tests {
     }
     #[test]
     fn only_from_program_files() {
-        let root = r"C:\Program Files";
+        let root = Path::new(r"C:\Program Files");
         assert!(allowed(Path::new(r"C:\Program Files\PlayScope"), root));
         assert!(allowed(Path::new(r"c:\program files\PlayScope"), root));
         for dir in [r"C:\Users\A\Downloads\playscope", r"C:\Program Files (x86)\PlayScope", r"C:\Program Files Fake\PlayScope", r"C:\Program Files\..\Users\A"] {
             assert!(!allowed(Path::new(dir), root), "{dir}");
         }
-        assert!(!allowed(Path::new(r"C:\x"), ""));
+        assert!(!allowed(Path::new(r"C:\x"), Path::new("")));
+    }
+    #[test]
+    fn system_tools_stay_under_the_supplied_directory() {
+        let root = Path::new(r"C:\Windows\System32");
+        let task = root.join("schtasks.exe");
+        let shell = root.join("WindowsPowerShell/v1.0/powershell.exe");
+        assert_eq!(schtasks(root).get_program(), task.as_os_str());
+        assert_eq!(powershell(root).get_program(), shell.as_os_str());
     }
 }

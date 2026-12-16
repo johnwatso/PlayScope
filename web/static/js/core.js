@@ -199,18 +199,12 @@ function bindFilters() {
   if (game) game.onchange = () => { state.game = game.value; refresh(); };
 }
 const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, kind: state.kind, ...extra }).filter(([, v]) => v)).toString();
-const uploadUrl = (c, host) => c.url || `http://${host}:8086`;
-const connectLink = (c, host, dashboard) => `playscope://connect?${Object.entries({ url: uploadUrl(c, host), org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
+const connectLink = (c, dashboard) => `playscope://connect?${Object.entries({ url: c.url, org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
-  const c = state.connect, host = location.hostname;
-  return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a> and run it.</li>
-  ${c.token ? `<li>On the same PC, open this page and choose <b>Connect this PC</b>. Your browser and Windows will each ask before opening PlayScope.<p><a class="btn" href="${esc(connectLink(c, host, location.origin))}">Connect this PC</a></p></li>
-  <li>PlayScope opens with the server filled in. Check the PC name, then save. Each PC needs a different name.</li>`
-    : `<li>Open <b>Settings</b> from its tray icon. Enter this server’s InfluxDB address (port 8086, not this page’s port) and a write-only token.</li>
-  <li>Give the PC a name, turn on uploads and save. Each PC needs a different name.</li>`}
-  <li>Play a match. It appears here when the match ends.</li></ol>
-  ${c.token ? `<details><summary>Enter the settings by hand</summary><p>In <b>Settings</b>, from the PlayScope tray icon:</p>
-  <ul><li>Server URL: <code>${esc(uploadUrl(c, host))}</code></li><li>Organization: <code>${esc(c.org)}</code></li><li>Bucket: <code>${esc(c.bucket)}</code></li><li>Token: <code style="overflow-wrap:anywhere">${esc(c.token)}</code></li></ul></details>` : ""}`;
+  return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a> and run it. Before allowing administrator access, confirm Windows shows <b>Verified publisher: PlayScope</b>. Cancel if the publisher is unknown or different; never choose <b>Run anyway</b> for an unverified installer.</li>
+  <li>Open <a href="#/settings"><b>Dashboard Settings</b></a> over HTTPS, create an upload token pinned to this PC’s name, then choose <b>Connect this PC</b> in the one-time result.</li>
+  <li>PlayScope opens with the dashboard’s upload address and scoped token filled in. Check the PC name, then save.</li>
+  <li>Play a match. It appears here when the match ends.</li></ol>`;
 };
 const nothing = (text) => (state.pcs.length ? `<p class="empty">${text}</p>`
   : `<section class="panel prose"><h2 style="margin-top:0">No PC has reported a match yet</h2>${addPcSteps()}</section>`);

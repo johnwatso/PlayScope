@@ -2,8 +2,8 @@
 
 Data comes from the PlayScope Windows app on each gaming PC (hopwatch_match = one row per match, hopwatch_second = one row per second).
 Each PC tags its rows with pc=<name>. Rows from collectors that predate the tag are shown as DEFAULT_PC_NAME.
-Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), INFLUX_WRITE_TOKEN (write-only, for the Connect button),
-INFLUX_PUBLIC_URL, CONNECT_BUTTON, UPDATE_CHECK, PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME. Either token can come from a file named by <NAME>_FILE.
+Env: INFLUX_URL, INFLUX_ORG, INFLUX_BUCKET, INFLUX_TOKEN (read-only), INFLUX_WRITE_TOKEN (server-side writes),
+PUBLIC_PROXY, PROXY_AUTHENTICATED, UPDATE_CHECK, PORT, SESSION_GAP_MIN, LIVE_WINDOW_S, DEFAULT_PC_NAME. Either token can come from a file named by <NAME>_FILE.
 Run locally: INFLUX_URL=http://localhost:8086 INFLUX_TOKEN=... python3 server.py
 """
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import csv
 import gzip
 import hashlib
-import hmac
 import io
 import re
 import ipaddress
@@ -49,15 +48,23 @@ def secret(name: str) -> str:
     return value or (Path(file).read_text().strip() if file and Path(file).is_file() else "")
 
 
+def validate_proxy_security(proxy_enabled: bool, password_enabled: bool, upstream_authenticated: bool) -> None:
+    """Require authentication before serving traffic through a public proxy."""
+    if proxy_enabled and not (password_enabled or upstream_authenticated):
+        raise RuntimeError("A public proxy is enabled without authentication. Set DASHBOARD_PASSWORD, "
+                           "DASHBOARD_PASSWORD_FILE, or PROXY_AUTHENTICATED=true for an authenticated upstream proxy.")
+
+
 INFLUX = os.environ.get("INFLUX_URL", "http://gamestats-influx:8086").rstrip("/")
 ORG = os.environ.get("INFLUX_ORG", "home")
 BUCKET = os.environ.get("INFLUX_BUCKET", "hopwatch")
 TOKEN = secret("INFLUX_TOKEN")
 WRITE_TOKEN = secret("INFLUX_WRITE_TOKEN")
-CONNECT_BUTTON = os.environ.get("CONNECT_BUTTON", "true").lower() not in ("false", "0", "no")
-PUBLIC_URL = os.environ.get("INFLUX_PUBLIC_URL", "").rstrip("/")  # where gaming PCs reach InfluxDB; empty = this host on port 8086
 VERSION = os.environ.get("PLAYSCOPE_VERSION", "")  # set in released images only
 ALLOW_PUBLIC = os.environ.get("ALLOW_PUBLIC", "false").lower() in ("true", "1", "yes")
+PROXY_ENABLED = any(os.environ.get(name, "").lower() in ("true", "1", "yes")
+                    for name in ("PUBLIC_PROXY", "CLOUDFLARE_TUNNEL_ENABLED"))
+PROXY_AUTHENTICATED = os.environ.get("PROXY_AUTHENTICATED", "false").lower() in ("true", "1", "yes")
 UPDATE_CHECK = os.environ.get("UPDATE_CHECK", "true").lower() not in ("false", "0", "no")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_GAP = int(os.environ.get("SESSION_GAP_MIN", "45")) * 60  # a longer break between matches starts a new play session
@@ -81,6 +88,7 @@ ENRICHMENT.register(enrichment_mod.Provider(
     recording_details_fn=lambda start, end: _finals_recording_details(start, end),
 ))
 AUTH = auth_mod.Auth(secret("DASHBOARD_PASSWORD"), DATA)
+validate_proxy_security(PROXY_ENABLED, AUTH.enabled, PROXY_AUTHENTICATED)
 COMPRESSIBLE = ("application/json", "text/", "image/svg+xml")
 GZIPPED: dict[tuple[str, float], bytes] = {}  # static files, compressed once
 CACHE_LOCK = threading.RLock()
@@ -1430,7 +1438,7 @@ def _finals_recording_details(start: int, end: int) -> dict:
 
 def recording_details(p) -> dict:
     """What the Windows app's Recording Manager names a recording by (arena, mode, season).
-    Only times are asked about; the videos themselves never come here."""
+    Only timing and PC identity are asked about; the videos themselves never come here."""
     start, end = number(p, "start", "0", 0, 4102444800), number(p, "end", "0", 0, 4102444800)
     game_slug = p.get("game", [""])[0].strip()
     return ENRICHMENT.recording_details(start, max(start, end), game_slug=game_slug)
@@ -1450,12 +1458,117 @@ def check_for_updates() -> None:
 
 
 def connect_info() -> dict:
-    """Direct database settings offered by the optional Connect button."""
-    return {"url": PUBLIC_URL, "org": ORG, "bucket": BUCKET, "token": WRITE_TOKEN} if CONNECT_BUTTON and WRITE_TOKEN else {}
+    """Non-secret metadata used to build scoped proxy enrollment links."""
+    return {"org": ORG, "bucket": BUCKET}
 
 
-MAX_INGEST_BYTES = 16 << 20  # 16 MB per batch
+MAX_INGEST_BYTES = 16 << 20  # trusted server-token batches keep the historical limit
+MAX_SCOPED_INGEST_BYTES = 8 << 20
+MAX_SCOPED_INGEST_POINTS = 5000  # the Windows collector's native batch size
+MAX_SCOPED_DAILY_BYTES = 64 << 20
+MAX_SCOPED_DAILY_POINTS = 250_000
+MAX_SCOPED_DAILY_SERIES = 256
+MAX_SCOPED_DAILY_FIELDS = 256
+MAX_SCOPED_LINE_BYTES = 64 << 10
+MAX_SCOPED_FIELDS = 128
+MAX_SCOPED_PAST_SECONDS = 366 * 86400
+MAX_SCOPED_FUTURE_SECONDS = 10 * 60
 ALLOWED_MEASUREMENTS = ("hopwatch_match", "hopwatch_second", "hopwatch_benchmark", "playscope_connection_check")
+INGEST_TAGS = {
+    "hopwatch_match": {"pc", "game", "region"},
+    "hopwatch_second": {"pc", "game", "server", "region"},
+    "hopwatch_benchmark": {"pc", "test"},
+    "playscope_connection_check": {"pc"},
+}
+INGEST_TAG_LENGTHS = {"pc": 128, "game": 256, "server": 128, "region": 128, "test": 128}
+
+_SENSOR_FIELDS = {
+    "cpu_temp", "cpu_power", "cpu_load", "gpu_temp", "gpu_hotspot", "gpu_power", "gpu_clock", "gpu_load", "gpu_vram_mb",
+    "gpu_voltage", "gpu_mem_clock", "gpu_fan_rpm", "cpu_clock", "cpu_clock_eff", "cpu_vid_max", "gpu_fan_pct",
+    "gpu_memory_temp", "ram_load", "sensor_poll_ms", "fan_1_rpm", "fan_2_rpm", "fan_3_rpm", "fan_4_rpm", "fan_5_rpm",
+    "fan_6_rpm", "fan_7_rpm", "fan_8_rpm",
+}
+_STUTTER_FIELDS = {
+    "stutter_version", "stutter_count", "stutter_gpu", "stutter_cpu", "stutter_unclear", "stutter_observed_frames",
+    "stutter_observed_seconds", "stutter_observed_ms",
+}
+_DISPLAY_FIELDS = {
+    "display_source", "display_key", "display_name", "display_width", "display_height", "display_refresh_hz",
+    "display_hdr_supported", "display_hdr", "display_advanced_color_supported", "display_advanced_color_enabled",
+    "game_window_width", "game_window_height", "game_window_fills_display", "display_capture_status", "sync_interval",
+    "freesync_status", "freesync_source", "freesync_supported", "freesync_enabled", "vrr_min_hz", "vrr_max_hz",
+    "vrr_range_source", "vrr_range_inside_ms", "vrr_range_below_ms", "vrr_range_above_ms", "vrr_range_observed_ms",
+    "display_version", "display_seconds", "display_ok_seconds", "display_dominant_seconds", "display_mixed",
+    "display_summary_limited", "vrr_active_status", "vrr_range_version", "sync_interval_mode", "sync_interval_off_seconds",
+    "sync_interval_on_seconds", "sync_interval_unknown_seconds", "pm_observed_ms",
+}
+_DIAGNOSTIC_FIELDS = {
+    "cpu", "cpu_cores", "cpu_threads", "ram_gb", "windows", "power_plan", "tools_installed", "tools_running",
+    "tuning_status", "tuning_gpu", "tuning_factory", "tuning_auto_uv", "tuning_auto_oc", "tuning_auto_vram_oc",
+    "tuning_preset", "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz",
+    "tuning_default_max_frequency_mhz", "tuning_min_frequency_mhz", "tuning_vram_max_mhz",
+    "tuning_default_vram_max_mhz", "tuning_memory_timing", "tuning_power_limit_pct", "tuning_default_power_limit_pct",
+    "diagnostics_status", "sensors_status", "sensors_error", "nvml_status", "fan_1_name", "fan_2_name", "fan_3_name",
+    "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name",
+}
+_SECOND_FIELDS = {
+    "fps", "max_frametime_ms", "session_kind", "steam_appid", "session_start_unix", "rx_pps", "tx_pps", "max_rx_gap_ms",
+    "max_tx_gap_ms", "stall", "lost_packets", "ping_attempt", "ping_ms", "ping_estimated", "fps_displayed", "pm_frames",
+    "pm_dropped",
+} | _SENSOR_FIELDS | _STUTTER_FIELDS | _DISPLAY_FIELDS
+_MATCH_FIELDS = {
+    "server", "minutes", "session_kind", "steam_appid", "game_version", "steam_build", "fps_avg", "fps_1pct_low",
+    "fps_01pct_low", "cpu_temp_max", "gpu_temp_max", "gpu_hotspot_max", "profile", "profile_source", "gpu_power_avg",
+    "gpu_driver", "gpu", "fps_displayed_avg", "pm_frames", "pm_dropped", "dropped_pct", "end_unix", "collector_version",
+    "stalls", "worst_stall_ms", "loss_events", "lost_packets", "rx_packets", "ping_attempts", "ping_samples", "ping_sum_ms",
+    "ping_estimated", "network_health_samples", "network_healthy_samples", "network_health_version",
+} | _STUTTER_FIELDS | _DISPLAY_FIELDS | _DIAGNOSTIC_FIELDS | {
+    f"{name}_{suffix}" for name in _SENSOR_FIELDS for suffix in ("avg", "max")
+}
+_BENCHMARK_FIELDS = {
+    "score", "graphics_score", "cpu_score", "gpu", "benchmark_version", "run_id", "end_unix", "gpu_driver", "profile",
+    "profile_source", "collector_version", "cpu_test_fps",
+} | _DIAGNOSTIC_FIELDS
+_FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_PM_FIELD = re.compile(r"pm_[a-z0-9_]{1,56}")
+_GRAPHICS_TEST_FIELD = re.compile(r"graphics_test_[1-4]_fps")
+_LP_STRING = re.compile(r'"(?:[^"\\]|\\["\\])*"')
+
+
+class _IngestGate:
+    """A small per-token token bucket plus a one-request concurrency slot."""
+    RATE = 0.5  # one request every two seconds, matching the collector's fastest normal interval
+    BURST = 12.0  # enough for the collector to drain its bounded offline queue in large batches
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tokens: dict[str, list[float | bool]] = {}
+
+    def begin(self, token_id: str, now: float | None = None) -> int:
+        now = time.monotonic() if now is None else float(now)
+        with self._lock:
+            state = self._tokens.setdefault(token_id, [self.BURST, now, False, now])
+            state[0] = min(self.BURST, float(state[0]) + max(0.0, now - float(state[1])) * self.RATE)
+            state[1] = state[3] = now
+            if bool(state[2]):
+                return 2
+            if float(state[0]) < 1.0:
+                return max(1, math.ceil((1.0 - float(state[0])) / self.RATE))
+            state[0] = float(state[0]) - 1.0
+            state[2] = True
+            if len(self._tokens) > 1024:
+                stale = [item for item in self._tokens.items() if item[0] != token_id and not bool(item[1][2])]
+                if stale:
+                    del self._tokens[min(stale, key=lambda item: float(item[1][3]))[0]]
+            return 0
+
+    def end(self, token_id: str) -> None:
+        with self._lock:
+            if token_id in self._tokens:
+                self._tokens[token_id][2] = False
+
+
+INGEST_GATE = _IngestGate()
 
 
 def _extract_bearer(header: str) -> str:
@@ -1488,13 +1601,129 @@ def _pin_pc(line: str, pc: str) -> str:
     raise BadRequest("Malformed line protocol")
 
 
-def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
-    """Validates InfluxDB line protocol measurements and optionally pins the pc tag for per-PC/friend tokens."""
+def _lp_split(value: str, delimiter: str, *, quotes: bool) -> list[str]:
+    out, start, escaped, quoted = [], 0, False, False
+    for i, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quotes and char == '"':
+            quoted = not quoted
+        elif char == delimiter and not quoted:
+            out.append(value[start:i])
+            start = i + 1
+    if escaped or quoted:
+        raise BadRequest("Malformed line protocol")
+    out.append(value[start:])
+    return out
+
+
+def _lp_sections(line: str) -> tuple[str, str, str]:
+    parts, start, escaped, quoted = [], 0, False, False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif parts and char == '"':
+            quoted = not quoted
+        elif char == " " and not quoted and len(parts) < 2:
+            if i == start:
+                raise BadRequest("Malformed line protocol")
+            parts.append(line[start:i])
+            start = i + 1
+    if escaped or quoted or len(parts) != 2 or start >= len(line):
+        raise BadRequest("Malformed line protocol")
+    return parts[0], parts[1], line[start:]
+
+
+def _valid_tag_value(value: str, limit: int) -> bool:
+    if not value or len(value.encode("utf-8")) > limit:
+        return False
+    escaped = False
+    for char in value:
+        if escaped:
+            if char not in "\\,= ":
+                return False
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in ",= " or ord(char) < 32 or ord(char) == 127:
+            return False
+    return not escaped
+
+
+def _valid_field_value(value: str) -> bool:
+    if value.startswith('"'):
+        return (len(value.encode("utf-8")) <= 4096
+                and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                and _LP_STRING.fullmatch(value) is not None)
+    if len(value) > 96:
+        return False
+    if value in ("true", "false", "t", "f", "T", "F"):
+        return True
+    if re.fullmatch(r"(?:-?\d+i|\d+u)", value):
+        return True
+    if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", value) is None:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except ValueError:
+        return False
+
+
+def _allowed_field(measurement: str, name: str) -> bool:
+    if _FIELD_NAME.fullmatch(name) is None:
+        return False
+    if measurement == "hopwatch_second":
+        return name in _SECOND_FIELDS or _PM_FIELD.fullmatch(name) is not None
+    if measurement == "hopwatch_match":
+        return name in _MATCH_FIELDS or (_PM_FIELD.fullmatch(name) is not None and name.endswith(("_avg", "_mode")))
+    if measurement == "hopwatch_benchmark":
+        return name in _BENCHMARK_FIELDS or _GRAPHICS_TEST_FIELD.fullmatch(name) is not None
+    return measurement == "playscope_connection_check" and name == "value"
+
+
+def _validate_scoped_line(line: str, precision: str, now: int) -> tuple[str, set[str]]:
+    head, field_set, timestamp = _lp_sections(line)
+    head_parts = _lp_split(head, ",", quotes=False)
+    measurement = head_parts[0]
+    allowed_tags = INGEST_TAGS[measurement]
+    tags: dict[str, str] = {}
+    for part in head_parts[1:]:
+        key, separator, value = part.partition("=")
+        if not separator or key not in allowed_tags or key in tags or not _valid_tag_value(value, INGEST_TAG_LENGTHS[key]):
+            raise BadRequest(f"Unsupported tag schema for {measurement}")
+        tags[key] = value
+    fields = _lp_split(field_set, ",", quotes=True)
+    if not fields or len(fields) > MAX_SCOPED_FIELDS:
+        raise BadRequest("Too many fields in ingest point")
+    names = set()
+    for part in fields:
+        name, separator, value = part.partition("=")
+        if not separator or name in names or not _allowed_field(measurement, name) or not _valid_field_value(value):
+            raise BadRequest(f"Unsupported field schema for {measurement}")
+        names.add(name)
+    if precision != "s" or re.fullmatch(r"-?\d+", timestamp) is None:
+        raise BadRequest("Scoped uploads require Unix-second timestamps")
+    stamp = int(timestamp)
+    if stamp < now - MAX_SCOPED_PAST_SECONDS or stamp > now + MAX_SCOPED_FUTURE_SECONDS:
+        raise BadRequest("Ingest timestamp is outside the accepted window")
+    identity = json.dumps([measurement, sorted(tags.items())], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    field_hashes = {hashlib.sha256(f"{measurement}\0{name}".encode("utf-8")).hexdigest() for name in names}
+    return hashlib.sha256(identity).hexdigest(), field_hashes
+
+
+def _validated_ingest(payload: bytes, locked_pc: str = "", *, scoped: bool = False,
+                      precision: str = "s", now: int | None = None) -> tuple[bytes, int, set[str], set[str]]:
+    """Returns normalized line protocol plus point, series, and field identities used for scoped quotas."""
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
         raise BadRequest("Ingest body must be UTF-8") from None
-    out = []
+    checked_at = int(time.time()) if now is None else int(now)
+    out, series, field_keys = [], set(), set()
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
@@ -1503,20 +1732,44 @@ def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
         measurement = head.split(",", 1)[0]
         if measurement not in ALLOWED_MEASUREMENTS:
             raise BadRequest(f"Unsupported measurement: {measurement}")
-        out.append(_pin_pc(line, locked_pc) if locked_pc else line)
+        line = _pin_pc(line, locked_pc) if locked_pc else line
+        if scoped:
+            if len(line.encode("utf-8")) > MAX_SCOPED_LINE_BYTES:
+                raise BadRequest("Ingest line is too large")
+            series_hash, line_fields = _validate_scoped_line(line, precision, checked_at)
+            series.add(series_hash)
+            field_keys.update(line_fields)
+            if len(out) >= MAX_SCOPED_INGEST_POINTS:
+                raise BadRequest("Too many points in ingest batch")
+        out.append(line)
     if not out:
         raise BadRequest("Empty ingest payload")
-    return ("\n".join(out) + "\n").encode("utf-8")
+    normalized = ("\n".join(out) + "\n").encode("utf-8")
+    return normalized, len(out), series, field_keys
+
+
+def _validate_and_scope_lines(payload: bytes, locked_pc: str = "") -> bytes:
+    """Compatibility wrapper for trusted callers and focused line-scoping tests."""
+    return _validated_ingest(payload, locked_pc)[0]
 
 
 def authenticate_ingest(auth_header: str) -> dict | None:
-    """Authenticates an ingest request via the server write token or a revocable per-PC/friend token."""
+    """Authenticates an ingest request via a revocable per-PC/friend token."""
     tok = _extract_bearer(auth_header)
     if not tok:
         return None
-    if WRITE_TOKEN and hmac.compare_digest(tok, WRITE_TOKEN):
-        return {"id": "server", "label": "Server write token", "pc": ""}
     return get_store().verify_token(tok)
+
+
+def _csv_cell(value):
+    """Keep text cells literal when a CSV is opened by formula-evaluating spreadsheet software."""
+    if not isinstance(value, str) or not value:
+        return value
+    normalized = value.lstrip()
+    leading_whitespace = value[:len(value) - len(normalized)]
+    if any(char in leading_whitespace for char in "\t\r\n") or (normalized and normalized[0] in "=+-@"):
+        return "'" + value
+    return value
 
 
 def export_csv(ms: list[dict]) -> bytes:
@@ -1530,7 +1783,7 @@ def export_csv(ms: list[dict]) -> bytes:
         row = {c: m.get(c, "") for c in cols}
         if isinstance(row.get("tags"), list):
             row["tags"] = "; ".join(row["tags"])
-        w.writerow(row)
+        w.writerow({key: _csv_cell(value) for key, value in row.items()})
     return buf.getvalue().encode("utf-8")
 
 
@@ -1610,8 +1863,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
         return False
 
+    def _require_recording_auth(self, p) -> bool:
+        """Allows a dashboard session or an upload credential scoped to the requesting PC."""
+        if AUTH.enabled and AUTH.is_authenticated(self.headers.get("Cookie", "")):
+            return True
+        pc = p.get("pc", [""])[0]
+        if not pc or len(pc) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in pc):
+            self.json({"error": "Not a valid PC name"}, 400)
+            return False
+        ident = authenticate_ingest(self.headers.get("Authorization", ""))
+        if not ident:
+            self.json({"error": "Invalid or revoked upload token."}, 401)
+            return False
+        if ident.get("pc") and ident["pc"] != pc:
+            self.json({"error": "Upload token is not authorized for this PC."}, 403)
+            return False
+        return True
+
     def _handle_ingest(self):
-        """Proxies InfluxDB line protocol from gaming PCs after verifying a server or revocable per-PC token."""
+        """Proxies InfluxDB line protocol from gaming PCs after verifying a revocable per-PC token."""
         if not WRITE_TOKEN:
             return self.json({"error": "Ingestion is not configured on this server."}, 503)
         ident = authenticate_ingest(self.headers.get("Authorization", ""))
@@ -1621,26 +1891,60 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return self.json({"error": "Invalid Content-Length"}, 400)
-        if length <= 0 or length > MAX_INGEST_BYTES:
+        scoped = True  # Only revocable upload tokens reach this endpoint.
+        size_limit = MAX_SCOPED_INGEST_BYTES if scoped else MAX_INGEST_BYTES
+        if length <= 0 or length > size_limit:
             return self.json({"error": "Payload empty or too large"}, 400 if length <= 0 else 413)
-        raw = self.rfile.read(length)
-        try:
-            payload = _validate_and_scope_lines(raw, locked_pc=ident.get("pc", ""))
-        except BadRequest as e:
-            return self.json({"error": str(e)}, 400)
         p = parse_qs(urlparse(self.path).query)
         precision = p.get("precision", ["s"])[0]
         if precision not in ("s", "ms", "us", "ns"):
+            if scoped:
+                return self.json({"error": "Unsupported timestamp precision"}, 400)
             precision = "s"
+        token_id = str(ident.get("id", "")) if scoped else ""
+        if scoped:
+            retry_after = INGEST_GATE.begin(token_id)
+            if retry_after:
+                return self.json({"error": "Upload rate limit exceeded"}, 429,
+                                 extra_headers={"Retry-After": str(retry_after)})
+        reserved = persisted = False
+        payload_size = points = 0
         try:
-            status = influx.write_lines(INFLUX, ORG, BUCKET, WRITE_TOKEN, payload, precision=precision)
-        except urllib.error.HTTPError as e:
-            return self.json({"error": f"InfluxDB rejected batch ({e.code})"}, e.code if e.code in (400, 413, 422, 429) else 502)
-        except urllib.error.URLError as e:
-            print("ingest error:", e, flush=True)
-            return self.json({"error": "Could not reach InfluxDB"}, 502)
-        invalidate_caches(live_updated=True)
-        self.send(204 if status == 204 else 200, b"", "text/plain")
+            raw = self.rfile.read(length)
+            try:
+                payload, points, series, field_keys = _validated_ingest(
+                    raw, locked_pc=ident.get("pc", ""), scoped=scoped, precision=precision
+                )
+                payload_size = len(payload)
+            except BadRequest as e:
+                return self.json({"error": str(e)}, 400)
+            if scoped:
+                reservation = get_store().reserve_ingest(
+                    token_id, payload_size, points, series, field_keys,
+                    max_bytes=MAX_SCOPED_DAILY_BYTES, max_points=MAX_SCOPED_DAILY_POINTS,
+                    max_series=MAX_SCOPED_DAILY_SERIES, max_fields=MAX_SCOPED_DAILY_FIELDS,
+                )
+                if reservation is None:
+                    return self.json({"error": "Upload quota is temporarily unavailable"}, 503)
+                if not reservation["allowed"]:
+                    return self.json({"error": "Daily upload quota exceeded"}, 429,
+                                     extra_headers={"Retry-After": str(reservation["retry_after"])})
+                reserved = True
+            try:
+                status = influx.write_lines(INFLUX, ORG, BUCKET, WRITE_TOKEN, payload, precision=precision)
+            except urllib.error.HTTPError as e:
+                return self.json({"error": f"InfluxDB rejected batch ({e.code})"}, e.code if e.code in (400, 413, 422, 429) else 502)
+            except urllib.error.URLError as e:
+                print("ingest error:", e, flush=True)
+                return self.json({"error": "Could not reach InfluxDB"}, 502)
+            persisted = True
+            invalidate_caches(live_updated=True)
+            self.send(204 if status == 204 else 200, b"", "text/plain")
+        finally:
+            if scoped:
+                if reserved and not persisted:
+                    get_store().release_ingest(token_id, payload_size, points)
+                INGEST_GATE.end(token_id)
 
     def _stream_live(self, pc: str, minutes: int, since: int):
         """Server-Sent Events stream for a PC's live telemetry."""
@@ -1797,8 +2101,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/auth/status":
                 return self.json({"enabled": AUTH.enabled, "authenticated": AUTH.is_authenticated(self.headers.get("Cookie", ""))})
             # Static assets needed by the login page and agent heartbeats bypass dashboard cookie auth.
-            public_get = u.path in ("/api/agent", "/api/recording-details", "/app.css", "/appearance.js", "/icon.svg", "/manifest.webmanifest")
-            if not public_get and not self._require_auth(api=u.path.startswith("/api/")):
+            public_get = u.path in ("/api/agent", "/app.css", "/appearance.js", "/icon.svg", "/manifest.webmanifest")
+            if u.path == "/api/recording-details":
+                if not self._require_recording_auth(p):
+                    return
+            elif not public_get and not self._require_auth(api=u.path.startswith("/api/")):
                 return
             if u.path.startswith("/artwork/finals/"):
                 found = ARENAS.read(u.path.removeprefix("/artwork/finals/"))

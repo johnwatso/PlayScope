@@ -216,7 +216,7 @@ All charts use ECharts 5.6.0 via `web/static/js/charts.js`:
 
 ## 18. Empty, loading & error states
 
-- **First-time / No PC connected:** Actionable onboarding panel (`addPcSteps()`) with direct Windows installer link, one-click `playscope://connect` button when configured, and collapsible manual config.
+- **First-time / No PC connected:** Actionable onboarding panel (`addPcSteps()`) with the Windows installer and a link to create a scoped, revocable enrollment in Settings.
 - **No data in range:** Concise explanation suggesting a longer date range or clearing active filters.
 - **Live idle:** Clear connection state plus a compact summary of the most recent session so the page feels useful even between matches.
 - **Loading / errors:** Delayed `aria-busy="true"` opacity fade on `<main>` (250ms delay prevents flash on fast loads); error states show a clear message and never silently fail.

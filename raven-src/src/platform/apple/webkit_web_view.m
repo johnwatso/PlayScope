@@ -44,10 +44,14 @@ static NSString* const RVN_WK_BRIDGE_SCRIPT =
 	"  var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.raven;"
 	"  if (!handler) return;"
 	"  var raven = { postMessage: function (value) {"
-	"    handler.postMessage(typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value));"
+	"    var text;"
+	"    try { text = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value); } catch (x) { return; }"
+	"    if (typeof text === 'string' && new TextEncoder().encode(text).byteLength <= 65536) handler.postMessage(text);"
 	"  } };"
-	"  Object.defineProperty(window, 'raven', { value: Object.freeze(raven), writable: false, configurable: false });"
+	"  try { Object.defineProperty(window, 'raven', { value: Object.freeze(raven), writable: false, configurable: true }); } catch (x) {}"
 	"})();";
+
+static NSString* const RVN_WK_REMOVE_BRIDGE_SCRIPT = @"(function () { try { delete window.raven; } catch (x) {} })();";
 
 /* The result of a promise is waited for; indirect eval runs the script as a program of the page (its last value). */
 static NSString* const RVN_WK_RUN_SCRIPT = @"return await (0, eval)(ravenScript);";
@@ -109,6 +113,13 @@ static NSString* rvn_wk_json(id value) {
 @public
 	void* user;
 	BOOL closed;
+	BOOL messagesEnabled;
+	BOOL messageHandlerInstalled;
+	BOOL messageScriptAdded;
+	NSUInteger messagePending;
+	NSUInteger messagePendingBytes;
+	NSUInteger messageWindowCount;
+	NSTimeInterval messageWindow;
 	RVN_WK_VIEW* container;
 	WKWebView* web;
 }
@@ -128,6 +139,38 @@ static NSString* rvn_wk_json(id value) {
 		event.text = text ? [text UTF8String] : NULL;
 		event.error = error ? [error UTF8String] : NULL;
 		event.request = request;
+		rvn_web_view_event(&event);
+	});
+}
+
+/* Admits an untrusted page message before retaining it in the main-queue block. */
+- (void)sendMessage:(NSString*)text {
+	RavenWebBridge* bridge = self;
+	NSUInteger bytes;
+	NSTimeInterval now;
+	if (closed || !messagesEnabled || ![text isKindOfClass:[NSString class]]) return;
+	bytes = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	if (bytes > RVN_PWEB_MESSAGE_MAX_BYTES) return;
+	now = [NSDate timeIntervalSinceReferenceDate];
+	if (messageWindow == 0.0 || now < messageWindow || now - messageWindow >= 1.0) {
+		messageWindow = now;
+		messageWindowCount = 0;
+	}
+	if (messageWindowCount >= RVN_PWEB_MESSAGE_RATE || messagePending >= RVN_PWEB_MESSAGE_QUEUE_MAX ||
+		bytes > RVN_PWEB_MESSAGE_QUEUE_BYTES - messagePendingBytes) return;
+	messageWindowCount++;
+	messagePending++;
+	messagePendingBytes += bytes;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		rvn_pweb_event_t event;
+		if (bridge->messagePending) bridge->messagePending--;
+		if (bridge->messagePendingBytes >= bytes) bridge->messagePendingBytes -= bytes;
+		else bridge->messagePendingBytes = 0;
+		if (bridge->closed || !bridge->messagesEnabled) return;
+		memset(&event, 0, sizeof(event));
+		event.type = RVN_PWEB_MESSAGE;
+		event.user = bridge->user;
+		event.text = [text UTF8String];
 		rvn_web_view_event(&event);
 	});
 }
@@ -189,8 +232,8 @@ static NSString* rvn_wk_json(id value) {
 - (void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message {
 	id body = message.body;
 	(void)controller;
-	if (closed) return;
-	[self send:RVN_PWEB_MESSAGE text:[body isKindOfClass:[NSString class]] ? (NSString*)body : rvn_wk_json(body) error:nil request:0];
+	if (closed || !messagesEnabled || ![body isKindOfClass:[NSString class]]) return;
+	[self sendMessage:(NSString*)body];
 }
 
 /* The end of a script: its value, or why it failed. */
@@ -245,7 +288,9 @@ static NSString* rvn_wk_json(id value) {
 	[web removeObserver:self forKeyPath:@"title" context:g_rvn_wk_observe];
 	[web removeObserver:self forKeyPath:@"URL" context:g_rvn_wk_observe];
 	/* (the content controller holds its handler: the bridge would never be freed) */
-	[web.configuration.userContentController removeScriptMessageHandlerForName:@"raven"];
+	if (messageHandlerInstalled) [web.configuration.userContentController removeScriptMessageHandlerForName:@"raven"];
+	messageHandlerInstalled = NO;
+	messagesEnabled = NO;
 	web.navigationDelegate = nil;
 	web.UIDelegate = nil;
 	[web stopLoading];
@@ -264,16 +309,11 @@ static RavenWebBridge* rvn_wk_bridge(rvn_pweb_view_t* view) {
 rvn_pweb_view_t* rvn_webkit_create(void* user) {
 	RavenWebBridge* bridge;
 	WKWebViewConfiguration* configuration;
-	WKUserScript* script;
 	CGRect frame = CGRectMake(0.0, 0.0, 64.0, 64.0);
 	if (!rvn_webkit_supported()) return NULL;
 	bridge = [[RavenWebBridge alloc] init];
 	bridge->user = user;
 	configuration = [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
-	script = [[NSClassFromString(@"WKUserScript") alloc] initWithSource:RVN_WK_BRIDGE_SCRIPT
-		injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
-	[configuration.userContentController addUserScript:script];
-	[configuration.userContentController addScriptMessageHandler:bridge name:@"raven"];
 	bridge->web = [[NSClassFromString(@"WKWebView") alloc] initWithFrame:frame configuration:configuration];
 	if (!bridge->web) return NULL;
 	bridge->web.navigationDelegate = bridge;
@@ -373,6 +413,31 @@ void rvn_webkit_run_javascript(rvn_pweb_view_t* view, const char* script, uint64
 	RavenWebBridge* bridge = rvn_wk_bridge(view);
 	if (!bridge || bridge->closed) return;
 	[bridge run:rvn_wk_string(script) request:request];
+}
+
+void rvn_webkit_set_message_enabled(rvn_pweb_view_t* view, int enabled) {
+	RavenWebBridge* bridge = rvn_wk_bridge(view);
+	WKUserContentController* controller;
+	if (!bridge || bridge->closed || bridge->messagesEnabled == (enabled != 0)) return;
+	controller = bridge->web.configuration.userContentController;
+	bridge->messagesEnabled = enabled != 0;
+	if (bridge->messagesEnabled) {
+		if (!bridge->messageScriptAdded) {
+			WKUserScript* script = [[NSClassFromString(@"WKUserScript") alloc] initWithSource:RVN_WK_BRIDGE_SCRIPT
+				injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+			[controller addUserScript:script];
+			bridge->messageScriptAdded = YES;
+		}
+		if (!bridge->messageHandlerInstalled) {
+			[controller addScriptMessageHandler:bridge name:@"raven"];
+			bridge->messageHandlerInstalled = YES;
+		}
+		[bridge->web evaluateJavaScript:RVN_WK_BRIDGE_SCRIPT completionHandler:nil];
+	} else {
+		if (bridge->messageHandlerInstalled) [controller removeScriptMessageHandlerForName:@"raven"];
+		bridge->messageHandlerInstalled = NO;
+		[bridge->web evaluateJavaScript:RVN_WK_REMOVE_BRIDGE_SCRIPT completionHandler:nil];
+	}
 }
 
 void rvn_webkit_focus(rvn_pweb_view_t* view, int focused) {

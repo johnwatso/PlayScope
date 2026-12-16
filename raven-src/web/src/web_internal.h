@@ -151,6 +151,8 @@ typedef struct rw_incoming_t {
 	/** A message of the browser, as text; or NULL for a picture. */
 	char* message;
 	size_t size;
+	/** A Runtime.bindingCalled event from window.raven.postMessage. */
+	int page_message;
 	/** A picture of a page, decoded: the session it is for, its pixels. */
 	char* session;
 	uint8_t* pixels;
@@ -158,6 +160,13 @@ typedef struct rw_incoming_t {
 	/** The browser closed the pipe: nothing will come any more. */
 	int closed;
 } rw_incoming_t;
+
+/* Page messages are untrusted. These limits bound their native copies and UI queue. */
+#define RW_PAGE_MESSAGE_MAX_BYTES ((size_t)65536)
+#define RW_PAGE_MESSAGE_WIRE_MAX ((size_t)512 * 1024)
+#define RW_PAGE_MESSAGE_QUEUE_MAX 64u
+#define RW_PAGE_MESSAGE_QUEUE_BYTES ((size_t)2 * 1024 * 1024)
+#define RW_PAGE_MESSAGE_RATE 128u
 
 /** Starts the browser if it is not running. R_FALSE (and rw_browser_error tells why) when it cannot. */
 int rw_browser_start(void);

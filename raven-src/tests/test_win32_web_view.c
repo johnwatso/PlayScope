@@ -154,6 +154,8 @@ static void test_page(void) {
 	memset(&events, 0, sizeof(events));
 	Rwindow_set_content(g_window, view);
 	Rsystem_web_view_set_event_callback(view, on_event, &events);
+	run_script(view, "typeof window.raven", &r);
+	CHECK_STR(r.value, "\"undefined\"");
 	Rsystem_web_view_set_message_callback(view, on_message, &events);
 
 	/* (asked before WebView2 is ready: it waits, then is done) */
@@ -166,6 +168,12 @@ static void test_page(void) {
 	CHECK(wait_for(&events.message_count, 2));
 	CHECK_STR(events.messages[0], "hello from the page");
 	CHECK_STR(events.messages[1], "{\"a\":1,\"b\":[true,null]}");
+	run_script(view,
+		"window.chrome.webview.postMessage('x'.repeat(65537)); window.raven.postMessage('after limit'); true", &r);
+	CHECK(wait_for(&events.message_count, 3));
+	CHECK(events.message_count == 3);
+	CHECK_STR(events.messages[2], "after limit");
+	events.message_count = 2;
 	CHECK(wait_title(view, "Raven page"));
 	CHECK(events.title >= 1);
 	/* the page given as text is served at its base address */

@@ -9,7 +9,7 @@ jobs:
   notes:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Check the changelog and version numbers
         if: startsWith(github.ref, 'refs/tags/v')
         run: python3 scripts/changelog.py release "$GITHUB_REF_NAME"
@@ -17,7 +17,7 @@ jobs:
     needs: notes
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install Windows cross compiler
         run: |
           # GitHub's package servers sometimes hang, so give up and try again.
@@ -61,7 +61,7 @@ jobs:
             cp "$file" "$dest"
           done
           (cd dist/windows && zip -r ../playscope-windows-x64.zip .)
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v4.3.1
         with:
           dotnet-version: 8.0.x
       - name: Test and build Fan Control plugin
@@ -74,9 +74,48 @@ jobs:
         run: |
           scripts/build-amd.sh
           scripts/build-installer.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows
+          path: |
+            dist/PlayScope-Setup.exe
+            dist/playscope-windows-x64.zip
+            dist/FanControl.PlayScope.dll
+  sign-windows:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows
+          path: dist
+      - name: Sign and verify the Windows installer
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PASSWORD)) {
+            throw 'The Windows code-signing certificate or its password is not configured.'
+          }
+          $certificate = Join-Path $env:RUNNER_TEMP 'playscope-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE))
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
+              Where-Object FullName -Match '\\x64\\signtool\.exe$' | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signTool) { throw 'signtool.exe was not found on the Windows runner.' }
+            & $signTool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $certificate /p $env:WINDOWS_SIGNING_PASSWORD dist/PlayScope-Setup.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
+            & $signTool.FullName verify /pa /all /tw dist/PlayScope-Setup.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool verification failed with exit code $LASTEXITCODE." }
+            ./scripts/verify-installer-signature.ps1 -Path dist/PlayScope-Setup.exe
+          } finally {
+            Remove-Item -LiteralPath $certificate -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-signed
           path: |
             dist/PlayScope-Setup.exe
             dist/playscope-windows-x64.zip
@@ -88,9 +127,9 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
       - name: Test dashboard aggregation and comparisons
         run: python3 -m unittest discover -s web/tests -v
       - name: Validate dashboard JavaScript
@@ -103,14 +142,14 @@ jobs:
         run: |
           docker build -t playscope:test .
           scripts/test-compose.sh playscope:test
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@369eb591f429131d6889c46b94e711f089e6ca96 # v5.7.0
         with:
           images: ghcr.io/johnwatso/playscope-dashboard
           tags: |
@@ -120,7 +159,7 @@ jobs:
             type=sha
       - name: Publish AMD64 and ARM64 image
         id: image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
           push: true
@@ -138,31 +177,42 @@ jobs:
           mkdir -p dist
           docker tag playscope:test playscope:${GITHUB_REF_NAME#v}
           docker save playscope:${GITHUB_REF_NAME#v} | gzip > dist/playscope-docker-linux-amd64.tar.gz
-          printf 'Published `ghcr.io/johnwatso/playscope-dashboard@%s`\n' '${{ steps.image.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
-          cp compose.yaml install.sh dist/
+          image_digest() {
+            digest=$(docker buildx imagetools inspect "$1" | awk '$1 == "Digest:" { print $2; exit }')
+            printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
+            printf '%s\n' "$digest"
+          }
+          updater=$(image_digest docker:cli)
+          verifier=$(image_digest alpine/openssl)
+          influxdb=$(image_digest influxdb:2.7)
+          cloudflared=$(image_digest cloudflare/cloudflared:latest)
+          python3 scripts/container-release.py render "${GITHUB_REF_NAME#v}" '${{ steps.image.outputs.digest }}' \
+            "$updater" "$verifier" "$influxdb" "$cloudflared" dist
+          printf 'Published `ghcr.io/johnwatso/playscope-dashboard@%s` with a digest-pinned Compose release.\n' \
+            '${{ steps.image.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
           cp .env.example dist/env.example
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: docker
           path: dist/
           include-hidden-files: true
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, docker]
+    needs: [sign-windows, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows
+          name: windows-signed
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: docker
           path: dist
-      - name: Sign the installer and write the update feed
+      - name: Sign the installer and container release
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
@@ -170,11 +220,12 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
           python3 scripts/appcast.py "$GITHUB_REF_NAME" dist/PlayScope-Setup.exe "$key" > dist/appcast.xml
+          python3 scripts/container-release.py sign dist/container-release.env "$key" dist/container-release.env.sig
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip FanControl.PlayScope.dll playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example > SHA256SUMS)
+          (cd dist && sha256sum PlayScope-Setup.exe appcast.xml playscope-windows-x64.zip FanControl.PlayScope.dll playscope-docker-linux-amd64.tar.gz compose.yaml install.sh env.example container-release.env container-release.env.sig > SHA256SUMS)
           python3 scripts/changelog.py release "$GITHUB_REF_NAME" > /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --title "PlayScope ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md --verify-tag
   # The README's own command, on a clean computer, from the public links.
@@ -195,3 +246,17 @@ jobs:
         run: |
           curl -fsSLO --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe
           curl -fsSL --retry 5 https://github.com/johnwatso/PlayScope/releases/latest/download/SHA256SUMS | grep ' PlayScope-Setup.exe$' | sha256sum -c
+  try-windows:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Authenticate the published Windows installer
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'PlayScope-Setup.exe'
+          $url = "https://github.com/johnwatso/PlayScope/releases/download/$env:GITHUB_REF_NAME/PlayScope-Setup.exe"
+          Invoke-WebRequest -UseBasicParsing $url -OutFile $installer -MaximumRetryCount 5 -RetryIntervalSec 5
+          ./scripts/verify-installer-signature.ps1 -Path $installer

@@ -1,7 +1,9 @@
 # Run by playscope.exe from the folder it is installed in: -Dir is the lhm folder, -Data where the diagnostics go,
-# -Parent the app's process id. It stops when the app does.
-param([string]$Dir, [string]$Data, [int]$Parent)
+# -Parent the app's process id. System32 and ProgramFiles come from Windows APIs in the app. It stops when the app does.
+param([string]$Dir, [string]$Data, [int]$Parent, [string]$System32, [string]$ProgramFiles)
 $ErrorActionPreference = 'Stop'
+$System32 = if ($System32) { $System32 } else { [Environment]::SystemDirectory }
+$ProgramFiles = if ($ProgramFiles) { $ProgramFiles } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles) }
 $inv = [Globalization.CultureInfo]::InvariantCulture
 try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
 function Say($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
@@ -81,9 +83,9 @@ try {
 $nv = if ($gpu.Name -match 'NVIDIA|GeForce|Quadro') { NvidiaVersion $gpu.DriverVersion } else { '' }
 Say ("info`tgpu=" + $gpu.Name + "`tdriver=" + $gpu.DriverVersion + "`tadrenalin=" + $adr + "`tnvidia=" + $nv)
 if ($nv) {
-  $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
-  if (-not (Test-Path -LiteralPath $smi) -and $env:ProgramFiles) {
-    $alt = Join-Path $env:ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe'
+  $smi = Join-Path $System32 'nvidia-smi.exe'
+  if (-not (Test-Path -LiteralPath $smi) -and $ProgramFiles) {
+    $alt = Join-Path $ProgramFiles 'NVIDIA Corporation\NVSMI\nvidia-smi.exe'
     if (Test-Path -LiteralPath $alt) { $smi = $alt }
   }
   $lines = @()

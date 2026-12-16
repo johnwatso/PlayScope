@@ -21,6 +21,7 @@ void  rvn_webkit_load_html(rvn_pweb_view_t* view, const char* html, const char* 
 void  rvn_webkit_command(rvn_pweb_view_t* view, rvn_pweb_command_t command);
 int   rvn_webkit_can(rvn_pweb_view_t* view, rvn_pweb_command_t command);
 void  rvn_webkit_run_javascript(rvn_pweb_view_t* view, const char* script, uint64_t request);
+void  rvn_webkit_set_message_enabled(rvn_pweb_view_t* view, int enabled);
 void  rvn_webkit_focus(rvn_pweb_view_t* view, int focused);
 void* rvn_webkit_native(rvn_pweb_view_t* view);
 

@@ -745,26 +745,116 @@ pub fn share_error(destination: &str, e: &std::io::Error) -> String {
     }
 }
 
-/// Whether `b`, the copy, holds the same bytes as `a`. The copy is read back from the share itself: on Windows it is
-/// opened past Windows' file cache, which would otherwise answer from what this PC wrote.
-fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
-    let mut fa = std::fs::File::open(a)?;
-    let (mut fb, uncached) = open_uncached(b)?;
+/// Whether the open copy holds the same bytes as the open original.
+fn same_open_contents(fa: &mut std::fs::File, fb: &mut std::fs::File, uncached: bool, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
     if fa.metadata()?.len() != fb.metadata()?.len() { return Ok(Some(false)) }
     let mut ba = vec![0u8; PIECE];
     let mut aligned = Aligned::new(PIECE);
     let mut done = 0u64;
     loop {
         if !host.allowed() { return Ok(None) }
-        let n = read_full(&mut fa, &mut ba)?;
+        let n = read_full(fa, &mut ba)?;
         let bb = aligned.slice();
-        let m = if uncached { read_uncached(&mut fb, bb)? } else { read_full(&mut fb, bb)? };
+        let m = if uncached { read_uncached(fb, bb)? } else { read_full(fb, bb)? };
         if n != m || ba[..n] != bb[..m] { return Ok(Some(false)) }
         // A piece shorter than asked for is the end: nothing more is read from where an uncached read can't start.
         if n < PIECE { return Ok(Some(true)) }
         done += n as u64;
         if let Some(i) = show { host.checking(i, done) }
     }
+}
+
+/// Whether `b`, the copy, holds the same bytes as `a`. The copy is read back from the share itself: on Windows it is
+/// opened past Windows' file cache, which would otherwise answer from what this PC wrote.
+fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
+    let mut fa = std::fs::File::open(a)?;
+    let (mut fb, uncached) = open_uncached(b)?;
+    same_open_contents(&mut fa, &mut fb, uncached, host, show)
+}
+
+/// Opens an original for its final check. On Windows no writer can change it, but this handle still permits PlayScope
+/// to delete it after the comparison succeeds.
+fn open_retained_source(p: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let file = std::fs::OpenOptions::new().access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other("the original is a reparse point"))
+        }
+        return Ok(file);
+    }
+    #[allow(unreachable_code)]
+    std::fs::File::open(p)
+}
+
+/// Opens the archived copy for its final check. The Windows handle prevents writes, deletion and replacement until
+/// the original has either been kept or deleted, and opening the reparse point itself keeps links from masquerading
+/// as an independent archived file.
+fn open_retained_copy(p: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+        let open = |flags| std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | flags).open(p);
+        let (file, uncached) = match open(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN) {
+            Ok(file) => (file, true),
+            Err(_) => (open(FILE_FLAG_SEQUENTIAL_SCAN)?, false),
+        };
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the archived copy is a reparse point"))
+        }
+        return Ok((file, uncached));
+    }
+    #[cfg(not(windows))]
+    {
+        if std::fs::symlink_metadata(p)?.file_type().is_symlink() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the archived copy is a symbolic link"))
+        }
+        Ok((std::fs::File::open(p)?, false))
+    }
+}
+
+/// True when both handles name the same underlying file, including through a hard link or a reparse-point parent.
+fn same_file(a: &std::fs::File, b: &std::fs::File) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+        let identity = |file: &std::fs::File| {
+            let mut info = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(std::io::Error::last_os_error())
+            }
+            Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        };
+        Ok(identity(a)? == identity(b)?)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = (a.metadata()?, b.metadata()?);
+        Ok(a.dev() == b.dev() && a.ino() == b.ino())
+    }
+}
+
+#[cfg(windows)]
+fn remove_verified_source(source: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO};
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let ok = unsafe { SetFileInformationByHandle(source.as_raw_handle(), FileDispositionInfo,
+        std::ptr::addr_of!(info).cast(), std::mem::size_of_val(&info) as u32) };
+    if ok == 0 { return Err(std::io::Error::last_os_error()) }
+    Ok(())
 }
 
 /// Unbuffered reads go into memory, and come in sizes, that are whole blocks of the disk.
@@ -1007,22 +1097,76 @@ impl Engine {
     }
 
     /// Deletes originals from this PC once they are due, if deleting is chosen: only those archived and checked,
-    /// still unchanged, whose copy is still on the share at its full size.
+    /// still unchanged, whose complete copy is locked and checked again immediately before deletion.
     fn delete_due(&mut self, settings: &Settings, root: &Path, host: &mut dyn Host) -> Option<Outcome> {
         let days = settings.delete_after?;
         let now = host.now();
         let due = self.queue.items.iter().position(|i| i.stage == Stage::Archived && i.error.is_empty() && now - i.archived_at >= days as i64 * 86400)?;
         let item = self.queue.items[due].clone();
-        let copy = std::fs::metadata(root.join(&item.name));
-        let it = &mut self.queue.items[due];
-        match (stat(&item.source), copy) {
-            (Some((size, modified, _)), Ok(c)) if size == item.size && modified == item.modified && c.len() == item.size => {
-                if let Err(e) = std::fs::remove_file(&item.source) { it.error = format!("Couldn't delete it from this PC: {e}") } else { it.stage = Stage::Deleted }
+        let mut source = match open_retained_source(&item.source) {
+            Ok(source) => source,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.queue.items[due].stage = Stage::Deleted; // deleted by someone else
+                let _ = self.queue.save();
+                return Some(Outcome::Progress)
             }
-            (None, _) => it.stage = Stage::Deleted, // deleted by someone else
-            (Some(_), _) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &std::io::Error::new(std::io::ErrorKind::NotFound, "")))),
-            (Some(_), Ok(_)) => it.error = "It changed after it was archived, so it was kept on this PC.".into(),
-            (Some(_), Err(_)) => it.error = "Its copy on the share is missing, so it was kept on this PC.".into(),
+            Err(e) => {
+                self.queue.items[due].error = format!("Couldn't check whether it changed, so it was kept on this PC: {e}");
+                let _ = self.queue.save();
+                return Some(Outcome::Progress)
+            }
+        };
+        let source_meta = match source.metadata() {
+            Ok(meta) => meta,
+            Err(e) => {
+                self.queue.items[due].error = format!("Couldn't check whether it changed, so it was kept on this PC: {e}");
+                let _ = self.queue.save();
+                return Some(Outcome::Progress)
+            }
+        };
+        if !source_meta.is_file() || source_meta.len() != item.size || unix(source_meta.modified()) != item.modified {
+            self.queue.items[due].error = "It changed after it was archived, so it was kept on this PC.".into();
+            let _ = self.queue.save();
+            return Some(Outcome::Progress)
+        }
+        let copy_path = root.join(&item.name);
+        let (mut copy, uncached) = match open_retained_copy(&copy_path) {
+            Ok(copy) => copy,
+            Err(e) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &e))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.queue.items[due].error = "Its copy on the share is missing, so it was kept on this PC.".into();
+                let _ = self.queue.save();
+                return Some(Outcome::Progress)
+            }
+            Err(e) => {
+                self.queue.items[due].error = format!("Couldn't verify its copy on the share, so it was kept on this PC: {e}");
+                let _ = self.queue.save();
+                return Some(Outcome::Progress)
+            }
+        };
+        if !matches!(same_file(&source, &copy), Ok(false)) {
+            self.queue.items[due].error = "Could not confirm an independent archive copy, so the original was kept on this PC.".into();
+            let _ = self.queue.save();
+            return Some(Outcome::Progress)
+        }
+        match same_open_contents(&mut source, &mut copy, uncached, host, None) {
+            Ok(None) => return Some(Outcome::Paused),
+            Ok(Some(false)) => self.queue.items[due].error = "Its copy on the share changed after it was archived, so it was kept on this PC.".into(),
+            Ok(Some(true)) => {
+                #[cfg(windows)]
+                let removed = remove_verified_source(&source);
+                #[cfg(not(windows))]
+                let removed = std::fs::remove_file(&item.source);
+                // Keep both restrictive handles alive until after the delete attempt.
+                drop((source, copy));
+                match removed {
+                    Ok(()) => self.queue.items[due].stage = Stage::Deleted,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.queue.items[due].stage = Stage::Deleted,
+                    Err(e) => self.queue.items[due].error = format!("Couldn't delete it from this PC: {e}"),
+                }
+            }
+            Err(e) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &e))),
+            Err(e) => self.queue.items[due].error = format!("Couldn't verify its copy on the share, so it was kept on this PC: {e}"),
         }
         let _ = self.queue.save();
         Some(Outcome::Progress)
@@ -1255,27 +1399,56 @@ mod tests {
     }
 
     #[test]
-    fn originals_are_kept_until_their_retention_is_over_and_only_if_their_copy_is_still_there() {
+    fn originals_are_kept_until_retention_is_over_and_only_if_their_copy_still_matches() {
         let d = temp("retain");
         let (src, dest) = (d.join("src"), d.join("share"));
         std::fs::create_dir_all(&src).unwrap();
         std::fs::create_dir_all(&dest).unwrap();
         let (a, _) = recording(&src, "a.mp4", 1000);
         let (b, _) = recording(&src, "b.mp4", 2000);
+        let (c, c_data) = recording(&src, "c.mp4", 3000);
         let s = Settings { delete_after: Some(7), ..settings(&src, &dest) };
-        let mut e = engine_with(&d, &[&a, &b]);
+        let mut e = engine_with(&d, &[&a, &b, &c]);
         let mut host = Test::open();
         host.meta = Some((Meta { original: "x".into(), ..Default::default() }, false));
         run(&mut e, &s, &mut host);
-        assert!(a.exists() && b.exists(), "kept for 7 days");
+        assert!(a.exists() && b.exists() && c.exists(), "kept for 7 days");
         // Someone tidies the share and removes b's copy.
         std::fs::remove_file(dest.join(&e.queue.items[1].name)).unwrap();
+        // An equal-length replacement must not pass the final content check.
+        let mut replacement = c_data.clone();
+        replacement[0] ^= 0xff;
+        std::fs::write(dest.join(&e.queue.items[2].name), replacement).unwrap();
         host.now += 7 * 86400;
         run(&mut e, &s, &mut host);
-        assert!(!a.exists() && b.exists());
+        assert!(!a.exists() && b.exists() && c.exists());
         assert_eq!(e.queue.items[0].stage, Stage::Deleted);
         assert_eq!(e.queue.items[1].stage, Stage::Archived);
         assert!(e.queue.items[1].error.contains("missing"));
+        assert_eq!(e.queue.items[2].stage, Stage::Archived);
+        assert!(e.queue.items[2].error.contains("changed"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_original_is_not_an_archived_copy() {
+        let d = temp("retain-link");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (file, _) = recording(&src, "a.mp4", 1000);
+        let s = Settings { delete_after: Some(0), ..settings(&src, &dest) };
+        let mut e = engine_with(&d, &[&file]);
+        let mut host = Test::open();
+        run(&mut e, &Settings { delete_after: None, ..s.clone() }, &mut host);
+        let archived = dest.join(&e.queue.items[0].name);
+        std::fs::remove_file(&archived).unwrap();
+        std::os::unix::fs::symlink(&file, &archived).unwrap();
+        assert_eq!(e.step(&s, &mut host), Outcome::Progress);
+        assert!(file.exists());
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        assert!(e.queue.items[0].error.contains("kept on this PC"));
         std::fs::remove_dir_all(d).unwrap();
     }
 

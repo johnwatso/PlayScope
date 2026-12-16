@@ -32,6 +32,8 @@ mod ui;
 mod regions;
 mod ping;
 mod steam;
+mod system;
+mod storage;
 mod updates;
 mod version;
 mod winhttp;
@@ -197,8 +199,10 @@ fn start_trace(counts: Counts) -> Result<UserTrace, String> {
     };
     start(counts.clone()).or_else(|_| {
         // A leftover session from a crash blocks the name: stop it and retry.
-        let _ = std::process::Command::new("logman").args(["stop", SESSION, "-ets"])
-            .creation_flags(0x0800_0000).output(); // CREATE_NO_WINDOW
+        if let Some(logman) = system::system32_file("logman.exe") {
+            let _ = std::process::Command::new(logman).args(["stop", SESSION, "-ets"])
+                .creation_flags(0x0800_0000).output(); // CREATE_NO_WINDOW
+        }
         start(counts)
     }).map_err(|e| format!("{e:?}"))
 }
@@ -226,11 +230,13 @@ impl Status {
     }
 }
 
-// Logs live in C:\ProgramData\Hopwatch, so the exe can sit read-only in Program Files.
+// Logs live in the protected ProgramData\Hopwatch directory, so the exe can sit read-only in Program Files.
+static DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 fn data_dir() -> std::path::PathBuf {
-    let d = std::path::PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("Hopwatch");
-    let _ = std::fs::create_dir_all(&d);
-    d
+    DATA_DIR
+        .get()
+        .expect("the protected data directory is initialized before use")
+        .clone()
 }
 fn log_path() -> std::path::PathBuf { data_dir().join("hopwatch-log.txt") }
 // Optional helpers (PresentMon.exe, lhm\) sit next to playscope.exe in Program Files, which only admins can write.
@@ -424,7 +430,7 @@ fn benchmark_folders() -> Vec<std::path::PathBuf> {
 
 /// One file from inside a zip file, using the tar that comes with Windows.
 fn zip_entry(file: &std::path::Path, entry: &str) -> Option<String> {
-    let tar = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe");
+    let tar = system::system32_file("tar.exe")?;
     let out = perf::hidden(std::process::Command::new(tar).arg("-xOf").arg(file).arg(entry)).output().ok()?;
     (out.status.success() && !out.stdout.is_empty()).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -439,7 +445,7 @@ fn watch_benchmarks() {
 
 fn send_new_benchmarks() {
     // Results are only marked as sent once there is somewhere to send them.
-    if std::fs::read_to_string(data_dir().join("push.ini")).ok().and_then(|t| push::parse_config(&t)).is_none() { return }
+    if std::fs::read_to_string(data_dir().join("push.ini")).ok().and_then(|t| push::parse_saved_config(&t)).is_none() { return }
     let files: Vec<(std::path::PathBuf, String)> = benchmark_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
         .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "3dmark-result"))
         .filter_map(|p| { let name = p.file_name()?.to_string_lossy().into_owned(); Some((p, name)) }).collect();
@@ -1027,7 +1033,8 @@ fn fix_fps() {
         *notice = FpsNotice { text: "Fixing FPS recording…".into(), fixing: true };
     }
     std::thread::spawn(|| {
-        let result = autostart::repair_presentmon(&exe_dir());
+        let result = system::system32().ok_or_else(|| "Windows system directory is unavailable.".to_string())
+            .and_then(|system32| autostart::repair_presentmon(&exe_dir(), &system32));
         log_line(&match &result { Ok(()) => "PresentMon is in place".to_string(), Err(e) => format!("Couldn't fix PresentMon: {e}") });
         let playing = STATUS.get().is_some_and(|s| s.lock().unwrap().live.is_some());
         if result.is_ok() && playing { RESTART_FPS.store(true, Ordering::Relaxed) }
@@ -1085,7 +1092,7 @@ fn view(s: &Status, saved: &settings::Form, setup: bool, history: &History, fps:
 
 /// None if there are none, or they can't be read.
 fn read_settings() -> Option<settings::Form> {
-    std::fs::read_to_string(data_dir().join("push.ini")).ok().map(|text| settings::Form::parse(&text))
+    std::fs::read_to_string(data_dir().join("push.ini")).ok().map(|text| settings::Form::parse_saved(&text))
 }
 fn saved_settings() -> settings::Form { read_settings().unwrap_or_default() }
 
@@ -1175,7 +1182,7 @@ fn save_settings() {
 fn change_saved(change: impl FnOnce(&mut settings::Form) -> Result<(), String>) -> Result<settings::Form, String> {
     let path = data_dir().join("push.ini");
     let mut form = match std::fs::read_to_string(&path) {
-        Ok(text) => settings::Form::parse(&text),
+        Ok(text) => settings::Form::parse_saved(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
         Err(e) => return Err(format!("Could not read settings: {e}")), // saving now would lose them
     };
@@ -1378,14 +1385,16 @@ fn remove_play_game() {
 
 /// Whether PlayScope starts at sign-in. None for a copy outside Program Files, which can't.
 fn autostart_state() -> Option<bool> {
-    autostart::allowed(&exe_dir(), &std::env::var("ProgramFiles").unwrap_or_default()).then(autostart::is_on)
+    let (program_files, system32) = (system::program_files()?, system::system32()?);
+    autostart::allowed(&exe_dir(), &program_files).then(|| autostart::is_on(&system32))
 }
 
 fn save_autostart() -> Result<(), String> {
     let wanted = checked("autostart");
     match autostart_state() {
         Some(now) if now != wanted => {
-            let result = autostart::set(wanted, &exe_dir());
+            let result = system::system32().ok_or_else(|| "Windows system directory is unavailable.".to_string())
+                .and_then(|system32| autostart::set(wanted, &exe_dir(), &system32));
             FILLING.store(true, Ordering::Relaxed);
             ui::show_autostart(settings_window(), autostart_state());
             FILLING.store(false, Ordering::Relaxed);
@@ -1550,7 +1559,7 @@ fn fill_immediate(form: &settings::Form) {
 /// Fills the settings page from the saved file, replacing anything typed and not saved.
 fn load_settings_page() {
     let form = match std::fs::read_to_string(data_dir().join("push.ini")) {
-        Ok(text) => settings::Form::parse(&text),
+        Ok(text) => settings::Form::parse_saved(&text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => settings::Form::default(),
         Err(error) => {
             settings_message(&format!("Could not read settings: {error}. Existing values have not been replaced."));
@@ -1679,10 +1688,14 @@ unsafe extern "C" fn on_show(_: Rid, _: *mut c_void) { Rwindow_focus(WINDOW.load
 unsafe extern "C" fn on_copy(_: Rid, _: *mut c_void) { copy_ip() }
 unsafe extern "C" fn on_open_log(_: Rid, _: *mut c_void) {
     if !log_path().exists() { log_line("(no game servers logged yet)") }
-    let _ = std::process::Command::new("notepad.exe").arg(log_path()).spawn();
+    if let Some(notepad) = system::system32_file("notepad.exe") {
+        let _ = std::process::Command::new(notepad).arg(log_path()).spawn();
+    }
 }
 unsafe extern "C" fn on_open_folder(_: Rid, _: *mut c_void) {
-    let _ = std::process::Command::new("explorer.exe").arg(data_dir()).spawn();
+    if let Some(explorer) = system::windows_file("explorer.exe") {
+        let _ = std::process::Command::new(explorer).arg(data_dir()).spawn();
+    }
 }
 unsafe extern "C" fn on_export_diagnostics(_: Rid, _: *mut c_void) {
     show_settings();
@@ -1710,13 +1723,17 @@ const SETUP_GUIDE: &str = "https://github.com/johnwatso/PlayScope/blob/main/docs
 /// Explorer opens it as the signed-in user, so the browser doesn't run as administrator like PlayScope does.
 fn open_dashboard() {
     let url = saved_settings().dashboard_url().unwrap_or(SETUP_GUIDE.into());
-    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    if let Some(explorer) = system::windows_file("explorer.exe") {
+        let _ = std::process::Command::new(explorer).arg(url).spawn();
+    }
 }
 
 /// The dashboard's own settings, where it is updated. Always the dashboard this PC knows, never an address it sent.
 fn open_dashboard_settings() {
     if let Some(url) = saved_settings().dashboard_url() {
-        let _ = std::process::Command::new("explorer.exe").arg(format!("{url}/#/settings")).spawn();
+        if let Some(explorer) = system::windows_file("explorer.exe") {
+            let _ = std::process::Command::new(explorer).arg(format!("{url}/#/settings")).spawn();
+        }
     }
 }
 
@@ -1769,7 +1786,36 @@ fn settings_open() -> bool { page_shown() == ui::Page::Settings && unsafe { is_s
 }
 unsafe extern "C" fn on_dashboard(_: Rid, _: *mut c_void) { open_dashboard() }
 
+fn startup_error(error: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let message: Vec<u16> = format!("PlayScope could not secure its data and did not start.\n\n{error}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let title: Vec<u16> = "PlayScope".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() {
+    let data = match storage::prepare() {
+        Ok(data) => data,
+        Err(error) => {
+            startup_error(&error);
+            return;
+        }
+    };
+    DATA_DIR.set(data).expect("the data directory is initialized once");
+    if let Err(error) = settings::protect_saved_token(&data_dir().join("push.ini")) {
+        startup_error(&error);
+        return;
+    }
     let link = std::env::args().nth(1).filter(|a| a.starts_with("playscope:")).unwrap_or_default();
     if !first_copy() { leave_request(&link); return }
     let _ = std::fs::remove_file(request_path());

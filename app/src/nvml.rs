@@ -1,5 +1,5 @@
 // Direct NVIDIA GPU telemetry via nvml.dll, which ships with every NVIDIA GeForce/Studio/Quadro driver.
-// Loaded dynamically from System32 (with a fallback to %ProgramFiles%\NVIDIA Corporation\NVSMI\nvml.dll),
+// Loaded dynamically from System32 (with a Known Folder fallback to Program Files\NVIDIA Corporation\NVSMI\nvml.dll),
 // so there is no SDK dependency, no kernel driver (WinRing0/PawnIO), and no nvidia-smi subprocess.
 // Pure logic tests run on any OS: rustc --edition 2021 --test app/src/nvml.rs -o /tmp/nvml && /tmp/nvml
 use std::collections::HashMap;
@@ -102,10 +102,11 @@ impl ProbeReport {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+    use std::ffi::{c_char, c_int, c_uint, c_void, CStr, OsStr};
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
 
     type NvmlReturn = c_int;
@@ -161,20 +162,18 @@ mod imp {
     }
 
     fn load_library() -> Option<(HMODULE, &'static str)> {
-        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
-        let sys = wide("nvml.dll");
+        let wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() };
+        let sys = wide(OsStr::new("nvml.dll"));
         let h = unsafe { LoadLibraryExW(sys.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if !h.is_null() {
             return Some((h, "System32"));
         }
-        // Fallback for older / non-DCH installs where NVML lives under Program Files\NVIDIA Corporation\NVSMI.
-        if let Ok(pf) = std::env::var("ProgramFiles") {
-            let p = format!(r"{pf}\NVIDIA Corporation\NVSMI\nvml.dll");
-            let w = wide(&p);
-            let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), 0) };
-            if !h.is_null() {
-                return Some((h, "NVSMI"));
-            }
+        // Preserve older / non-DCH installs without trusting ProgramFiles or dependency search paths from the environment.
+        let path = crate::system::program_files()?.join("NVIDIA Corporation/NVSMI/nvml.dll");
+        let w = wide(path.as_os_str());
+        let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if !h.is_null() {
+            return Some((h, "NVSMI"));
         }
         None
     }

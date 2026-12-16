@@ -14,6 +14,18 @@ function Log($text) {
 }
 # Not Get-FileHash: Windows PowerShell can't find it when the installer is started from PowerShell 7.
 function Sha($file) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))) -replace '-' }
+# Opens with read sharing only, so no writer or pathname replacement can survive while these bytes are checked and started.
+function Start-Verified($file, $want, [string[]]$arguments) {
+  $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $got = [BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-' } finally { $sha.Dispose() }
+    if ($got -ne $want) { throw 'The PawnIO download is not the expected file.' }
+    $process = Start-Process $file -ArgumentList $arguments -PassThru
+  } finally { $stream.Dispose() }
+  $process.WaitForExit()
+  $process
+}
 # Wrap calls in @(): one process comes back as a bare object, which has no Count in Windows PowerShell.
 function Running { @(Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name }) }
 try {
@@ -47,8 +59,7 @@ try {
       $file = Join-Path $PSScriptRoot 'PawnIO_setup.exe'
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -UseBasicParsing 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $file
-      if ((Sha $file) -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'The PawnIO download is not the expected file.' }
-      $p = Start-Process $file -ArgumentList '-install', '-silent' -Wait -PassThru
+      $p = Start-Verified $file '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032' '-install', '-silent'
       Log "PawnIO's installer finished with code $($p.ExitCode)."
       exit $p.ExitCode
     }

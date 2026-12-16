@@ -104,6 +104,9 @@ typedef struct rw_view_t {
 	rw_pending_t* pending_last;
 	RWebMessageCallback message_callback;
 	void* message_user;
+	/** The native binding is present only while a message callback is registered. */
+	int message_binding;
+	int message_script_added;
 	RWebEventCallback event_callback;
 	void* event_user;
 	/** Mouse buttons held, as the protocol counts them. */
@@ -129,9 +132,14 @@ static rw_view_t* g_rw_views = NULL;
 
 /** What every page gets before its own scripts run: window.raven.postMessage. */
 static const char g_rw_bridge[] =
-	"(function(){ if (window.raven) return;"
-	" window.raven = { postMessage: function(message) {"
-	" window.ravenPostMessage(typeof message === 'string' ? message : JSON.stringify(message)); } }; })();";
+	"(function(){ if (typeof window.ravenPostMessage !== 'function') return;"
+	" var raven = { postMessage: function(value) { var message;"
+	" try { message = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value); } catch (x) { return; }"
+	" if (typeof message === 'string' && new TextEncoder().encode(message).byteLength <= 65536) window.ravenPostMessage(message); } };"
+	" try { Object.defineProperty(window, 'raven', { value: Object.freeze(raven), writable: false, configurable: true }); } catch (x) {} })();";
+
+static const char g_rw_bridge_remove[] =
+	"(function(){ try { delete window.raven; } catch (x) {} })();";
 
 /* ---------------------------------------------------------------------------
  *  Lists
@@ -299,21 +307,40 @@ static void rw_view_setup(rw_view_t* view, const char* method, const char* param
 	rw_view_expect(view, id, RW_KIND_SETUP, NULL, NULL);
 }
 
+static void rw_view_enable_messages(rw_view_t* view, int setup) {
+	rw_text_t params;
+	if (view->message_binding) return;
+	if (setup) rw_view_setup(view, "Runtime.addBinding", "{\"name\":\"ravenPostMessage\"}");
+	else rw_view_send(view, "Runtime.addBinding", "{\"name\":\"ravenPostMessage\"}", RW_KIND_NONE, NULL, NULL);
+	view->message_binding = 1;
+	if (!view->message_script_added) {
+		memset(&params, 0, sizeof(params));
+		rw_text_puts(&params, "{\"source\":");
+		rw_text_json(&params, g_rw_bridge);
+		rw_text_puts(&params, "}");
+		if (setup) rw_view_setup(view, "Page.addScriptToEvaluateOnNewDocument", params.data);
+		else rw_view_send(view, "Page.addScriptToEvaluateOnNewDocument", params.data, RW_KIND_NONE, NULL, NULL);
+		rw_text_free(&params);
+		view->message_script_added = 1;
+	}
+	if (!setup) rw_view_script(view, g_rw_bridge, RW_KIND_NONE, NULL, NULL);
+}
+
+static void rw_view_disable_messages(rw_view_t* view) {
+	if (!view->message_binding) return;
+	view->message_binding = 0;
+	rw_view_send(view, "Runtime.removeBinding", "{\"name\":\"ravenPostMessage\"}", RW_KIND_NONE, NULL, NULL);
+	rw_view_script(view, g_rw_bridge_remove, RW_KIND_NONE, NULL, NULL);
+}
+
 /* The session exists: the page is prepared, and the view is ready once the browser answered (rw_view_ready). */
 static void rw_view_attached(rw_view_t* view) {
-	rw_text_t params;
 	char cast[120];
 	view->state = RW_STATE_SETTING_UP;
 	view->setup_left = 0;
 	rw_view_setup(view, "Page.enable", NULL);
 	rw_view_setup(view, "Runtime.enable", NULL);
-	rw_view_setup(view, "Runtime.addBinding", "{\"name\":\"ravenPostMessage\"}");
-	memset(&params, 0, sizeof(params));
-	rw_text_puts(&params, "{\"source\":");
-	rw_text_json(&params, g_rw_bridge);
-	rw_text_puts(&params, "}");
-	rw_view_setup(view, "Page.addScriptToEvaluateOnNewDocument", params.data);
-	rw_text_free(&params);
+	if (view->message_callback) rw_view_enable_messages(view, 1);
 	/* the page believes it has the focus: carets blink, :focus applies */
 	rw_view_setup(view, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}");
 	/* the pictures, from now on: the first page is drawn while it loads */
@@ -592,7 +619,10 @@ static void rw_event(rw_view_t* view, const char* method, const rw_json_t* param
 		if (url && url[0]) Rweb_view_load_url(view->widget, url);
 	} else if (strcmp(method, "Runtime.bindingCalled") == 0) {
 		if (strcmp(rw_json_string(params, "name", ""), "ravenPostMessage") == 0 && view->message_callback) {
-			view->message_callback(view->widget, rw_json_string(params, "payload", ""), view->message_user);
+			const rw_json_t* payload = rw_json_get(params, "payload");
+			if (payload && payload->type == RW_JSON_STRING && payload->length <= RW_PAGE_MESSAGE_MAX_BYTES) {
+				view->message_callback(view->widget, payload->string, view->message_user);
+			}
 		}
 	} else if (strcmp(method, "Inspector.targetCrashed") == 0) {
 		rw_view_fail(view, "The page stopped working.");
@@ -1210,9 +1240,14 @@ void Rweb_view_run_javascript(Rid widget, const char* script, RWebResultCallback
 
 void Rweb_view_set_message_callback(Rid widget, RWebMessageCallback callback, void* user_data) {
 	rw_view_t* view = rw_view_checked(widget, "Rweb_view_set_message_callback");
+	int changed;
 	if (!view) return;
+	changed = (view->message_callback != NULL) != (callback != NULL);
 	view->message_callback = callback;
 	view->message_user = user_data;
+	if (!changed || view->state < RW_STATE_SETTING_UP || view->state == RW_STATE_FAILED) return;
+	if (callback) rw_view_enable_messages(view, 0);
+	else rw_view_disable_messages(view);
 }
 
 void Rweb_view_set_event_callback(Rid widget, RWebEventCallback callback, void* user_data) {

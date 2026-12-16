@@ -1877,6 +1877,7 @@ const rvn_platform_t* rvn_platform_uikit(void) {
 		.web_view_command = rvn_webkit_command,
 		.web_view_can = rvn_webkit_can,
 		.web_view_run_javascript = rvn_webkit_run_javascript,
+		.web_view_set_message_enabled = rvn_webkit_set_message_enabled,
 		.web_view_focus = rvn_webkit_focus,
 		.web_view_native = rvn_webkit_native
 	};

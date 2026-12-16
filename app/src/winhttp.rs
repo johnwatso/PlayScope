@@ -66,6 +66,12 @@ mod ffi {
 /// One GET. None if there was no answer at all; any status code is an answer.
 #[cfg(windows)]
 pub fn get(url: &str, how: &Get) -> Option<Response> {
+    get_with_headers(url, how, "")
+}
+
+/// One GET with optional CRLF-separated request headers.
+#[cfg(windows)]
+pub fn get_with_headers(url: &str, how: &Get, headers: &str) -> Option<Response> {
     use ffi::*;
     use std::ptr::null;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -84,9 +90,11 @@ pub fn get(url: &str, how: &Get) -> Option<Response> {
             types.as_ptr(), if secure { FLAG_SECURE } else { 0 }))?;
         if !how.redirects {
             let never = REDIRECT_POLICY_NEVER;
-            WinHttpSetOption(request.0, OPTION_REDIRECT_POLICY, &never as *const u32 as *const _, 4);
+            if WinHttpSetOption(request.0, OPTION_REDIRECT_POLICY, &never as *const u32 as *const _, 4) == 0 { return None }
         }
-        if WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) == 0 { return None }
+        let headers = wide(headers);
+        let headers_len = headers.len().saturating_sub(1) as u32;
+        if WinHttpSendRequest(request.0, if headers_len > 0 { headers.as_ptr() } else { null() }, headers_len, null(), 0, 0, 0) == 0 { return None }
         if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 { return None }
         let (mut status, mut len) = (0u32, 4u32);
         if WinHttpQueryHeaders(request.0, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(), &mut status as *mut u32 as *mut _, &mut len,
@@ -121,7 +129,7 @@ pub fn post(url: &str, headers: &str, body: &[u8], timeout: Duration) -> Option<
         let request = Handle::new(WinHttpOpenRequest(connect.0, wide("POST").as_ptr(), wide(&path).as_ptr(), null(), null(),
             null(), if secure { FLAG_SECURE } else { 0 }))?;
         let never = REDIRECT_POLICY_NEVER;
-        WinHttpSetOption(request.0, OPTION_REDIRECT_POLICY, &never as *const u32 as *const _, 4);
+        if WinHttpSetOption(request.0, OPTION_REDIRECT_POLICY, &never as *const u32 as *const _, 4) == 0 { return None }
         let hdrs = wide(headers);
         let hdrs_len = (hdrs.len().saturating_sub(1)) as u32;
         let body_len = body.len() as u32;

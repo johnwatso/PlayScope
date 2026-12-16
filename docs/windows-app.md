@@ -211,16 +211,17 @@ You can connect one at any time, but matches recorded before then are not upload
 
 ## Entering the server settings by hand
 
-**Connect this PC** on the dashboard does this for you. It needs the installer, and nothing changes until you choose **Save**. If a link you didn't expect opens the Settings page, leave it without saving.
+Create a PC-pinned upload token under **Settings → Upload tokens** on the dashboard, then choose **Connect this PC** in its one-time result. It needs the installer, and nothing changes until you choose **Save**. If a link you didn't expect opens the Settings page, leave it without saving.
 
 To do it yourself, open **Settings** from the tray menu:
 
 1. Turn on **Send matches to my dashboard** and set **Name of this PC**. Every PC needs a different name.
-2. Open **Connection details** and enter the InfluxDB address, organization, bucket and write-only token. The address is usually port 8086, not the dashboard's.
+2. Open **Connection details** and enter the dashboard upload address (for example `https://playscope.example.com/api/ingest`) and the upload token. Organization and bucket can keep the values shown by the dashboard.
+   Use HTTPS for remote connections. HTTP is supported only on loopback.
 3. Choose **Test connection**. This adds one `playscope_connection_check` point to the database, which doesn't appear as a match. So does each start of the app.
 4. Choose **Save**. It takes effect within seconds and says whether the server answered.
 
-During a recording, every second is kept. With dashboard 0.10.0 or later, the app uploads in 15-second batches until someone opens **Live** for this PC, then uploads every two seconds. The app asks the dashboard for viewing interest every five seconds, so switching to faster uploads can take a few seconds. Older or unreachable dashboards keep the usual two-second uploads. These check-ins send the PC name, app version and, when available, the number of queued rows and time of the last successful upload. The app can also include a game server address when it needs a location. The InfluxDB token stays out of the check-in. **System health** shows the latest report for each PC. Testing a connection does not count as an upload.
+During a recording, every second is kept. With dashboard 0.10.0 or later, the app uploads in 15-second batches until someone opens **Live** for this PC, then uploads every two seconds. The app asks the dashboard for viewing interest every five seconds, so switching to faster uploads can take a few seconds. Older or unreachable dashboards keep the usual two-second uploads. These check-ins send the PC name, app version and, when available, the number of queued rows and time of the last successful upload. The app can also include a game server address when it needs a location. The upload token stays out of the check-in. **System health** shows the latest report for each PC. Testing a connection does not count as an upload.
 
 When the dashboard reports a newer release, the app shows a dashboard update notice with a button opening its settings. If the dashboard uses a custom address, connect from its **Connect this PC** link or set `dashboard=` in `push.ini`.
 
@@ -230,11 +231,11 @@ The same settings are in `C:\ProgramData\Hopwatch\push.ini`:
 
 ```ini
 enabled=true
-url=http://YOUR_SERVER_LAN_IP:8086
+url=https://playscope.example.com/api/ingest
 org=home
 bucket=hopwatch
-token=YOUR_WRITE_ONLY_TOKEN
-dashboard=http://YOUR_SERVER_LAN_IP:3060
+token=YOUR_UPLOAD_TOKEN
+dashboard=https://playscope.example.com
 pc=Living room
 overlay=true
 overlay_hotkey=Ctrl+Shift+F10
@@ -245,6 +246,8 @@ accent=green
 `theme` is `system`, `dark` or `light`. `accent` is `green`, `blue`, `purple` or `rose`.
 
 `dashboard` is what **Open dashboard** opens. Without it, PlayScope tries port 3060 on the InfluxDB server.
+
+For a LAN server, terminate TLS at the dashboard or a reverse proxy and use its `/api/ingest` address. The certificate must be trusted by Windows; install your LAN certificate authority in Windows' trusted root store before connecting, or use a certificate from a public authority. PlayScope uses Windows certificate validation and does not send upload credentials after a certificate error. Revoke or rotate any upload token previously used with a non-loopback HTTP address.
 
 ## Files
 
@@ -314,8 +317,8 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 - **No FPS:** open the PlayScope window, which says why, and choose **Fix**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
 - **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`. Inspect `sensors-found.txt` locally. Available sensors depend on your hardware.
 - **Sharing diagnostics:** choose **Export diagnostics…** in **Settings** or the tray menu. The Windows app saves a local text file with versions, helper and runtime status, and selected NVIDIA and LibreHardwareMonitor readings. Review it before sharing. Logs, settings files, URLs, paths, names and match history are excluded. **Do not share reports saved by 0.15.0.** Update and export again.
-- **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows port 8086.
-- **Antivirus warning:** PlayScope isn't code-signed yet, so Windows Defender and other antivirus software may warn about a new version. PlayScope makes its web requests itself and runs its PowerShell scripts as files in its install folder, to look less like malware. If a warning still appears, [report it to Microsoft as a false positive](https://www.microsoft.com/wdsi/filesubmission) and allow PlayScope's folder.
+- **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows the dashboard port (3060 by default).
+- **Antivirus warning:** Release installers are Authenticode-signed. Before allowing administrator access, confirm Windows shows **Verified publisher: PlayScope**. Cancel if the publisher is unknown or different; never bypass that warning. If antivirus software flags a correctly signed installer, [report it to Microsoft as a false positive](https://www.microsoft.com/wdsi/filesubmission).
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
 
 ## Without the installer

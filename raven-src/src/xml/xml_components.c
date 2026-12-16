@@ -31,6 +31,9 @@
 #include "../widgets/common.h"
 
 #define RVN_XC_MAX_DEPTH 48
+/** Aggregate work and generated storage allowed while one document is expanded. */
+#define RVN_XC_MAX_STEPS 100000u
+#define RVN_XC_MAX_BYTES (16u * 1024u * 1024u)
 /** Nesting inside one expression: parentheses, ?:, arguments, and operators in front of a value. */
 #define RVN_XE_MAX_DEPTH 64
 
@@ -73,6 +76,8 @@ typedef struct rvn_xc_scope_t {
 
 typedef struct rvn_xc_t {
 	rvn_xml_document_t* document;
+	uint32_t steps;
+	size_t bytes;
 	int depth;
 	int failed;
 	int registered;
@@ -93,14 +98,57 @@ static void rvn_xc_report(const rvn_xml_node_t* node, RSeverity severity, const 
 	rvn_error(R_ERROR_XML, severity, "XML line %d, column %d: %s", node ? node->line : 0, node ? node->column : 0, message);
 }
 
+static int rvn_xc_limit(rvn_xc_t* ctx, const rvn_xml_node_t* node) {
+	if (!ctx->failed) rvn_xc_report(node, R_SEVERITY_ERROR, "the expanded document exceeds its resource limit");
+	ctx->failed = R_TRUE;
+	return R_FALSE;
+}
+
+static int rvn_xc_step(rvn_xc_t* ctx, const rvn_xml_node_t* node) {
+	if (ctx->failed) return R_FALSE;
+	if (ctx->steps >= RVN_XC_MAX_STEPS) return rvn_xc_limit(ctx, node);
+	ctx->steps++;
+	return R_TRUE;
+}
+
+/* Generated allocations and included source share one byte budget. Arena allocations are 16-byte aligned. */
+static int rvn_xc_charge(rvn_xc_t* ctx, const rvn_xml_node_t* node, size_t size) {
+	size_t aligned;
+	if (ctx->failed) return R_FALSE;
+	if (size > RVN_XC_MAX_BYTES - 15u) return rvn_xc_limit(ctx, node);
+	aligned = (size + 15u) & ~(size_t)15u;
+	if (aligned > RVN_XC_MAX_BYTES - ctx->bytes) return rvn_xc_limit(ctx, node);
+	ctx->bytes += aligned;
+	return R_TRUE;
+}
+
+static void* rvn_xc_alloc(rvn_xc_t* ctx, rvn_arena_t* arena, const rvn_xml_node_t* node, size_t size) {
+	return rvn_xc_charge(ctx, node, size) ? rvn_arena_alloc(arena, size) : NULL;
+}
+
+static char* rvn_xc_strndup(rvn_xc_t* ctx, rvn_arena_t* arena, const rvn_xml_node_t* node, const char* text, size_t length) {
+	char* out;
+	if (length >= RVN_XC_MAX_BYTES) {
+		rvn_xc_limit(ctx, node);
+		return NULL;
+	}
+	if (!rvn_xc_charge(ctx, node, length + 1)) return NULL;
+	out = (char*)rvn_arena_alloc(arena, length + 1);
+	if (length) memcpy(out, text, length);
+	out[length] = '\0';
+	return out;
+}
+
 /* ---------------------------------------------------------------------------
  *  Nodes
  * ------------------------------------------------------------------------- */
 
-static rvn_xml_node_t* rvn_xc_node(rvn_arena_t* arena, const rvn_xml_node_t* like, const char* name) {
-	rvn_xml_node_t* node = (rvn_xml_node_t*)rvn_arena_alloc(arena, sizeof(rvn_xml_node_t));
+static rvn_xml_node_t* rvn_xc_node(rvn_xc_t* ctx, rvn_arena_t* arena, const rvn_xml_node_t* like, const char* name) {
+	rvn_xml_node_t* node = (rvn_xml_node_t*)rvn_xc_alloc(ctx, arena, like, sizeof(rvn_xml_node_t));
+	if (!node) return NULL;
 	memset(node, 0, sizeof(*node));
-	node->name = rvn_arena_strndup(arena, name, strlen(name));
+	node->name = rvn_xc_strndup(ctx, arena, like, name, strlen(name));
+	if (!node->name) return NULL;
 	node->text = "";
 	if (like) {
 		node->line = like->line;
@@ -121,9 +169,10 @@ static void rvn_xc_append(rvn_xml_node_t* parent, rvn_xml_node_t* child) {
 }
 
 /* Sets an attribute: replaces the value of one that exists (names without case), else adds it at the end. */
-static void rvn_xc_set_attribute(rvn_arena_t* arena, rvn_xml_node_t* node, const char* name, const char* value) {
+static void rvn_xc_set_attribute(rvn_xc_t* ctx, rvn_arena_t* arena, rvn_xml_node_t* node, const char* name, const char* value) {
 	rvn_xml_attribute_t* attribute;
 	rvn_xml_attribute_t* last = NULL;
+	if (ctx->failed) return;
 	for (attribute = node->attributes; attribute; attribute = attribute->next) {
 		if (rvn_stricmp(attribute->name, name) == 0) {
 			attribute->value = value;
@@ -131,8 +180,10 @@ static void rvn_xc_set_attribute(rvn_arena_t* arena, rvn_xml_node_t* node, const
 		}
 		last = attribute;
 	}
-	attribute = (rvn_xml_attribute_t*)rvn_arena_alloc(arena, sizeof(rvn_xml_attribute_t));
-	attribute->name = rvn_arena_strndup(arena, name, strlen(name));
+	attribute = (rvn_xml_attribute_t*)rvn_xc_alloc(ctx, arena, node, sizeof(rvn_xml_attribute_t));
+	if (!attribute) return;
+	attribute->name = rvn_xc_strndup(ctx, arena, node, name, strlen(name));
+	if (!attribute->name) return;
 	attribute->value = value;
 	attribute->next = NULL;
 	if (last) last->next = attribute;
@@ -148,22 +199,33 @@ static void rvn_xc_remove_attribute(rvn_xml_node_t* node, const char* name) {
 }
 
 /* Copies an element and everything under it, as it is. */
-static rvn_xml_node_t* rvn_xc_copy(rvn_arena_t* arena, const rvn_xml_node_t* source) {
-	rvn_xml_node_t* node = rvn_xc_node(arena, source, source->name);
+static rvn_xml_node_t* rvn_xc_copy(rvn_xc_t* ctx, rvn_arena_t* arena, const rvn_xml_node_t* source) {
+	rvn_xml_node_t* node;
 	const rvn_xml_attribute_t* attribute;
 	const rvn_xml_node_t* child;
 	rvn_xml_attribute_t* last = NULL;
-	node->text = rvn_arena_strndup(arena, source->text, strlen(source->text));
+	if (!rvn_xc_step(ctx, source)) return NULL;
+	node = rvn_xc_node(ctx, arena, source, source->name);
+	if (!node) return NULL;
+	node->text = rvn_xc_strndup(ctx, arena, source, source->text, strlen(source->text));
+	if (!node->text) return NULL;
 	for (attribute = source->attributes; attribute; attribute = attribute->next) {
-		rvn_xml_attribute_t* copy = (rvn_xml_attribute_t*)rvn_arena_alloc(arena, sizeof(rvn_xml_attribute_t));
-		copy->name = rvn_arena_strndup(arena, attribute->name, strlen(attribute->name));
-		copy->value = rvn_arena_strndup(arena, attribute->value, strlen(attribute->value));
+		rvn_xml_attribute_t* copy = (rvn_xml_attribute_t*)rvn_xc_alloc(ctx, arena, source, sizeof(rvn_xml_attribute_t));
+		if (!copy) return NULL;
+		copy->name = rvn_xc_strndup(ctx, arena, source, attribute->name, strlen(attribute->name));
+		if (!copy->name) return NULL;
+		copy->value = rvn_xc_strndup(ctx, arena, source, attribute->value, strlen(attribute->value));
+		if (!copy->value) return NULL;
 		copy->next = NULL;
 		if (last) last->next = copy;
 		else node->attributes = copy;
 		last = copy;
 	}
-	for (child = source->first_child; child; child = child->next) rvn_xc_append(node, rvn_xc_copy(arena, child));
+	for (child = source->first_child; child; child = child->next) {
+		rvn_xml_node_t* copy = rvn_xc_copy(ctx, arena, child);
+		if (!copy) return NULL;
+		rvn_xc_append(node, copy);
+	}
 	return node;
 }
 
@@ -230,6 +292,7 @@ static void rvn_xc_clear_source(rvn_xml_node_t* node) {
 static void rvn_xc_register(rvn_xc_t* ctx, const rvn_xml_node_t* definition) {
 	const char* name = rvn_xml_attribute(definition, "Name");
 	rvn_component_t* component;
+	rvn_component_t replacement;
 	const char* cursor;
 
 	if (!name || !name[0]) {
@@ -252,6 +315,18 @@ static void rvn_xc_register(rvn_xc_t* ctx, const rvn_xml_node_t* definition) {
 		rvn_xc_report(definition, R_SEVERITY_ERROR, "<Widget Name=\"%.60s\"> is empty: it needs the element it stands for", name);
 		return;
 	}
+	/* Each component owns at least one arena block outside the document arena. */
+	if (!rvn_xc_charge(ctx, definition, 4096u + sizeof(replacement) + strlen(name) + 1)) return;
+	memset(&replacement, 0, sizeof(replacement));
+	replacement.name = rvn_strdup(name);
+	rvn_arena_init(&replacement.document.arena, 4096);
+	replacement.document.root = rvn_xc_copy(ctx, &replacement.document.arena, definition);
+	if (!replacement.document.root) {
+		rvn_component_release(&replacement);
+		return;
+	}
+	/* (what a use of it becomes comes from the use, not from here) */
+	rvn_xc_clear_source(replacement.document.root);
 	component = rvn_component_find(name);
 	if (component) {
 		rvn_component_retire(component);
@@ -259,12 +334,7 @@ static void rvn_xc_register(rvn_xc_t* ctx, const rvn_xml_node_t* definition) {
 		RVN_ARRAY_RESERVE(g_components.items, g_components.cap, g_components.count + 1);
 		component = &g_components.items[g_components.count++];
 	}
-	memset(component, 0, sizeof(*component));
-	component->name = rvn_strdup(name);
-	rvn_arena_init(&component->document.arena, 4096);
-	component->document.root = rvn_xc_copy(&component->document.arena, definition);
-	/* (what a use of it becomes comes from the use, not from here) */
-	rvn_xc_clear_source(component->document.root);
+	*component = replacement;
 	ctx->registered++;
 }
 
@@ -282,8 +352,10 @@ static rvn_xc_var_t* rvn_xc_find_var(const rvn_xc_scope_t* scope, const char* na
 	return NULL;
 }
 
-static rvn_xc_var_t* rvn_xc_add_var(rvn_xc_t* ctx, rvn_xc_scope_t* scope, const char* name, const char* value) {
-	rvn_xc_var_t* var = (rvn_xc_var_t*)rvn_arena_alloc(&ctx->document->arena, sizeof(rvn_xc_var_t));
+static rvn_xc_var_t* rvn_xc_add_var(rvn_xc_t* ctx, rvn_xc_scope_t* scope, const rvn_xml_node_t* where,
+	const char* name, const char* value) {
+	rvn_xc_var_t* var = (rvn_xc_var_t*)rvn_xc_alloc(ctx, &ctx->document->arena, where, sizeof(rvn_xc_var_t));
+	if (!var) return NULL;
 	var->name = name;
 	var->value = value;
 	var->next = scope->vars;
@@ -291,11 +363,13 @@ static rvn_xc_var_t* rvn_xc_add_var(rvn_xc_t* ctx, rvn_xc_scope_t* scope, const 
 	return var;
 }
 
-static const char* rvn_xc_number_text(rvn_xc_t* ctx, double number) {
+static const char* rvn_xc_number_text(rvn_xc_t* ctx, const rvn_xml_node_t* where, double number) {
 	char buffer[48];
+	char* text;
 	if (number == floor(number) && fabs(number) < 1e15) snprintf(buffer, sizeof(buffer), "%.0f", number);
 	else snprintf(buffer, sizeof(buffer), "%.6g", number);
-	return rvn_arena_strndup(&ctx->document->arena, buffer, strlen(buffer));
+	text = rvn_xc_strndup(ctx, &ctx->document->arena, where, buffer, strlen(buffer));
+	return text ? text : "";
 }
 
 /* ---------------------------------------------------------------------------
@@ -350,7 +424,7 @@ static rvn_xv_t rvn_xv_text(const char* text) {
 
 static rvn_xv_t rvn_xv_number(rvn_xe_t* e, double number) {
 	rvn_xv_t value;
-	value.text = rvn_xc_number_text(e->ctx, number);
+	value.text = rvn_xc_number_text(e->ctx, e->where, number);
 	value.number = number;
 	value.is_number = R_TRUE;
 	return value;
@@ -417,9 +491,13 @@ static rvn_xv_t rvn_xe_call(rvn_xe_t* e, const char* name, size_t length) {
 	/* the first argument that is not empty: {default(Title, 'Untitled')} */
 	if (count == 2 && rvn_stricmp(text, "default") == 0) return args[0].text[0] ? args[0] : args[1];
 	if (count == 1 && (rvn_stricmp(text, "upper") == 0 || rvn_stricmp(text, "lower") == 0)) {
-		char* copy = rvn_arena_strndup(&e->ctx->document->arena, args[0].text, strlen(args[0].text));
+		char* copy = rvn_xc_strndup(e->ctx, &e->ctx->document->arena, e->where, args[0].text, strlen(args[0].text));
 		char* cursor;
 		int upper = rvn_stricmp(text, "upper") == 0;
+		if (!copy) {
+			e->failed = R_TRUE;
+			return rvn_xv_text("");
+		}
 		for (cursor = copy; *cursor; cursor++) {
 			if (upper && *cursor >= 'a' && *cursor <= 'z') *cursor = (char)(*cursor - 32);
 			else if (!upper && *cursor >= 'A' && *cursor <= 'Z') *cursor = (char)(*cursor + 32);
@@ -457,7 +535,11 @@ static rvn_xv_t rvn_xe_primary(rvn_xe_t* e) {
 		/* (a quoted text is a text, even when it reads as a number) */
 		{
 			rvn_xv_t value;
-			value.text = rvn_arena_strndup(&e->ctx->document->arena, start + 1, (size_t)(close - start - 1));
+			value.text = rvn_xc_strndup(e->ctx, &e->ctx->document->arena, e->where, start + 1, (size_t)(close - start - 1));
+			if (!value.text) {
+				e->failed = R_TRUE;
+				return rvn_xv_text("");
+			}
 			value.number = strtod(value.text, NULL);
 			value.is_number = R_FALSE;
 			return value;
@@ -558,7 +640,17 @@ static rvn_xv_t rvn_xe_sum(rvn_xe_t* e) {
 		} else {
 			/* texts are joined */
 			size_t a = strlen(left.text), b = strlen(right.text);
-			char* joined = (char*)rvn_arena_alloc(&e->ctx->document->arena, a + b + 1);
+			char* joined;
+			if (a >= RVN_XC_MAX_BYTES || b >= RVN_XC_MAX_BYTES - a) {
+				rvn_xc_limit(e->ctx, e->where);
+				e->failed = R_TRUE;
+				return left;
+			}
+			joined = (char*)rvn_xc_alloc(e->ctx, &e->ctx->document->arena, e->where, a + b + 1);
+			if (!joined) {
+				e->failed = R_TRUE;
+				return left;
+			}
 			memcpy(joined, left.text, a);
 			memcpy(joined + a, right.text, b + 1);
 			left.text = joined;
@@ -630,6 +722,7 @@ static rvn_xv_t rvn_xe_expression(rvn_xe_t* e) {
 static rvn_xv_t rvn_xc_evaluate(rvn_xc_t* ctx, const rvn_xc_scope_t* scope, const rvn_xml_node_t* where, const char* text, size_t length) {
 	rvn_xe_t e;
 	rvn_xv_t value;
+	if (ctx->failed) return rvn_xv_text("");
 	memset(&e, 0, sizeof(e));
 	e.ctx = ctx;
 	e.scope = scope;
@@ -639,24 +732,42 @@ static rvn_xv_t rvn_xc_evaluate(rvn_xc_t* ctx, const rvn_xc_scope_t* scope, cons
 	value = rvn_xe_expression(&e);
 	rvn_xe_space(&e);
 	if (!e.failed && e.cursor < e.end) rvn_xe_fail(&e, "something is left after the end");
-	return e.failed ? rvn_xv_text("") : value;
+	return e.failed || ctx->failed ? rvn_xv_text("") : value;
 }
 
 /*
  * A text of the source with its {expressions} computed. Without variables
  * around (scope NULL), the text is copied as it is.
  */
+static int rvn_xc_text_reserve(rvn_xc_t* ctx, const rvn_xml_node_t* where, char** out, size_t* cap, size_t needed) {
+	size_t available = RVN_XC_MAX_BYTES - ctx->bytes;
+	size_t new_cap;
+	if (ctx->failed) return R_FALSE;
+	if (needed <= *cap) return R_TRUE;
+	if (needed > available) return rvn_xc_limit(ctx, where);
+	new_cap = *cap ? *cap : 8;
+	while (new_cap < needed && new_cap <= available / 2) new_cap *= 2;
+	if (new_cap < needed || new_cap > available) new_cap = needed;
+	*out = (char*)rvn_realloc(*out, new_cap);
+	*cap = new_cap;
+	return R_TRUE;
+}
+
 static const char* rvn_xc_text(rvn_xc_t* ctx, const rvn_xc_scope_t* scope, const rvn_xml_node_t* where, const char* text) {
 	rvn_arena_t* arena = &ctx->document->arena;
 	char* out = NULL;
-	uint32_t count = 0, cap = 0;
+	size_t count = 0, cap = 0;
 	const char* cursor = text;
 	const char* result;
 
-	if (!scope || (!strchr(text, '{') && !strchr(text, '}'))) return rvn_arena_strndup(arena, text, strlen(text));
-	while (*cursor) {
+	if (ctx->failed) return "";
+	if (!scope || (!strchr(text, '{') && !strchr(text, '}'))) {
+		result = rvn_xc_strndup(ctx, arena, where, text, strlen(text));
+		return result ? result : "";
+	}
+	while (*cursor && !ctx->failed) {
 		if ((cursor[0] == '{' && cursor[1] == '{') || (cursor[0] == '}' && cursor[1] == '}')) {
-			RVN_ARRAY_RESERVE(out, cap, count + 2);
+			if (!rvn_xc_text_reserve(ctx, where, &out, &cap, count + 2)) break;
 			out[count++] = cursor[0];
 			cursor += 2;
 		} else if (cursor[0] == '{') {
@@ -676,18 +787,22 @@ static const char* rvn_xc_text(rvn_xc_t* ctx, const rvn_xc_scope_t* scope, const
 			}
 			value = rvn_xc_evaluate(ctx, scope, where, cursor + 1, (size_t)(close - cursor - 1));
 			length = strlen(value.text);
-			RVN_ARRAY_RESERVE(out, cap, count + (uint32_t)length + 1);
+			if (length >= RVN_XC_MAX_BYTES || count > RVN_XC_MAX_BYTES - length - 1) {
+				rvn_xc_limit(ctx, where);
+				break;
+			}
+			if (!rvn_xc_text_reserve(ctx, where, &out, &cap, count + length + 1)) break;
 			memcpy(out + count, value.text, length);
-			count += (uint32_t)length;
+			count += length;
 			cursor = close + 1;
 		} else {
-			RVN_ARRAY_RESERVE(out, cap, count + 2);
+			if (!rvn_xc_text_reserve(ctx, where, &out, &cap, count + 2)) break;
 			out[count++] = *cursor++;
 		}
 	}
-	result = rvn_arena_strndup(arena, out ? out : "", count);
+	result = ctx->failed ? NULL : rvn_xc_strndup(ctx, arena, where, out ? out : "", count);
 	rvn_free(out);
-	return result;
+	return result ? result : "";
 }
 
 /* ---------------------------------------------------------------------------
@@ -724,8 +839,9 @@ static void rvn_xc_repeat(rvn_xc_t* ctx, const rvn_xml_node_t* node, const rvn_x
 	if (requested >= 10001.0) rvn_xc_report(node, R_SEVERITY_WARNING, "<Repeat Count=\"%s\">: limited to 10000", count_text);
 	for (i = 0; i < count && !ctx->failed; i++) {
 		rvn_xc_scope_t frame;
+		if (!rvn_xc_step(ctx, node)) break;
 		rvn_xc_scope_inside(&frame, scope);
-		rvn_xc_add_var(ctx, &frame, var && var[0] ? var : "Index", rvn_xc_number_text(ctx, (double)i));
+		rvn_xc_add_var(ctx, &frame, node, var && var[0] ? var : "Index", rvn_xc_number_text(ctx, node, (double)i));
 		rvn_xc_expand_children(ctx, node, &frame, holder);
 	}
 }
@@ -744,11 +860,15 @@ static void rvn_xc_for_each(rvn_xc_t* ctx, const rvn_xml_node_t* node, const rvn
 	}
 	while (*items && !ctx->failed) {
 		const char* end = items;
+		const char* item;
 		rvn_xc_scope_t frame;
+		if (!rvn_xc_step(ctx, node)) break;
 		while (*end && *end != split) end++;
 		rvn_xc_scope_inside(&frame, scope);
-		rvn_xc_add_var(ctx, &frame, var && var[0] ? var : "Item", rvn_arena_strndup(&ctx->document->arena, items, (size_t)(end - items)));
-		rvn_xc_add_var(ctx, &frame, index_var && index_var[0] ? index_var : "Index", rvn_xc_number_text(ctx, (double)index++));
+		item = rvn_xc_strndup(ctx, &ctx->document->arena, node, items, (size_t)(end - items));
+		if (!item) break;
+		rvn_xc_add_var(ctx, &frame, node, var && var[0] ? var : "Item", item);
+		rvn_xc_add_var(ctx, &frame, node, index_var && index_var[0] ? index_var : "Index", rvn_xc_number_text(ctx, node, (double)index++));
 		rvn_xc_expand_children(ctx, node, &frame, holder);
 		items = *end ? end + 1 : end;
 	}
@@ -795,20 +915,25 @@ static void rvn_xc_instantiate(rvn_xc_t* ctx, const rvn_component_t* component, 
 	const rvn_xml_node_t* definition = component->document.root;
 	const char* name = component->name;
 	const rvn_xml_attribute_t* attribute;
-	rvn_xml_node_t* extra = rvn_xc_node(arena, use, "extra");
-	rvn_xml_node_t* out = rvn_xc_node(arena, use, "out");
+	rvn_xml_node_t* extra = rvn_xc_node(ctx, arena, use, "extra");
+	rvn_xml_node_t* out = rvn_xc_node(ctx, arena, use, "out");
 	rvn_xml_node_t* root;
 	rvn_xc_scope_t frame;
 	rvn_xc_var_t* var;
 
+	if (!extra || !out) return;
 	memset(&frame, 0, sizeof(frame));
 	frame.use = use;
 	frame.use_scope = scope;
 	/* the parameters and their default values: the attributes of the declaration */
 	for (attribute = definition->attributes; attribute; attribute = attribute->next) {
+		const char* parameter;
+		const char* default_value;
 		if (rvn_stricmp(attribute->name, "Name") == 0) continue;
-		rvn_xc_add_var(ctx, &frame, rvn_arena_strndup(arena, attribute->name, strlen(attribute->name)),
-			rvn_arena_strndup(arena, attribute->value, strlen(attribute->value)));
+		parameter = rvn_xc_strndup(ctx, arena, use, attribute->name, strlen(attribute->name));
+		default_value = rvn_xc_strndup(ctx, arena, use, attribute->value, strlen(attribute->value));
+		if (!parameter || !default_value) return;
+		rvn_xc_add_var(ctx, &frame, use, parameter, default_value);
 	}
 	/* the attributes of the use: values of parameters, or attributes for the widget it becomes */
 	for (attribute = use->attributes; attribute; attribute = attribute->next) {
@@ -816,18 +941,21 @@ static void rvn_xc_instantiate(rvn_xc_t* ctx, const rvn_component_t* component, 
 		/* (If="..." decided whether the tag is used at all: it is not for the widget) */
 		if (rvn_stricmp(attribute->name, "If") == 0) continue;
 		value = rvn_xc_text(ctx, scope, use, attribute->value);
+		if (ctx->failed) return;
 		var = rvn_xc_find_var(&frame, attribute->name, strlen(attribute->name));
 		if (var) var->value = value;
-		else rvn_xc_set_attribute(arena, extra, attribute->name, value);
+		else rvn_xc_set_attribute(ctx, arena, extra, attribute->name, value);
 	}
 	/* <Card>some text</Card>: the text is the Text parameter, or the Text of the widget */
 	if (use->text[0] && !rvn_xml_attribute(use, "Text")) {
 		const char* text = rvn_xc_text(ctx, scope, use, use->text);
+		if (ctx->failed) return;
 		var = rvn_xc_find_var(&frame, "Text", 4);
 		if (var) var->value = text;
-		else rvn_xc_set_attribute(arena, extra, "Text", text);
+		else rvn_xc_set_attribute(ctx, arena, extra, "Text", text);
 	}
-	rvn_xc_add_var(ctx, &frame, "Instance", rvn_xc_number_text(ctx, (double)++g_components.instances));
+	rvn_xc_add_var(ctx, &frame, use, "Instance", rvn_xc_number_text(ctx, use, (double)++g_components.instances));
+	if (ctx->failed) return;
 
 	rvn_xc_expand_children(ctx, definition, &frame, out);
 	if (ctx->failed) return;
@@ -839,8 +967,9 @@ static void rvn_xc_instantiate(rvn_xc_t* ctx, const rvn_component_t* component, 
 		return;
 	}
 	for (attribute = extra->attributes; attribute; attribute = attribute->next) {
-		rvn_xc_set_attribute(arena, root, attribute->name, attribute->value);
+		rvn_xc_set_attribute(ctx, arena, root, attribute->name, attribute->value);
 	}
+	if (ctx->failed) return;
 	root->line = use->line;
 	root->column = use->column;
 	/* everything the declaration gave comes from this use; the children it was given keep where they come from */
@@ -867,6 +996,11 @@ static void rvn_xc_include(rvn_xc_t* ctx, const rvn_xml_node_t* node, const rvn_
 		rvn_free(path);
 		return;
 	}
+	if (!rvn_xc_charge(ctx, node, size)) {
+		rvn_free(text);
+		rvn_free(path);
+		return;
+	}
 	if (!rvn_xml_parse(&included, text, size)) {
 		rvn_xc_report(node, R_SEVERITY_ERROR, "<Include Source=\"%.80s\">: line %d, column %d: %s", source,
 			included.error_line, included.error_column, included.error);
@@ -888,6 +1022,7 @@ static void rvn_xc_expand(rvn_xc_t* ctx, const rvn_xml_node_t* node, const rvn_x
 	rvn_xml_node_t* copy;
 
 	if (ctx->failed || node->name[0] == '#') return;
+	if (!rvn_xc_step(ctx, node)) return;
 	if (++ctx->depth > RVN_XC_MAX_DEPTH) {
 		rvn_xc_report(node, R_SEVERITY_ERROR, "<%.60s>: widgets are nested too deeply (does a <Widget> contain itself?)", node->name);
 		ctx->failed = R_TRUE;
@@ -940,13 +1075,28 @@ static void rvn_xc_expand(rvn_xc_t* ctx, const rvn_xml_node_t* node, const rvn_x
 		rvn_xc_instantiate(ctx, component, node, scope, holder);
 	} else {
 		/* an ordinary element: itself, with what is inside rewritten */
-		copy = rvn_xc_node(arena, node, node->name);
+		copy = rvn_xc_node(ctx, arena, node, node->name);
+		if (!copy) {
+			ctx->depth--;
+			return;
+		}
 		/* (the code of a <Script> is not a text with {parameters}: its braces are its blocks) */
-		if (rvn_xml_is_script(node->name)) copy->text = rvn_arena_strndup(arena, node->text, strlen(node->text));
+		if (rvn_xml_is_script(node->name)) copy->text = rvn_xc_strndup(ctx, arena, node, node->text, strlen(node->text));
 		else copy->text = rvn_xc_text(ctx, scope, node, node->text);
+		if (!copy->text || ctx->failed) {
+			ctx->depth--;
+			return;
+		}
 		for (attribute = node->attributes; attribute; attribute = attribute->next) {
+			const char* value;
 			if (rvn_stricmp(attribute->name, "If") == 0) continue;
-			rvn_xc_set_attribute(arena, copy, attribute->name, rvn_xc_text(ctx, scope, node, attribute->value));
+			value = rvn_xc_text(ctx, scope, node, attribute->value);
+			if (ctx->failed) break;
+			rvn_xc_set_attribute(ctx, arena, copy, attribute->name, value);
+		}
+		if (ctx->failed) {
+			ctx->depth--;
+			return;
 		}
 		rvn_xc_append(holder, copy);
 		rvn_xc_expand_children(ctx, node, scope, copy);
@@ -972,7 +1122,11 @@ static int rvn_xml_expand_document(rvn_xml_document_t* document, int* registered
 	if (!document->root) return R_TRUE;
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.document = document;
-	holder = rvn_xc_node(&document->arena, document->root, "document");
+	holder = rvn_xc_node(&ctx, &document->arena, document->root, "document");
+	if (!holder) {
+		document->root = NULL;
+		return R_FALSE;
+	}
 	rvn_xc_expand(&ctx, document->root, NULL, holder);
 	if (registered) *registered = ctx.registered;
 	if (ctx.failed) {

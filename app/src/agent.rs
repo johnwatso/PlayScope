@@ -155,35 +155,38 @@ pub fn parse_details(body: &str) -> Option<Details> {
 }
 
 /// Asks the dashboard at `origin` about a recording from `start` to `end` (unix seconds). None if it can't answer,
-/// as an old dashboard can't. Only the two times are sent.
-pub fn recording_details(origin: &str, start: i64, end: i64) -> Option<Details> {
-    let path = format!("/api/recording-details?start={start}&end={end}");
+/// as an old dashboard can't. The upload credential authorizes this PC without a dashboard browser session.
+pub fn recording_details(origin: &str, token: &str, pc: &str, start: i64, end: i64) -> Option<Details> {
+    let token = token.trim();
+    if token.is_empty() || token.chars().any(char::is_control) { return None }
+    let authorization = format!("Authorization: Token {token}\r\n");
+    let path = format!("/api/recording-details?start={start}&end={end}&pc={}", percent(pc));
     let body = match target(origin) {
         Some((host, port)) => {
             let addr = (host.as_str(), port).to_socket_addrs().ok()?.next()?;
             let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
             let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-            s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+            s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {host}:{port}\r\nAccept: application/json\r\n{authorization}Connection: close\r\n\r\n").as_bytes()).ok()?;
             let mut raw = Vec::new();
             s.take(64 << 10).read_to_end(&mut raw).ok()?;
             let raw = String::from_utf8_lossy(&raw).to_string();
             if raw.split(' ').nth(1)? != "200" { return None }
             raw.split_once("\r\n\r\n")?.1.to_string()
         }
-        None => get_https(&format!("{}{path}", https_url(origin, "", None)?.split_once("/api/")?.0))?,
+        None => get_https(&format!("{}{path}", https_url(origin, "", None)?.split_once("/api/")?.0), &authorization)?,
     };
     parse_details(&body)
 }
 
 #[cfg(windows)]
-fn get_https(url: &str) -> Option<String> {
+fn get_https(url: &str, headers: &str) -> Option<String> {
     let how = crate::winhttp::Get { user_agent: "PlayScope", accept: "application/json", timeout: Duration::from_secs(4), max: 64 << 10, redirects: false };
-    let r = crate::winhttp::get(url, &how)?;
+    let r = crate::winhttp::get_with_headers(url, &how, headers)?;
     (r.status == 200).then(|| String::from_utf8_lossy(&r.body).to_string())
 }
 #[cfg(not(windows))]
-fn get_https(_: &str) -> Option<String> { None }
+fn get_https(_: &str, _: &str) -> Option<String> { None }
 
 /// Redirects aren't followed, and the body is cut at 64 KB.
 #[cfg(windows)]
@@ -468,14 +471,19 @@ mod tests {
     }
 
     #[test]
-    fn asks_the_dashboard_about_a_recording_with_only_its_times() {
+    fn asks_the_dashboard_about_a_recording_with_its_upload_identity() {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\n\r\n{\"on\": true, \"details\": {\"map\": \"Monaco\", \"mode\": \"Ranked\", \"season\": \"Season 12\"}, \"synced\": 1765300000}");
-        let d = recording_details(&format!("http://127.0.0.1:{port}"), 1765290000, 1765290600).unwrap();
+        let d = recording_details(&format!("http://127.0.0.1:{port}"), "upload-token", "Living room", 1765290000, 1765290600).unwrap();
         assert_eq!(d, Details { on: true, map: Some("Monaco".into()), mode: Some("Ranked".into()), season: Some("Season 12".into()), synced: Some(1765300000) });
-        assert!(got.join().unwrap().starts_with("GET /api/recording-details?start=1765290000&end=1765290600 HTTP/1.0\r\n"));
+        let request = got.join().unwrap();
+        assert!(request.starts_with("GET /api/recording-details?start=1765290000&end=1765290600&pc=Living%20room HTTP/1.0\r\n"));
+        assert!(request.contains("\r\nAuthorization: Token upload-token\r\n"));
+        assert!(!request.lines().next().unwrap().contains("upload-token"));
         let (port, got) = dashboard("HTTP/1.0 404 Not Found\r\n\r\n{}");
-        assert_eq!(recording_details(&format!("http://127.0.0.1:{port}"), 1, 2), None);
+        assert_eq!(recording_details(&format!("http://127.0.0.1:{port}"), "upload-token", "Living room", 1, 2), None);
         got.join().unwrap();
+        assert_eq!(recording_details("http://invalid", "", "Living room", 1, 2), None);
+        assert_eq!(recording_details("http://invalid", "bad\r\nX-Injected: yes", "Living room", 1, 2), None);
         assert_eq!(parse_details("{\"on\": false, \"details\": null, \"synced\": null}"), Some(Details::default()));
         assert_eq!(parse_details("{\"on\": true, \"details\": {\"map\": \"a\\nb\", \"mode\": 3}}").unwrap().map, None);
         assert_eq!(parse_details("[]"), None);

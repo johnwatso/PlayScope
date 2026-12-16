@@ -6,6 +6,13 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🔒 Security
+
+- The dashboard keeps database credentials private, limits telemetry uploads and requires authentication in proxy mode.
+- Container updates verify signed image digests. Windows releases now require a signed installer.
+- The Windows app protects saved upload tokens, requires HTTPS for remote uploads and checks the full archive copy before deleting a recording.
+- Provider downloads, XML expansion and web view messages now have resource limits.
+
 ## 0.16.0 - 2026-12-15
 
 PlayScope 0.16.0 fixes a privacy issue in Windows diagnostics and adds dashboard tools to explore recordings, compare performance and check system health.

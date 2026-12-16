@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +43,34 @@ class StoreAndAuthTests(unittest.TestCase):
             self.assertIsNone(st2.verify_token(created["token"]))
             st2.close()
 
+    def test_scoped_ingest_budget_is_atomic_and_survives_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "playscope.sqlite3"
+            st = server.store_mod.Store(path)
+            accepted = st.reserve_ingest("friend", 8, 1, {"series-a"}, {"field-a"},
+                                         max_bytes=10, max_points=2, max_series=2, max_fields=2, now=172801)
+            self.assertEqual(accepted, {"allowed": True, "retry_after": 0})
+            st.release_ingest("friend", 8, 1, now=172801)
+            self.assertTrue(st.reserve_ingest(
+                "friend", 10, 1, {"series-a"}, {"field-a"},
+                max_bytes=10, max_points=2, max_series=2, max_fields=2, now=172802
+            )["allowed"])
+            denied = st.reserve_ingest("friend", 1, 1, {"series-b"}, {"field-b"},
+                                       max_bytes=10, max_points=2, max_series=2, max_fields=2, now=172802)
+            self.assertFalse(denied["allowed"])
+            st.close()
+
+            reopened = server.store_mod.Store(path)
+            self.assertFalse(reopened.reserve_ingest(
+                "friend", 1, 1, {"series-a"}, {"field-a"},
+                max_bytes=10, max_points=2, max_series=2, max_fields=2, now=172803
+            )["allowed"])
+            self.assertTrue(reopened.reserve_ingest(
+                "friend", 8, 1, {"series-a"}, {"field-a"},
+                max_bytes=10, max_points=2, max_series=2, max_fields=2, now=259201
+            )["allowed"])
+            reopened.close()
+
     def test_optional_password_auth_protects_dashboard_and_allows_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             a = server.auth_mod.Auth("s3cret!", Path(tmp))
@@ -56,7 +85,7 @@ class StoreAndAuthTests(unittest.TestCase):
             try:
                 with mock.patch.object(server, "AUTH", a), mock.patch.object(server, "DATA", Path(tmp)):
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                    for path in ("/api/pcs", "/api/search", "/api/health"):
+                    for path in ("/api/pcs", "/api/search", "/api/health", "/api/connect"):
                         c.request("GET", path)
                         self.assertEqual(c.getresponse().status, 401)
                     c.request("GET", "/")
@@ -82,6 +111,46 @@ class StoreAndAuthTests(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_recording_details_requires_scoped_agent_or_dashboard_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            auth = server.auth_mod.Auth("s3cret!", data)
+            httpd, port = _start_server()
+            try:
+                with mock.patch.object(server, "AUTH", auth), mock.patch.object(server, "DATA", data), \
+                     mock.patch.object(server, "WRITE_TOKEN", "server-write-token"), \
+                     mock.patch.object(server, "recording_details", return_value={"on": True, "details": {"map": "Monaco"}, "synced": 123}) as details:
+                    store = server.get_store()
+                    created = store.create_token("Desk", pc="Desk")
+                    token = created["token"]
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+
+                    def get(path, headers=None):
+                        c.request("GET", path, headers=headers or {})
+                        response = c.getresponse()
+                        return response.status, json.loads(response.read())
+
+                    path = "/api/recording-details?start=100&end=200&pc=Desk"
+                    self.assertEqual(get(path)[0], 401)
+                    self.assertEqual(get(path, {"Authorization": "Token wrong"})[0], 401)
+                    self.assertEqual(get(path.replace("pc=Desk", "pc=Other"), {"Authorization": f"Token {token}"})[0], 403)
+                    self.assertEqual(get("/api/recording-details?start=100&end=200", {"Authorization": f"Token {token}"})[0], 400)
+                    details.assert_not_called()
+
+                    code, body = get(path, {"Authorization": f"Token {token}"})
+                    self.assertEqual((code, body["details"]["map"]), (200, "Monaco"))
+                    self.assertEqual(get(path.replace("pc=Desk", "pc=Other"), {"Authorization": "Token server-write-token"})[0], 401)
+                    cookie = auth.cookie_header(auth.issue_token()).split(";", 1)[0]
+                    self.assertEqual(get("/api/recording-details?start=100&end=200", {"Cookie": cookie})[0], 200)
+
+                    self.assertTrue(store.revoke_token(created["id"]))
+                    self.assertEqual(get(path, {"Authorization": f"Token {token}"})[0], 401)
+                    self.assertEqual(details.call_count, 2)
+                    c.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
 
 class IngestAndMetaApiTests(unittest.TestCase):
     def test_proxied_ingest_validates_tokens_and_pins_pc(self):
@@ -99,32 +168,65 @@ class IngestAndMetaApiTests(unittest.TestCase):
                     r = c.getresponse()
                     self.assertEqual(r.status, 201)
                     tok = json.loads(r.read())["token"]
+                    now = int(time.time())
 
                     # Even if client is treated as a stranger, valid token succeeds on /api/ingest.
                     with mock.patch.object(server, "is_stranger", return_value=True):
                         c.request("POST", "/api/ingest",
-                                  body=b'hopwatch_second,pc=Spoofed,game=Finals fps=120 1700000000\n',
+                                  body=f'hopwatch_second,pc=Spoofed,game=Finals fps=120 {now}\n'.encode(),
                                   headers={"Authorization": f"Token {tok}", "Content-Type": "text/plain"})
                         r = c.getresponse()
                         self.assertEqual(r.status, 204)
                         r.read()
-                        self.assertEqual(captured[-1], b'hopwatch_second,game=Finals,pc=Alex fps=120 1700000000\n')
+                        self.assertEqual(captured[-1], f'hopwatch_second,game=Finals,pc=Alex fps=120 {now}\n'.encode())
 
                         # Bad measurement rejected.
                         c.request("POST", "/api/ingest",
-                                  body=b'evil_metric,pc=Alex x=1 1700000000\n',
+                                  body=f'evil_metric,pc=Alex x=1 {now}\n'.encode(),
                                   headers={"Authorization": f"Token {tok}", "Content-Type": "text/plain"})
                         self.assertEqual(c.getresponse().status, 400)
 
                         # Bad token rejected.
                         c.request("POST", "/api/ingest",
-                                  body=b'hopwatch_second fps=100 1700000000\n',
+                                  body=f'hopwatch_second fps=100 {now}\n'.encode(),
                                   headers={"Authorization": "Token nope", "Content-Type": "text/plain"})
                         self.assertEqual(c.getresponse().status, 401)
                     c.close()
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+    def test_scoped_ingest_rejects_schema_timestamp_and_precision_bypasses(self):
+        now = 1_800_000_000
+        valid = f'hopwatch_second,pc=Spoofed,game=Finals,server=offline fps=120,pm_frames=1i {now}'.encode()
+        payload, points, series, field_keys = server._validated_ingest(valid, "Alex", scoped=True, now=now)
+        self.assertEqual(points, 1)
+        self.assertEqual(len(series), 1)
+        self.assertEqual(len(field_keys), 2)
+        self.assertIn(b",pc=Alex ", payload)
+
+        bad = [
+            f'hopwatch_second,game=Finals,attacker=value fps=120 {now}',
+            f'hopwatch_second,game=Finals arbitrary_field=1i {now}',
+            f'hopwatch_second,game=Finals fps=120 {now - server.MAX_SCOPED_PAST_SECONDS - 1}',
+        ]
+        for line in bad:
+            with self.assertRaises(server.BadRequest):
+                server._validated_ingest(line.encode(), "Alex", scoped=True, now=now)
+        with self.assertRaises(server.BadRequest):
+            server._validated_ingest(valid, "Alex", scoped=True, precision="ns", now=now)
+
+    def test_scoped_ingest_gate_limits_rate_and_concurrency(self):
+        gate = server._IngestGate()
+        self.assertEqual(gate.begin("friend", now=0), 0)
+        self.assertEqual(gate.begin("friend", now=0), 2)
+        gate.end("friend")
+        for _ in range(11):
+            self.assertEqual(gate.begin("friend", now=0), 0)
+            gate.end("friend")
+        self.assertEqual(gate.begin("friend", now=0), 2)
+        self.assertEqual(gate.begin("friend", now=2), 0)
+        gate.end("friend")
 
     def test_match_meta_filter_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:

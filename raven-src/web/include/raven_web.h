@@ -161,7 +161,9 @@ extern "C" {
 	/**
 	 * @brief Receives what the page sends with
 	 * `window.raven.postMessage(value)`: a string as it is, anything else
-	 * written as JSON.
+	 * written as JSON. The bridge exists only while a callback is registered.
+	 * Messages larger than 64 KiB as UTF-8, or messages above the bounded
+	 * queue and rate budgets, are dropped.
 	 */
 	typedef void (*RWebMessageCallback)(Rid view, const char* message, void* user_data);
 	RAVEN_WEB_API void Rweb_view_set_message_callback(Rid view, RWebMessageCallback callback, void* user_data);

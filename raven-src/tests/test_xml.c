@@ -336,6 +336,17 @@ static void test_components(void) {
 		Rwidget_destroy(root);
 	}
 
+	/* nested repetitions work normally below the document-wide expansion budget */
+	{
+		Rid root = widget_from("<VBox><Repeat Count=\"2\"><Repeat Count=\"3\"><Label/></Repeat></Repeat></VBox>");
+		CHECK(root != R_INVALID_ID && Rwidget_get_child_count(root) == 6);
+		Rwidget_destroy(root);
+	}
+	/* multiplicative repetitions stop at that shared budget */
+	EXPECT_ERRORS_BEGIN();
+	CHECK(widget_from("<VBox><Repeat Count=\"10000\"><Repeat Count=\"10000\"><Label/></Repeat></Repeat></VBox>") == R_INVALID_ID);
+	EXPECT_ERRORS_END(1);
+
 	/* outside of a declaration, braces are only braces */
 	{
 		Rid label = widget_from("<Label>int main() { return {0}; }</Label>");

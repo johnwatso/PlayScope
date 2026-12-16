@@ -47,9 +47,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/test-sensors.ps1
-          $tokens=$null; $errors=$null
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'installer/setup.ps1'),[ref]$tokens,[ref]$errors)
-          if ($errors.Count) { throw ($errors | Out-String) }
+          foreach ($script in 'installer/setup.ps1', 'scripts/verify-installer-signature.ps1') {
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script),[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
       - name: Check for undefined Python names
         run: pipx run --spec ruff==0.14.10 ruff check --select F821 web scripts
       - name: Test web UI

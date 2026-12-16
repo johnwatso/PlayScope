@@ -1904,10 +1904,12 @@ extern "C" {
 	 * get an error. raven_web.h shows pages with an installed browser of the
 	 * Chromium family on those systems.
 	 *
-	 * The page talks to the application with
+	 * After a message callback is registered, the page talks to the application with
 	 * `window.raven.postMessage(value)` (Rsystem_web_view_set_message_callback):
 	 * a string as it is, anything else written as JSON. Every page the view
-	 * shows can call it: check what arrives as you would any input.
+	 * shows can call it: check what arrives as you would any input. Messages
+	 * larger than 64 KiB as UTF-8, or messages above the bounded queue and
+	 * rate budgets, are dropped.
 	 *
 	 * Everything here is called from the UI thread; the callbacks come on it.
 	 *
@@ -1955,7 +1957,7 @@ extern "C" {
 	 * during this call.
 	 */
 	RAVEN_API void Rsystem_web_view_run_javascript(Rid view, const char* script, RSystemWebViewResultCallback callback, void* user_data);
-	/** @brief Receives what the page sends with `window.raven.postMessage(value)`. */
+	/** @brief Enables the bridge and receives what the page sends with `window.raven.postMessage(value)`; NULL disables it. */
 	typedef void (*RSystemWebViewMessageCallback)(Rid view, const char* message, void* user_data);
 	RAVEN_API void Rsystem_web_view_set_message_callback(Rid view, RSystemWebViewMessageCallback callback, void* user_data);
 	typedef void (*RSystemWebViewEventCallback)(Rid view, RSystemWebViewEvent event, void* user_data);

@@ -1,9 +1,9 @@
-// Optional live push to InfluxDB 2 (line protocol over HTTP or HTTPS). Off unless push.ini exists:
+// Optional live push to InfluxDB 2 (line protocol over HTTPS, or HTTP on this PC). Off unless push.ini exists:
 //   C:\ProgramData\Hopwatch\push.ini
-//     url=http://192.168.1.10:8086
+//     url=https://playscope.example.com/api/ingest
 //     org=home
 //     bucket=hopwatch
-//     token=<write-only token>
+//     token_dpapi=<DPAPI-protected write-only token>
 //     pc=<name shown in the dashboard; the Windows computer name if empty>
 // Re-read before every send, so edits apply without restarting. If the server can't be reached, rows wait
 // in push-queue.lp and go out later (Influx overwrites identical points, so a resend never duplicates).
@@ -13,7 +13,7 @@
 // The CSV files stay the record of truth; this never blocks the sampler.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/push.rs -o /tmp/push && /tmp/push
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,8 +37,209 @@ fn wait_for(since_last: Duration, every: Duration) -> Duration { every.saturatin
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config { pub secure: bool, pub host: String, pub port: u16, pub path: String, pub org: String, pub bucket: String, pub token: String, pub pc: String }
 
+impl Config {
+    /// Only the scoped upload endpoint can receive its token for recording lookups.
+    /// A dashboard link may point at a different host, and direct database keys stay private.
+    pub fn recording_origin(&self) -> Option<String> {
+        if self.path != "/api/ingest" || (!self.secure && !is_loopback_host(&self.host)) { return None }
+        let scheme = if self.secure { "https" } else { "http" };
+        Some(format!("{scheme}://{}:{}", self.host, self.port))
+    }
+}
+
+#[test]
+fn recording_credentials_are_bound_to_the_upload_origin() {
+    let cfg = parse_config("url=https://example.org/api/ingest\ntoken=test").unwrap();
+    assert_eq!(cfg.recording_origin().as_deref(), Some("https://example.org:443"));
+    assert_eq!(Config { path: String::new(), ..cfg.clone() }.recording_origin(), None);
+    assert_eq!(Config { secure: false, ..cfg }.recording_origin(), None);
+}
+
+pub const REMOTE_HTTP_ERROR: &str = "Use HTTPS for uploads to another computer. HTTP is only allowed for loopback addresses.";
+
+/// A name or literal address that can only be used for an HTTP connection back to this PC.
+pub fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn setting(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| name.trim() == key)
+        .map(|(_, value)| value.trim().to_string())
+}
+
+/// The protected token is tied to its destination, so changing the visible endpoint invalidates it.
+fn credential_scope(text: &str) -> Vec<u8> {
+    format!(
+        "PlayScope push credentials v1\n{}\n{}\n{}",
+        setting(text, "url").unwrap_or_default(),
+        setting(text, "org").unwrap_or_default(),
+        setting(text, "bucket").unwrap_or_default()
+    )
+    .into_bytes()
+}
+
+pub(crate) fn stored_token(text: &str) -> Option<String> {
+    if let Some(encoded) = setting(text, "token_dpapi") {
+        let protected = decode_hex(&encoded)?;
+        let clear = dpapi::unprotect(&protected, &credential_scope(text)).ok()?;
+        return String::from_utf8(clear).ok().filter(|token| !token.is_empty());
+    }
+    // Read old files only so startup can immediately replace them with DPAPI-protected storage.
+    setting(text, "token").filter(|token| !token.is_empty())
+}
+
+/// Replaces a legacy plaintext token while retaining the rest of the settings file.
+pub(crate) fn protect_legacy_token(text: &str) -> Result<Option<String>, String> {
+    if setting(text, "token_dpapi").is_some() {
+        return Ok(None);
+    }
+    let Some(token) = setting(text, "token").filter(|token| !token.is_empty()) else {
+        return Ok(None);
+    };
+    let protected = dpapi::protect(token.as_bytes(), &credential_scope(text))?;
+    let encoded = encode_hex(&protected);
+    let mut replaced = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if line.split_once('=').is_some_and(|(key, _)| key.trim() == "token") {
+            if !replaced {
+                lines.push(format!("token_dpapi={encoded}"));
+                replaced = true;
+            }
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    Ok(Some(lines.join("\r\n") + "\r\n"))
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let nibble = |byte| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    bytes
+        .chunks_exact(2)
+        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+        .collect()
+}
+
+#[cfg(windows)]
+mod dpapi {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
+        CRYPT_INTEGER_BLOB {
+            cbData: bytes.len() as u32,
+            pbData: bytes.as_ptr() as *mut u8,
+        }
+    }
+
+    fn output(result: i32, blob: CRYPT_INTEGER_BLOB, action: &str) -> Result<Vec<u8>, String> {
+        if result == 0 {
+            return Err(format!(
+                "Could not {action} the upload token: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(blob.pbData, blob.cbData as usize) }.to_vec();
+        unsafe { LocalFree(blob.pbData.cast()) };
+        Ok(bytes)
+    }
+
+    pub fn protect(clear: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let input = blob(clear);
+        let entropy = blob(entropy);
+        let entropy_pointer = if entropy.cbData == 0 {
+            std::ptr::null()
+        } else {
+            &entropy
+        };
+        let mut protected = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            CryptProtectData(
+                &input,
+                std::ptr::null(),
+                entropy_pointer,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut protected,
+            )
+        };
+        output(result, protected, "protect")
+    }
+
+    pub fn unprotect(protected: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let input = blob(protected);
+        let entropy = blob(entropy);
+        let entropy_pointer = if entropy.cbData == 0 {
+            std::ptr::null()
+        } else {
+            &entropy
+        };
+        let mut clear = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                entropy_pointer,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut clear,
+            )
+        };
+        output(result, clear, "read")
+    }
+}
+
+// The executable is Windows-only. This deterministic substitute keeps the pure source tests portable.
+#[cfg(not(windows))]
+mod dpapi {
+    pub fn protect(clear: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let mut protected = (entropy.len() as u32).to_le_bytes().to_vec();
+        protected.extend_from_slice(entropy);
+        protected.extend_from_slice(clear);
+        Ok(protected)
+    }
+
+    pub fn unprotect(protected: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        let length = protected
+            .get(..4)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| "invalid protected token".to_string())? as usize;
+        let end = 4usize
+            .checked_add(length)
+            .ok_or_else(|| "invalid protected token".to_string())?;
+        let saved_entropy = protected
+            .get(4..end)
+            .ok_or_else(|| "invalid protected token".to_string())?;
+        if saved_entropy != entropy {
+            return Err("protected token belongs to another destination".into());
+        }
+        Ok(protected[end..].to_vec())
+    }
+}
+
 pub fn parse_config(text: &str) -> Option<Config> {
-    let get = |k: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string());
+    let get = |key: &str| setting(text, key);
     if get("enabled").is_some_and(|v| v == "false" || v == "0") { return None }
     let url = get("url")?;
     let (secure, rest) = if let Some(r) = url.strip_prefix("https://") { (true, r) }
@@ -49,13 +250,20 @@ pub fn parse_config(text: &str) -> Option<Config> {
     let default_port = if secure { 443 } else { 80 };
     let (host, port) = match hp.rsplit_once(':') { Some((h, p)) => (h.to_string(), p.parse().ok().filter(|p| *p > 0)?), None => (hp.to_string(), default_port) };
     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) { return None }
-    let token = get("token").filter(|t| !t.is_empty())?;
+    if !secure && !is_loopback_host(&host) { return None }
+    let token = stored_token(text)?;
     let org = get("org").unwrap_or_default();
     let bucket = get("bucket").unwrap_or_default();
     // Direct InfluxDB URLs (no path) require org and bucket; proxied /api/ingest URLs don't need them.
     if path.is_empty() && (org.is_empty() || bucket.is_empty()) { return None }
     Some(Config { secure, host, port, path, org, bucket, token,
         pc: get("pc").filter(|p| !p.is_empty()).unwrap_or_else(computer_name) })
+}
+
+/// Configuration read from disk must have passed DPAPI; plaintext is accepted only for migration and form validation.
+pub fn parse_saved_config(text: &str) -> Option<Config> {
+    setting(text, "token_dpapi")?;
+    parse_config(text)
 }
 
 /// What this PC is called in the dashboard unless the user picks a name.
@@ -130,8 +338,9 @@ fn post(c: &Config, body: &str) -> Upload {
         #[cfg(not(all(windows, not(test))))]
         return Err((Failure::Retry, "HTTPS upload requires Windows WinHTTP".to_string()));
     }
+    if !is_loopback_host(&c.host) { return Err((Failure::Settings, REMOTE_HTTP_ERROR.into())) }
     let addr = (c.host.as_str(), c.port).to_socket_addrs().map_err(|e| (Failure::Retry, e.to_string()))?
-        .next().ok_or((Failure::Retry, "no address".to_string()))?;
+        .find(|addr| addr.ip().is_loopback()).ok_or((Failure::Settings, REMOTE_HTTP_ERROR.into()))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| (Failure::Retry, e.to_string()))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
@@ -186,7 +395,7 @@ impl Pusher {
     pub fn send(&self, line: Option<String>) { if let Some(l) = line { self.shared.rows.lock().unwrap().push(l) } }
     /// Before quitting: rows still waiting for the next upload go to the queue on disk and are sent next time.
     pub fn park(&self) {
-        match std::fs::read_to_string(self.data.join("push.ini")).ok().and_then(|t| parse_config(&t)) {
+        match std::fs::read_to_string(self.data.join("push.ini")).ok().and_then(|t| parse_saved_config(&t)) {
             Some(cfg) => {
                 if let Ok(queue) = queue_path(&self.shared, &self.data, &cfg) {
                     let _ = park_rows(&self.shared, &queue, &cfg.pc);
@@ -341,7 +550,7 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
         std::thread::sleep(wait_for(last_flush.elapsed(), every));
         if !due(last_flush.elapsed(), every, shared.rows.lock().unwrap().len()) { continue }
         last_flush = Instant::now();
-        let cfg = std::fs::read_to_string(&ini).ok().and_then(|t| parse_config(&t));
+        let cfg = std::fs::read_to_string(&ini).ok().and_then(|t| parse_saved_config(&t));
         let Some(cfg) = cfg else {
             shared.rows.lock().unwrap().clear(); // push is off: nothing to keep
             *state.lock().unwrap() = State::default();
@@ -401,20 +610,47 @@ mod tests {
 
     #[test]
     fn config() {
-        let c = parse_config("url=http://192.168.1.10:8086/\norg=home\nbucket=hopwatch\ntoken=abc==\n").unwrap();
-        assert_eq!((c.secure, c.host.as_str(), c.port, c.path.as_str(), c.token.as_str()), (false, "192.168.1.10", 8086, "", "abc=="));
+        let c = parse_config("url=https://192.168.1.10:8086/\norg=home\nbucket=hopwatch\ntoken=abc==\n").unwrap();
+        assert_eq!((c.secure, c.host.as_str(), c.port, c.path.as_str(), c.token.as_str()), (true, "192.168.1.10", 8086, "", "abc=="));
         assert_eq!(write_target(&c), "/api/v2/write?org=home&bucket=hopwatch&precision=s");
         let p = parse_config("url=https://playscope.example.com/api/ingest\ntoken=ps_abc\n").unwrap();
         assert_eq!((p.secure, p.host.as_str(), p.port, p.path.as_str()), (true, "playscope.example.com", 443, "/api/ingest"));
         assert_eq!(write_target(&p), "/api/ingest?precision=s");
+        for host in ["127.0.0.1", "127.42.0.1", "localhost", "LOCALHOST"] {
+            assert!(parse_config(&format!("url=http://{host}:8086\norg=a\nbucket=b\ntoken=t\n")).is_some(), "{host}");
+        }
+        for host in ["192.168.1.10", "server", "127.0.0.1.example"] {
+            assert!(parse_config(&format!("url=http://{host}:8086\norg=a\nbucket=b\ntoken=t\n")).is_none(), "{host}");
+        }
         assert!(parse_config("url=http://x:1\norg=a\nbucket=b\ntoken=t\nenabled=false").is_none());
         assert!(parse_config("url=ftp://x:1\norg=a\nbucket=b\ntoken=t").is_none());
         assert!(parse_config("org=a").is_none());
     }
 
     #[test]
+    fn plaintext_post_never_reaches_a_remote_address() {
+        let config = Config { secure: false, host: "192.0.2.1".into(), port: 8086, path: String::new(),
+            org: "home".into(), bucket: "hopwatch".into(), token: "secret".into(), pc: "PC".into() };
+        assert_eq!(post(&config, "telemetry"), Err((Failure::Settings, REMOTE_HTTP_ERROR.into())));
+    }
+
+    #[test]
+    fn protected_token_is_hidden_and_bound_to_the_destination() {
+        let legacy = "url=https://playscope.example.com/api/ingest\ntoken=secret-token\n";
+        let protected = protect_legacy_token(legacy).unwrap().unwrap();
+        assert!(protected.contains("token_dpapi=") && !protected.contains("secret-token"));
+        assert_eq!(stored_token(&protected).as_deref(), Some("secret-token"));
+        assert!(parse_saved_config(&protected).is_some());
+        assert!(parse_saved_config(legacy).is_none());
+        let redirected = protected.replace("playscope.example.com", "attacker.example.com");
+        assert!(stored_token(&redirected).is_none());
+        assert!(parse_config(&format!("{redirected}token=secret-token\n")).is_none());
+        assert!(stored_token("token_dpapi=€€").is_none());
+    }
+
+    #[test]
     fn pc_name_comes_from_settings_and_is_tagged_once_per_line() {
-        let base = "url=http://x:1\norg=a\nbucket=b\ntoken=t\n";
+        let base = "url=https://x:1\norg=a\nbucket=b\ntoken=t\n";
         assert_eq!(parse_config(&format!("{base}pc=Living room\n")).unwrap().pc, "Living room");
         assert_eq!(parse_config(&format!("{base}pc=\n")).unwrap().pc, computer_name());
         assert_eq!(with_pc("hopwatch_match,game=The\\ Finals fps=1 5", "Living room"), "hopwatch_match,pc=Living\\ room,game=The\\ Finals fps=1 5");
@@ -444,6 +680,11 @@ mod tests {
         dir
     }
 
+    fn save_config(path: &Path, text: &str) {
+        let protected = protect_legacy_token(text).unwrap().unwrap();
+        std::fs::write(path, protected).unwrap();
+    }
+
     #[test]
     fn every_second_is_kept_when_the_app_quits_during_a_stuck_upload() {
         // A server that accepts the connection and then never answers, as a stuck upload does.
@@ -451,7 +692,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || { let held: Vec<_> = listener.incoming().collect(); drop(held) });
         let dir = temp_dir("keep");
-        std::fs::write(dir.join("push.ini"), format!("url=http://127.0.0.1:{port}\norg=a\nbucket=b\ntoken=t\npc=Den\n")).unwrap();
+        save_config(&dir.join("push.ini"), &format!("url=http://127.0.0.1:{port}\norg=a\nbucket=b\ntoken=t\npc=Den\n"));
         let p = Pusher::start(dir.clone(), |_| {});
         for n in 0..BATCH as i64 { p.send(line("s", &[], &[("n", Some(F::I(n)))], n)) } // a full batch goes at once
         std::thread::sleep(Duration::from_millis(1500)); // now stuck sending it

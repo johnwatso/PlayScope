@@ -6,6 +6,9 @@ set -eu
 
 fail() { printf '\n%s\n' "$*" >&2; exit 1; }
 
+# The private half of this Ed25519 key is kept outside GitHub and signs both Windows and container releases.
+UPDATE_PUBLIC_KEY=${PLAYSCOPE_UPDATE_PUBLIC_KEY:-MCowBQYDK2VwAyEAAZ/Jsojsmi0xft13+x4pqOw2tJ+iOSRIXjLfMi8w3Dg=}
+
 # This computer's address on the network, or nothing if it can't tell.
 lan_address() {
   if command -v ip >/dev/null 2>&1; then
@@ -85,8 +88,15 @@ tmp.replace(path)' "$size" </dev/null || echo "Backup succeeded but its status c
 
 # All in one function, so that a download that stops halfway runs nothing.
 main() {
-  url=${PLAYSCOPE_COMPOSE_URL:-https://github.com/johnwatso/PlayScope/releases/latest/download/compose.yaml}
+  release_url=${PLAYSCOPE_RELEASE_URL:-https://github.com/johnwatso/PlayScope/releases/latest/download}
+  url=${PLAYSCOPE_COMPOSE_URL:-$release_url/compose.yaml}
+  manifest_url=${PLAYSCOPE_MANIFEST_URL:-$release_url/container-release.env}
+  signature_url=${PLAYSCOPE_MANIFEST_SIGNATURE_URL:-$manifest_url.sig}
+  verify_image=${PLAYSCOPE_VERIFY_IMAGE:-alpine/openssl@sha256:0000000000000000000000000000000000000000000000000000000000000000}
 
+  if ! printf '%s\n' "$verify_image" | grep -Eq '^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$'; then
+    fail "The signature verifier requires an immutable image digest."
+  fi
   command -v curl >/dev/null 2>&1 || fail "PlayScope needs curl. Install it, then run this again."
   command -v docker >/dev/null 2>&1 || fail "PlayScope needs Docker. Install it from https://docs.docker.com/get-docker/ then run this again."
   docker compose version >/dev/null 2>&1 || fail "PlayScope needs Docker Compose. Install it from https://docs.docker.com/compose/install/ then run this again."
@@ -115,14 +125,49 @@ https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-yo
   cd "$dir"
   echo "Installing PlayScope in $dir"
 
+  # Download everything before touching the installed configuration. The verifier is itself digest-pinned and sees
+  # only this temporary directory; a registry tag change or unsigned release therefore cannot choose what Docker runs.
+  verify_dir=$(mktemp -d "$PWD/.verify-release.XXXXXX") || fail "Couldn't make a temporary verification folder."
+  trap 'rm -rf "$verify_dir"' 0 HUP INT TERM
+  curl -fsSL "$url" -o "$verify_dir/compose.yaml" || fail "The Compose download failed. Check the internet connection, then run this again."
+  curl -fsSL "$manifest_url" -o "$verify_dir/container-release.env" || fail "The signed release manifest couldn't be downloaded, so nothing was changed."
+  curl -fsSL "$signature_url" -o "$verify_dir/container-release.env.sig" || fail "The release signature couldn't be downloaded, so nothing was changed."
+  printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "$UPDATE_PUBLIC_KEY" '-----END PUBLIC KEY-----' > "$verify_dir/public.pem"
+  if ! docker run --rm --network none --mount "type=bind,src=$verify_dir,dst=/verify,readonly" --tmpfs /work \
+       --entrypoint sh "$verify_image" -ec \
+       'openssl base64 -d -A -in /verify/container-release.env.sig -out /work/signature
+        openssl pkeyutl -verify -pubin -inkey /verify/public.pem -rawin -in /verify/container-release.env -sigfile /work/signature' \
+       >/dev/null 2>&1; then
+    fail "The release manifest signature is invalid, so the installed dashboard was left unchanged."
+  fi
+  expected=$(sed -n 's/^compose_sha256=//p' "$verify_dir/container-release.env")
+  count=$(grep -c '^compose_sha256=' "$verify_dir/container-release.env" || true)
+  actual=$(docker run --rm --network none --mount "type=bind,src=$verify_dir,dst=/verify,readonly" \
+    --entrypoint openssl "$verify_image" dgst -sha256 -r /verify/compose.yaml | sed 's/ .*//') ||
+    fail "The verified Compose checksum couldn't be calculated, so nothing was changed."
+  if [ "$count" != 1 ] || ! printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then count=0; fi
+  [ "$count" = 1 ] && [ "$actual" = "$expected" ] || fail "The Compose file doesn't match the signed release manifest, so the installed dashboard was left unchanged."
+  if [ -f .env ]; then
+    images=$(docker compose --env-file .env -f "$verify_dir/compose.yaml" config --images) ||
+      fail "The verified Compose file couldn't be read with the current .env, so nothing was changed."
+  else
+    images=$(docker compose -f "$verify_dir/compose.yaml" config --images) ||
+      fail "The verified Compose file couldn't be read with the current environment, so nothing was changed."
+  fi
+  if [ -z "$images" ] || printf '%s\n' "$images" | grep -Ev '@sha256:[0-9a-f]{64}$' >/dev/null; then
+    fail "Every container image must use an immutable name@sha256 digest. Remove mutable image overrides from .env or the shell, then run this again."
+  fi
+
   [ -z "$database" ] || back_up "$database"
 
-  curl -fsSL "$url" -o compose.yaml.new || { rm -f compose.yaml.new; fail "The download failed. Check the internet connection, then run this again."; }
+  mv "$verify_dir/compose.yaml" compose.yaml.new
   if [ -f compose.yaml ] && ! cmp -s compose.yaml compose.yaml.new; then
     cp compose.yaml compose.yaml.old
     echo "Replacing compose.yaml. The previous one is now compose.yaml.old."
   fi
   mv compose.yaml.new compose.yaml
+  rm -rf "$verify_dir"
+  trap - 0 HUP INT TERM
   # 0.6.0 turned automatic updates off with an empty COMPOSE_PROFILES. Keep them off.
   if [ -f .env ] && grep -q '^COMPOSE_PROFILES=[[:space:]]*$' .env && ! grep -q '^AUTO_UPDATE=' .env; then
     printf '\nAUTO_UPDATE=0\n' >> .env
@@ -143,10 +188,10 @@ If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again.
   echo
   echo "PlayScope is ready. Open http://${host:-localhost}:$port"
   if [ -n "$host" ] && [ "$host" != 127.0.0.1 ]; then
-    echo "If another device can't open it, allow ports $port and 8086 through this computer's firewall."
+    echo "If another device can't open it, allow port $port through this computer's firewall."
   fi
-  echo "Next, open that address on your gaming PC, go to PCs and follow the steps there."
-  echo "Sign-in is off by default. Keep the dashboard on your home network."
+  echo "For another PC, configure HTTPS with a certificate trusted by Windows. HTTP uploads work only on loopback."
+  echo "Set PUBLIC_PROXY=true and a dashboard password when using a reverse proxy. Keep the dashboard on your home network."
 }
 
 main
