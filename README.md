@@ -14,7 +14,7 @@ In a terminal on the server, run:
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
 ```
 
-It starts the dashboard and prints the address to open. There is nothing to configure. You can also [set it up without the script](docs/dashboard.md#without-the-install-script), for example in Portainer.
+It starts the dashboard and prints its local address. For a gaming PC on another machine, [set up an HTTPS reverse proxy and dashboard authentication](docs/dashboard.md#access-and-privacy) with a certificate Windows trusts. HTTP uploads work only on loopback. You can also [set it up without the script](docs/dashboard.md#without-the-install-script), for example in Portainer.
 
 **Keep it on your home network.** Sign-in is off by default. You can [require a dashboard password](docs/dashboard.md#access-and-privacy). Don’t forward its ports on your router or run it on a rented server without protection.
 
@@ -25,7 +25,7 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 
 1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. Before allowing administrator access, confirm Windows shows **Verified publisher: PlayScope**. Cancel if the publisher is unknown or different; never choose **Run anyway** for an unverified installer.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
-3. Open the dashboard in a browser on the same PC, go to **Settings → Upload tokens**, and create a token pinned to this PC’s name. Choose **Connect this PC** in the one-time result. PlayScope opens with everything filled in; choose **Save**.
+3. Open the dashboard using its HTTPS address in a browser on the gaming PC, go to **Settings → Upload tokens**, and create a token pinned to this PC’s name. Choose **Connect this PC** in the one-time result. PlayScope opens with everything filled in; choose **Save**.
 
 Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
 

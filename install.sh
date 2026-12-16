@@ -190,8 +190,8 @@ If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again.
   if [ -n "$host" ] && [ "$host" != 127.0.0.1 ]; then
     echo "If another device can't open it, allow port $port through this computer's firewall."
   fi
-  echo "Next, open that address on your gaming PC, go to PCs and follow the steps there."
-  echo "Sign-in is off by default. Keep the dashboard on your home network."
+  echo "For another PC, configure HTTPS with a certificate trusted by Windows. HTTP uploads work only on loopback."
+  echo "Set PUBLIC_PROXY=true and a dashboard password when using a reverse proxy. Keep the dashboard on your home network."
 }
 
 main

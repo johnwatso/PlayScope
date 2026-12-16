@@ -267,7 +267,9 @@ mkdir "$folder"
 cp scripts/playscope-0.6.0/compose.yaml "$folder/compose.yaml" # as it was released
 sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' \
   -e 's/^INFLUX_ADMIN_PASSWORD=.*/INFLUX_ADMIN_PASSWORD=old-password/' -e 's/^INFLUX_ADMIN_TOKEN=.*/INFLUX_ADMIN_TOKEN=old-token/' scripts/playscope-0.6.0/env.example > "$folder/.env"
-(cd "$folder" && docker compose up -d)
+# Let the historical .env select 0.6.0 instead of inheriting the candidate digest.
+(cd "$folder" && unset PLAYSCOPE_IMAGE && docker compose up -d &&
+  test "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q web)")" = ghcr.io/johnwatso/playscope-dashboard:0.6.0)
 ready
 legacy_connect=$(curl -fsS http://127.0.0.1:3060/api/connect)
 curl -fsS -H 'Authorization: Token old-token' "http://127.0.0.1:8086/api/v2/write?org=home&bucket=hopwatch&precision=s" \
