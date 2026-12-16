@@ -497,6 +497,9 @@ void Rsystem_web_view_set_message_callback(Rid id, RSystemWebViewMessageCallback
 	RVN_WIDGET_VOID(widget, id, R_WIDGET_SYSTEM_WEB_VIEW);
 	((rvn_system_web_view_t*)widget)->message_callback = callback;
 	((rvn_system_web_view_t*)widget)->message_user = user_data;
+	if (((rvn_system_web_view_t*)widget)->native && g_rvn.platform->web_view_set_message_enabled) {
+		g_rvn.platform->web_view_set_message_enabled(((rvn_system_web_view_t*)widget)->native, callback != NULL);
+	}
 }
 
 void Rsystem_web_view_set_event_callback(Rid id, RSystemWebViewEventCallback callback, void* user_data) {

@@ -163,11 +163,15 @@ test('theme changes update mounted chart colours without replacing data or zoom'
 test('servers worth attention come first and missing ping is not a penalty', () => {
   assert.ok(run('serverConcern({count:5,assessment:{priority:3},flag_reasons:[]}) > serverConcern({count:900,assessment:{priority:1},flag_reasons:["x"]})'));
 });
-test('the Connect link carries the settings the Windows app needs', () => {
-  const c = '{url:"",org:"my home",bucket:"hopwatch",token:"a+b/c=="}';
-  assert.equal(run(`connectLink(${c}, "192.168.1.10")`), 'playscope://connect?url=http%3A%2F%2F192.168.1.10%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
-  assert.ok(run(`connectLink(${c}, "x", "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
-  assert.ok(run(`connectLink({...${c}, url:"http://nas:9000"}, "x")`).includes('url=http%3A%2F%2Fnas%3A9000&'));
+test('the Connect link carries scoped proxy settings', () => {
+  const c = '{url:"http://nas:3060/api/ingest",org:"my home",bucket:"hopwatch",token:"a+b/c=="}';
+  assert.equal(run(`connectLink(${c})`), 'playscope://connect?url=http%3A%2F%2Fnas%3A3060%2Fapi%2Fingest&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
+  assert.ok(run(`connectLink(${c}, "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
+});
+test('the first install requires the authenticated publisher', () => {
+  const html = run('(() => { globalThis.location = {hostname:"nas",origin:"http://nas"}; state.connect = {}; return addPcSteps(); })()');
+  assert.ok(html.includes('<b>Verified publisher: PlayScope</b>'));
+  assert.ok(html.includes('never choose <b>Run anyway</b> for an unverified installer'));
 });
 test('the version is beside the name, with a link only when there is an update', () => {
   assert.equal(run('versionTag({version:"",update:null})'), '');
@@ -180,7 +184,7 @@ test('the Updates page only offers controls when the updater is there to act on 
   assert.ok(!page({ auto: false }).includes('checked'));
   assert.ok(page({ requested: true }).includes('disabled'));
   assert.ok(!page({ available: false }).includes('<button'));
-  assert.ok(page({ update: { version: '0.9.0', url: 'https://example.com' } }).includes('PLAYSCOPE_IMAGE'));
+  assert.ok(page({ update: { version: '0.9.0', url: 'https://example.com' } }).includes('signed container release'));
   assert.ok(page({ state: '<script>' }).includes('Not checked yet.'));
 });
 test('the artwork setting can only be changed when the server allows it', () => {

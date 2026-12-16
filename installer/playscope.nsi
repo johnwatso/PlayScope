@@ -10,6 +10,7 @@ Unicode true
 
 Name "PlayScope"
 Var Updating
+Var SetupDir
 OutFile "${OUT}"
 InstallDir "$PROGRAMFILES64\PlayScope"
 RequestExecutionLevel admin
@@ -22,6 +23,8 @@ VIAddVersionKey ProductVersion "${VERSION}"
 VIAddVersionKey LegalCopyright ""
 
 !define MUI_ABORTWARNING
+!define MUI_CUSTOMFUNCTION_ABORT CleanupOnAbort
+!define MUI_CUSTOMFUNCTION_UNABORT un.CleanupOnAbort
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_FINISHPAGE_RUN "$INSTDIR\playscope.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start PlayScope (it appears in the system tray)"
@@ -37,11 +40,62 @@ VIAddVersionKey LegalCopyright ""
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; Removes the private staging directory without recursively deleting anything unexpected.
+!macro CleanupSetup
+  ${If} $SetupDir != ""
+    Delete "$SetupDir\PawnIO_setup.exe"
+    Delete "$SetupDir\setup.ps1"
+    RMDir "$SetupDir"
+    StrCpy $SetupDir ""
+  ${EndIf}
+!macroend
+
+; Makes a fresh staging directory whose owner and DACL exclude the unelevated user token.
+; It is a direct child of Program Files, so an unelevated process cannot pre-create the path.
+!macro PrepareSetupFunction PREFIX
+Function ${PREFIX}PrepareSetup
+  InitPluginsDir
+  ${GetFileName} "$PLUGINSDIR" $1
+  StrCpy $SetupDir "$PROGRAMFILES64\PlayScope Installer $1"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "PLAYSCOPE_SETUP_DIR", w "$SetupDir") i.r0'
+  ${If} $0 == 0
+    StrCpy $SetupDir ""
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  nsExec::ExecToLog `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference='Stop';$$path=$$env:PLAYSCOPE_SETUP_DIR;if([IO.Directory]::Exists($$path) -or [IO.File]::Exists($$path)){exit 10};$$acl=New-Object Security.AccessControl.DirectorySecurity;$$acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NW;;;HI)');[IO.Directory]::CreateDirectory($$path,$$acl)|Out-Null"`
+  Pop $0
+  ${If} $0 != 0
+    StrCpy $SetupDir ""
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  ; Reject a reparse point even though the fresh path is beneath a protected parent.
+  System::Call 'kernel32::GetFileAttributesW(w "$SetupDir") i.r1'
+  IntOp $2 $1 & 0x400
+  ${If} $1 == -1
+  ${OrIf} $2 != 0
+    RMDir "$SetupDir"
+    StrCpy $SetupDir ""
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  ClearErrors
+  File "/oname=$SetupDir\setup.ps1" "setup.ps1"
+  ${If} ${Errors}
+    !insertmacro CleanupSetup
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  StrCpy $0 0
+FunctionEnd
+!macroend
+!insertmacro PrepareSetupFunction ""
+!insertmacro PrepareSetupFunction "un."
+
 ; Runs one action of setup.ps1 in 64-bit PowerShell and leaves its exit code in $0.
 !macro Setup ACTION
-  InitPluginsDir
-  File "/oname=$PLUGINSDIR\setup.ps1" "setup.ps1"
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\setup.ps1" ${ACTION} "$INSTDIR"'
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$SetupDir\setup.ps1" ${ACTION} "$INSTDIR"'
   Pop $0
 !macroend
 
@@ -148,6 +202,11 @@ Function .onInit
   ${EndIf}
   SetRegView 64
   SetShellVarContext all
+  Call PrepareSetup
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder." /SD IDOK
+    Abort
+  ${EndIf}
   ; Update in place, unless /D chose a folder.
   ReadRegStr $1 HKLM "${UNINSTALL}" InstallLocation
   ${If} $1 != ""
@@ -200,14 +259,32 @@ Function .onInit
 FunctionEnd
 
 Function .onInstSuccess
+  !insertmacro CleanupSetup
   ${If} $Updating == 1
     Exec '"$INSTDIR\playscope.exe"'
   ${EndIf}
 FunctionEnd
 
+Function .onInstFailed
+  !insertmacro CleanupSetup
+FunctionEnd
+
+Function CleanupOnAbort
+  !insertmacro CleanupSetup
+FunctionEnd
+
 Function un.onInit
   SetRegView 64
   SetShellVarContext all
+  Call un.PrepareSetup
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder." /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function un.CleanupOnAbort
+  !insertmacro CleanupSetup
 FunctionEnd
 
 ; Matches and settings in C:\ProgramData\Hopwatch are kept, and so is PawnIO, which other tools may use.
@@ -227,4 +304,5 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "Software\Classes\playscope"
   DeleteRegKey HKLM "${UNINSTALL}"
+  !insertmacro CleanupSetup
 SectionEnd

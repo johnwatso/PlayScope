@@ -316,6 +316,24 @@ pub fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(windows)]
+fn system_command(relative: &str) -> Option<Command> { crate::system::system32_file(relative).map(Command::new) }
+#[cfg(not(windows))]
+fn system_command(_: &str) -> Option<Command> { None }
+
+#[cfg(windows)]
+fn sensors_command(script: &Path, lhm: &Path, data: &Path) -> Option<Command> {
+    let mut command = system_command("WindowsPowerShell/v1.0/powershell.exe")?;
+    let system32 = crate::system::system32()?;
+    let program_files = crate::system::program_files().unwrap_or_default();
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script).arg("-Dir").arg(lhm).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string())
+        .arg("-System32").arg(system32).arg("-ProgramFiles").arg(program_files);
+    Some(command)
+}
+#[cfg(not(windows))]
+fn sensors_command(_: &Path, _: &Path, _: &Path) -> Option<Command> { None }
+
 /// The hardware details and graphics tuning right now, outside a match: the sensor script's "info" line and,
 /// when installed, the AMD helper's. Blocks for up to 45 s, so call it off the sampler thread.
 pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
@@ -329,11 +347,8 @@ pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, Strin
     let script = dir.join(SENSOR_SCRIPT);
     let sensors = script.is_file().then(|| {
         let sh = shared.clone();
-        spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script).arg("-Dir").arg(dir.join("lhm")).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
-            move |line| {
-                sensor_line(&mut sh.lock().unwrap(), line);
-            })
+        let mut command = sensors_command(&script, &dir.join("lhm"), data)?;
+        spawn_lines(&mut command, move |line| sensor_line(&mut sh.lock().unwrap(), line))
     }).flatten();
     let amd_exe = dir.join("playscope-amd.exe");
     let amd_info: Arc<Mutex<Shared>> = Default::default();
@@ -361,7 +376,9 @@ pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, Strin
 }
 
 pub fn stop_pm_session() {
-    let _ = hidden(Command::new("logman").args(["stop", PM_SESSION, "-ets"])).output();
+    if let Some(mut command) = system_command("logman.exe") {
+        let _ = hidden(command.args(["stop", PM_SESSION, "-ets"])).output();
+    }
 }
 
 /// Runs a child and feeds each stdout line to `f` on its own thread.
@@ -590,11 +607,8 @@ impl Session {
                 shared.lock().unwrap().info.insert("sensors_status".into(), "sensor script not installed".into());
                 None
             } else {
-                spawn_lines(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                    .arg(&script).arg("-Dir").arg(&lhm_dir).arg("-Data").arg(data).arg("-Parent").arg(std::process::id().to_string()),
-                    move |line| {
-                    sensor_line(&mut sh.lock().unwrap(), line);
-                })
+                sensors_command(&script, &lhm_dir, data)
+                    .and_then(|mut command| spawn_lines(&mut command, move |line| sensor_line(&mut sh.lock().unwrap(), line)))
             }
         };
         let nvml = nvml::Session::open();

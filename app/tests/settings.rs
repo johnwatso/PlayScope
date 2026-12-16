@@ -56,7 +56,11 @@ mod connection_tests {
     fn notices_a_bad_server_before_the_first_match_and_settings_that_work() {
         let dir=std::env::temp_dir().join(format!("playscope-push-{}",std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let save=|c: &push::Config| std::fs::write(dir.join("push.ini"),format!("url=http://127.0.0.1:{}\norg=test org\nbucket=hopwatch\ntoken=test-token\n",c.port)).unwrap();
+        let save=|c: &push::Config| {
+            let plain=format!("url=http://127.0.0.1:{}\norg=test org\nbucket=hopwatch\ntoken=test-token\n",c.port);
+            let protected=push::protect_legacy_token(&plain).unwrap().unwrap();
+            std::fs::write(dir.join("push.ini"),protected).unwrap();
+        };
         let (refuses,first)=response(401);
         save(&refuses);
         let pusher=push::Pusher::start(dir.clone(),|_| {});

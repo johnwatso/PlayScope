@@ -16,7 +16,6 @@ import tempfile
 import threading
 from pathlib import Path
 
-os.environ["CONNECT_BUTTON"] = "false"
 os.environ.setdefault("PLAYSCOPE_DATA_DIR", str(Path(tempfile.gettempdir()) / "playscope-dashboard-preview"))
 sys.path.insert(0, str(Path(__file__).parents[1] / "web"))
 import server

@@ -98,6 +98,26 @@ class Store:
                 last_used_at INTEGER,
                 revoked_at INTEGER
             );
+            CREATE TABLE IF NOT EXISTS ingest_usage (
+                token_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                points INTEGER NOT NULL DEFAULT 0,
+                suspended_until INTEGER,
+                PRIMARY KEY (token_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS ingest_series (
+                token_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                series_hash TEXT NOT NULL,
+                PRIMARY KEY (token_id, day, series_hash)
+            );
+            CREATE TABLE IF NOT EXISTS ingest_fields (
+                token_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                field_hash TEXT NOT NULL,
+                PRIMARY KEY (token_id, day, field_hash)
+            );
             """
         )
         conn.commit()
@@ -265,3 +285,91 @@ class Store:
             except (sqlite3.Error, OSError):
                 pass
             return {"id": r["id"], "label": r["label"], "pc": r["pc"]}
+
+    def reserve_ingest(self, token_id: str, byte_count: int, point_count: int, series_hashes: set[str], field_hashes: set[str], *,
+                       max_bytes: int, max_points: int, max_series: int, max_fields: int, now: int | None = None) -> dict | None:
+        """Atomically reserves a scoped token's daily write budget, or suspends it until the next UTC day."""
+        now = int(time.time()) if now is None else int(now)
+        day = now - now % 86400
+        until = day + 86400
+        with self._lock:
+            db = self._db()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                usage = db.execute(
+                    "SELECT bytes, points, suspended_until FROM ingest_usage WHERE token_id = ? AND day = ?",
+                    (str(token_id), day),
+                ).fetchone()
+                if usage and (usage["suspended_until"] or 0) > now:
+                    db.commit()
+                    return {"allowed": False, "retry_after": usage["suspended_until"] - now}
+                existing = {
+                    r["series_hash"] for r in db.execute(
+                        "SELECT series_hash FROM ingest_series WHERE token_id = ? AND day = ?",
+                        (str(token_id), day),
+                    )
+                }
+                existing_fields = {
+                    r["field_hash"] for r in db.execute(
+                        "SELECT field_hash FROM ingest_fields WHERE token_id = ? AND day = ?",
+                        (str(token_id), day),
+                    )
+                }
+                used_bytes = usage["bytes"] if usage else 0
+                used_points = usage["points"] if usage else 0
+                exceeds = (byte_count < 0 or point_count < 0 or used_bytes + byte_count > max_bytes
+                           or used_points + point_count > max_points
+                           or len(existing | set(series_hashes)) > max_series
+                           or len(existing_fields | set(field_hashes)) > max_fields)
+                if exceeds:
+                    db.execute(
+                        """INSERT INTO ingest_usage (token_id, day, bytes, points, suspended_until)
+                           VALUES (?, ?, ?, ?, ?)
+                           ON CONFLICT(token_id, day) DO UPDATE SET suspended_until = excluded.suspended_until""",
+                        (str(token_id), day, used_bytes, used_points, until),
+                    )
+                    db.commit()
+                    return {"allowed": False, "retry_after": until - now}
+                db.execute(
+                    """INSERT INTO ingest_usage (token_id, day, bytes, points)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(token_id, day) DO UPDATE SET
+                           bytes = bytes + excluded.bytes,
+                           points = points + excluded.points""",
+                    (str(token_id), day, int(byte_count), int(point_count)),
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO ingest_series (token_id, day, series_hash) VALUES (?, ?, ?)",
+                    ((str(token_id), day, value) for value in series_hashes),
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO ingest_fields (token_id, day, field_hash) VALUES (?, ?, ?)",
+                    ((str(token_id), day, value) for value in field_hashes),
+                )
+                # These rows are accounting state, not telemetry history; only the active and previous day are useful.
+                db.execute("DELETE FROM ingest_usage WHERE day < ?", (day - 86400,))
+                db.execute("DELETE FROM ingest_series WHERE day < ?", (day - 86400,))
+                db.execute("DELETE FROM ingest_fields WHERE day < ?", (day - 86400,))
+                db.commit()
+                return {"allowed": True, "retry_after": 0}
+            except (sqlite3.Error, OSError):
+                try:
+                    db.rollback()
+                except sqlite3.Error:
+                    pass
+                return None
+
+    def release_ingest(self, token_id: str, byte_count: int, point_count: int, *, now: int | None = None) -> None:
+        """Returns byte and point budget when the already-reserved backend write did not persist."""
+        now = int(time.time()) if now is None else int(now)
+        day = now - now % 86400
+        with self._lock:
+            try:
+                self._db().execute(
+                    """UPDATE ingest_usage SET bytes = MAX(0, bytes - ?), points = MAX(0, points - ?)
+                       WHERE token_id = ? AND day = ?""",
+                    (max(0, int(byte_count)), max(0, int(point_count)), str(token_id), day),
+                )
+                self._db().commit()
+            except (sqlite3.Error, OSError):
+                pass

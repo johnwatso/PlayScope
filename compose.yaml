@@ -4,7 +4,7 @@ name: playscope
 services:
   # Runs once: makes up the database's password and admin token, or takes yours from .env.
   secrets:
-    image: influxdb:2.7
+    image: ${INFLUXDB_IMAGE:-influxdb:2.7@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     restart: "no"
     environment:
       PASSWORD: ${INFLUX_ADMIN_PASSWORD:-}
@@ -23,19 +23,20 @@ services:
         keep password "$$PASSWORD"
         keep token "$$TOKEN"
   influxdb:
-    image: influxdb:2.7
+    image: ${INFLUXDB_IMAGE:-influxdb:2.7@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     restart: unless-stopped
     depends_on:
       secrets:
         condition: service_completed_successfully
     ports:
-      - "${INFLUX_BIND_ADDRESS:-0.0.0.0}:8086:8086"
+      - "${INFLUX_BIND_ADDRESS:-127.0.0.1}:8086:8086"
     environment:
       DOCKER_INFLUXDB_INIT_MODE: setup
       DOCKER_INFLUXDB_INIT_USERNAME: ${INFLUX_ADMIN_USER:-admin}
       DOCKER_INFLUXDB_INIT_PASSWORD_FILE: /secrets/password
       DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-home}
       DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-hopwatch}
+      DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUX_RETENTION:-8760h}
       DOCKER_INFLUXDB_INIT_ADMIN_TOKEN_FILE: /secrets/token
     volumes:
       - influx-data:/var/lib/influxdb2
@@ -47,9 +48,9 @@ services:
       timeout: 5s
       retries: 30
       start_period: 15s
-  # Runs once: creates a read-only token for the dashboard and a write-only one for the gaming PCs.
+  # Runs once: creates read and write tokens used only by the dashboard server.
   tokens:
-    image: influxdb:2.7
+    image: ${INFLUXDB_IMAGE:-influxdb:2.7@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     restart: "no"
     depends_on:
       influxdb:
@@ -58,15 +59,19 @@ services:
       INFLUX_HOST: http://influxdb:8086
       INFLUX_ORG: ${INFLUX_ORG:-home}
       BUCKET: ${INFLUX_BUCKET:-hopwatch}
+      INFLUX_RETENTION: ${INFLUX_RETENTION:-}
     volumes:
       - secrets:/secrets:ro
       - tokens:/tokens
     entrypoint: ["bash", "-euo", "pipefail", "-c"]
     command:
       - |
-        if [ -s /tokens/read ] && [ -s /tokens/write ]; then exit 0; fi
         export INFLUX_TOKEN="$$(cat /secrets/token)"
         bucket=$$(influx bucket list --name "$$BUCKET" --hide-headers | cut -f1)
+        if [ -n "$$INFLUX_RETENTION" ]; then
+          influx bucket update --id "$$bucket" --retention "$$INFLUX_RETENTION" >/dev/null
+        fi
+        if [ -s /tokens/read ] && [ -s /tokens/write ]; then exit 0; fi
         for kind in read write; do
           influx auth create --$$kind-bucket "$$bucket" --description "PlayScope $$kind" --json | sed -n 's/.*"token": "\(.*\)".*/\1/p' > /tokens/$$kind.new
           test -s /tokens/$$kind.new
@@ -75,7 +80,7 @@ services:
           mv /tokens/$$kind.new /tokens/$$kind
         done
   web:
-    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope-dashboard:latest}
+    image: ${PLAYSCOPE_IMAGE:-ghcr.io/johnwatso/playscope-dashboard@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     build: .
     restart: unless-stopped
     labels:
@@ -91,11 +96,12 @@ services:
       INFLUX_TOKEN_FILE: /tokens/read
       INFLUX_WRITE_TOKEN: ${INFLUX_WRITE_TOKEN:-}
       INFLUX_WRITE_TOKEN_FILE: /tokens/write
-      INFLUX_PUBLIC_URL: ${INFLUX_PUBLIC_URL:-}
-      CONNECT_BUTTON: ${CONNECT_BUTTON:-true}
       UPDATE_CHECK: ${UPDATE_CHECK:-true}
       GAME_ARTWORK: ${GAME_ARTWORK:-true}
       ALLOW_PUBLIC: ${ALLOW_PUBLIC:-false}
+      PUBLIC_PROXY: ${PUBLIC_PROXY:-false}
+      PROXY_AUTHENTICATED: ${PROXY_AUTHENTICATED:-false}
+      CLOUDFLARE_TUNNEL_ENABLED: ${CLOUDFLARE_TUNNEL_TOKEN:+true}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
       DASHBOARD_PASSWORD_FILE: ${DASHBOARD_PASSWORD_FILE:-}
       SESSION_GAP_MIN: ${SESSION_GAP_MIN:-45}
@@ -113,7 +119,7 @@ services:
   # To do without it, put AUTO_UPDATE=0 in .env.
   # It controls Docker, so it is kept apart from the dashboard: no ports, and nothing but Docker's own tools.
   updater:
-    image: docker:cli
+    image: ${PLAYSCOPE_UPDATER_IMAGE:-docker:cli@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     scale: ${AUTO_UPDATE:-1}
     restart: unless-stopped
     depends_on:
@@ -121,33 +127,69 @@ services:
         condition: service_healthy
     environment:
       PROJECT: ${COMPOSE_PROJECT_NAME}
+      MANIFEST_URL: ${PLAYSCOPE_UPDATE_MANIFEST_URL:-https://github.com/johnwatso/PlayScope/releases/latest/download/container-release.env}
+      PUBLIC_KEY: ${PLAYSCOPE_UPDATE_PUBLIC_KEY:-MCowBQYDK2VwAyEAAZ/Jsojsmi0xft13+x4pqOw2tJ+iOSRIXjLfMi8w3Dg=}
+      VERIFY_IMAGE: ${PLAYSCOPE_VERIFY_IMAGE:-alpine/openssl@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/project:ro
       - web-cache:/data # where the dashboard leaves its update settings
+      - update-verify:/verify
     entrypoint: ["sh", "-c"]
     command:
       - |
         trap 'exit 0' TERM
         cd /project
         compose() { docker compose -p "$$PROJECT" "$$@"; }
-        start() { compose up -d --no-build --no-deps --wait web; }
+        start() { PLAYSCOPE_IMAGE="$$1" compose up -d --no-build --no-deps --wait web; }
         say() { echo "$$2"; echo "$$1 $$(date +%s)" > /data/updater-status; }
+        verified_image() {
+          verify=/verify/run-$$$$
+          rm -rf "$$verify"
+          mkdir -m 700 "$$verify"
+          if ! wget -q -O "$$verify/manifest" "$$MANIFEST_URL" ||
+             ! wget -q -O "$$verify/signature.b64" "$$MANIFEST_URL.sig" ||
+             ! base64 -d "$$verify/signature.b64" > "$$verify/signature"; then
+            rm -rf "$$verify"
+            return 1
+          fi
+          printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "$$PUBLIC_KEY" '-----END PUBLIC KEY-----' > "$$verify/public.pem"
+          volume=$$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/verify"}}{{.Name}}{{end}}{{end}}' "$$HOSTNAME")
+          if ! printf '%s\n' "$$volume" | grep -Eq '^[a-zA-Z0-9_.-]+$$' ||
+             ! docker run --rm --network none --mount "type=volume,src=$$volume,dst=/verify,readonly" --entrypoint openssl "$$VERIFY_IMAGE" \
+               pkeyutl -verify -pubin -inkey "$$verify/public.pem" -rawin -in "$$verify/manifest" -sigfile "$$verify/signature" >/dev/null 2>&1; then
+            rm -rf "$$verify"
+            return 1
+          fi
+          image=$$(sed -n 's/^web_image=//p' "$$verify/manifest")
+          count=$$(grep -c '^web_image=' "$$verify/manifest" || true)
+          rm -rf "$$verify"
+          [ "$$count" = 1 ] && printf '%s\n' "$$image" | grep -Eq '^ghcr\.io/johnwatso/playscope-dashboard@sha256:[0-9a-f]{64}$$' || return 1
+          printf '%s\n' "$$image"
+        }
         bad=
         update() {
           say checking "Checking for a new version."
           web=$$(compose ps -aq web)
           old=$$(docker inspect -f '{{.Image}}' "$$web")
-          name=$$(docker inspect -f '{{.Config.Image}}' "$$web")
-          if ! compose pull -q web; then
-            say offline "Couldn't download; trying again tomorrow."
-          elif new=$$(docker image inspect -f '{{.Id}}' "$$name") && [ "$$new" = "$$bad" ]; then
-            docker tag "$$old" "$$name"
+          rollback="playscope-rollback-$$PROJECT:previous"
+          if ! name=$$(verified_image); then
+            say failed "The release manifest was missing or had an invalid signature; the installed version was kept."
+          elif ! docker pull -q "$$name"; then
+            say offline "Couldn't download the signed version; trying again tomorrow."
+          elif ! new=$$(docker image inspect -f '{{.Id}}' "$$name"); then
+            say failed "The signed image couldn't be inspected; the installed version was kept."
+          elif [ "$$new" = "$$bad" ]; then
             say waiting "Still the version that didn't start; waiting for a newer one."
-          elif start; then
+          elif [ "$$new" = "$$old" ]; then
+            say current "Already up to date."
+          elif docker tag "$$old" "$$rollback" && start "$$name"; then
+            docker image rm "$$rollback" >/dev/null 2>&1 || true
             docker image prune -f --filter label=org.opencontainers.image.title=PlayScope >/dev/null
-            if [ "$$new" = "$$old" ]; then say current "Already up to date."; else say updated "Installed a new version."; fi
-          elif [ "$$new" != "$$old" ] && docker tag "$$old" "$$name" && start; then
+            say updated "Installed a new version."
+          elif [ "$$new" != "$$old" ] && start "$$rollback"; then
             bad=$$new
             say reverted "The new version didn't start, so the previous one is back."
           else
@@ -177,7 +219,7 @@ services:
   # Optional Cloudflare Tunnel for HTTPS access and friend uploads without opening router ports.
   # Set CLOUDFLARE_TUNNEL_TOKEN in .env and run: docker compose --profile tunnel up -d
   tunnel:
-    image: cloudflare/cloudflared:latest
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared@sha256:0000000000000000000000000000000000000000000000000000000000000000}
     profiles: ["tunnel"]
     restart: unless-stopped
     command: tunnel --no-autoupdate run
@@ -192,3 +234,4 @@ volumes:
   influx-config:
   tokens:
   web-cache:
+  update-verify:

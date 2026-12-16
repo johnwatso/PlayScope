@@ -28,6 +28,12 @@ static struct {
 	rw_mutex_t* mutex;
 	rw_incoming_t* first;
 	rw_incoming_t* last;
+	/** Page messages currently waiting for the UI thread. */
+	unsigned page_message_count;
+	size_t page_message_bytes;
+	/** Page messages admitted in the current one-second window. */
+	double page_message_window;
+	unsigned page_message_rate;
 	/** A task is on its way to the UI thread. */
 	int posted;
 	int next_id;
@@ -52,12 +58,19 @@ static void rw_incoming_free(rw_incoming_t* incoming) {
 /* UI thread: gives the views what the browser said since the last time. */
 static void rw_drain(void* unused) {
 	rw_incoming_t* list;
+	rw_incoming_t* waiting;
 	(void)unused;
 	/* (stopped since the task was posted) */
 	if (!g_rw.mutex) return;
 	rw_mutex_lock(g_rw.mutex);
 	list = g_rw.first;
 	g_rw.first = g_rw.last = NULL;
+	for (waiting = list; waiting; waiting = waiting->next) {
+		if (!waiting->page_message) continue;
+		if (g_rw.page_message_count) g_rw.page_message_count--;
+		if (g_rw.page_message_bytes >= waiting->size) g_rw.page_message_bytes -= waiting->size;
+		else g_rw.page_message_bytes = 0;
+	}
 	g_rw.posted = 0;
 	rw_mutex_unlock(g_rw.mutex);
 	while (list) {
@@ -67,6 +80,54 @@ static void rw_drain(void* unused) {
 		rw_incoming_free(list);
 		list = next;
 	}
+}
+
+static int rw_has_text(const char* text, size_t size, const char* wanted) {
+	size_t length = strlen(wanted), i;
+	if (length > size) return 0;
+	for (i = 0; i + length <= size; i++) {
+		if (memcmp(text + i, wanted, length) == 0) return 1;
+	}
+	return 0;
+}
+
+/* The browser writes these fixed protocol names before the attacker-controlled payload. */
+static int rw_is_page_message(const char* text, size_t size) {
+	static const char method[] = "{\"method\":\"Runtime.bindingCalled\",";
+	size_t head = size < 512 ? size : 512;
+	return size >= sizeof(method) - 1 && memcmp(text, method, sizeof(method) - 1) == 0 &&
+		rw_has_text(text, head, "\"name\":\"ravenPostMessage\"");
+}
+
+/* Reading thread: reserves queue space before the protocol message is copied. */
+static int rw_page_message_admit(size_t size) {
+	double now;
+	int admitted = 0;
+	if (size > RW_PAGE_MESSAGE_WIRE_MAX) return 0;
+	rw_mutex_lock(g_rw.mutex);
+	now = Rget_time();
+	if (g_rw.page_message_window == 0.0 || now < g_rw.page_message_window || now - g_rw.page_message_window >= 1.0) {
+		g_rw.page_message_window = now;
+		g_rw.page_message_rate = 0;
+	}
+	if (g_rw.page_message_rate < RW_PAGE_MESSAGE_RATE &&
+		g_rw.page_message_count < RW_PAGE_MESSAGE_QUEUE_MAX &&
+		size <= RW_PAGE_MESSAGE_QUEUE_BYTES - g_rw.page_message_bytes) {
+		g_rw.page_message_rate++;
+		g_rw.page_message_count++;
+		g_rw.page_message_bytes += size;
+		admitted = 1;
+	}
+	rw_mutex_unlock(g_rw.mutex);
+	return admitted;
+}
+
+static void rw_page_message_unreserve(size_t size) {
+	rw_mutex_lock(g_rw.mutex);
+	if (g_rw.page_message_count) g_rw.page_message_count--;
+	if (g_rw.page_message_bytes >= size) g_rw.page_message_bytes -= size;
+	else g_rw.page_message_bytes = 0;
+	rw_mutex_unlock(g_rw.mutex);
 }
 
 /* Reading thread. */
@@ -102,13 +163,21 @@ static void rw_hand_over(rw_incoming_t* incoming) {
 /* Reading thread: one message of the browser. The text is ours to change. */
 static void rw_reader_message(char* text, size_t size) {
 	static const char frame[] = "\"method\":\"Page.screencastFrame\"";
-	rw_incoming_t* incoming = (rw_incoming_t*)rw_alloc(sizeof(rw_incoming_t));
+	rw_incoming_t* incoming;
 	size_t head = size < 80 ? size : 80, i;
 	int is_frame = 0;
+	int page_message;
 
-	if (!incoming) return;
-	memset(incoming, 0, sizeof(*incoming));
 	for (i = 0; i + sizeof(frame) - 1 <= head && !is_frame; i++) is_frame = memcmp(text + i, frame, sizeof(frame) - 1) == 0;
+	page_message = !is_frame && rw_is_page_message(text, size);
+	if (page_message && !rw_page_message_admit(size)) return;
+	incoming = (rw_incoming_t*)rw_alloc(sizeof(rw_incoming_t));
+	if (!incoming) {
+		if (page_message) rw_page_message_unreserve(size);
+		return;
+	}
+	memset(incoming, 0, sizeof(*incoming));
+	incoming->page_message = page_message;
 	if (is_frame) {
 		rw_json_document_t document;
 		if (rw_json_parse(&document, text, size)) {
@@ -136,6 +205,7 @@ static void rw_reader_message(char* text, size_t size) {
 	} else {
 		incoming->message = (char*)rw_alloc(size + 1);
 		if (!incoming->message) {
+			if (page_message) rw_page_message_unreserve(size);
 			rw_free(incoming);
 			return;
 		}
@@ -150,6 +220,7 @@ static void rw_reader_main(void* unused) {
 	char* buffer = NULL;
 	size_t length = 0, capacity = 0;
 	rw_incoming_t* closed;
+	int discarding_page_message = 0;
 	(void)unused;
 
 	for (;;) {
@@ -166,6 +237,17 @@ static void rw_reader_main(void* unused) {
 		got = rw_process_read(g_rw.process, buffer + length, capacity - length);
 		if (got <= 0) break;
 		length += (size_t)got;
+		if (discarding_page_message) {
+			end = (char*)memchr(buffer, 0, length);
+			if (!end) {
+				length = 0;
+				continue;
+			}
+			memmove(buffer, end + 1, length - (size_t)(end - buffer) - 1);
+			length -= (size_t)(end - buffer) + 1;
+			discarding_page_message = 0;
+			scanned = 0;
+		}
 		/* the messages that are complete now */
 		while ((end = (char*)memchr(buffer + scanned, 0, length - scanned)) != NULL) {
 			size_t size = (size_t)(end - buffer);
@@ -173,6 +255,11 @@ static void rw_reader_main(void* unused) {
 			memmove(buffer, end + 1, length - size - 1);
 			length -= size + 1;
 			scanned = 0;
+		}
+		/* Do not let a raw call to the binding grow the reader buffer without bound. */
+		if (length > RW_PAGE_MESSAGE_WIRE_MAX && rw_is_page_message(buffer, length)) {
+			length = 0;
+			discarding_page_message = 1;
 		}
 	}
 	rw_free(buffer);
@@ -439,6 +526,10 @@ void rw_browser_stop(void) {
 	list = g_rw.first;
 	g_rw.first = g_rw.last = NULL;
 	g_rw.posted = 0;
+	g_rw.page_message_count = 0;
+	g_rw.page_message_bytes = 0;
+	g_rw.page_message_window = 0.0;
+	g_rw.page_message_rate = 0;
 	while (list) {
 		rw_incoming_t* next = list->next;
 		rw_incoming_free(list);

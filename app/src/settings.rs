@@ -169,6 +169,10 @@ impl Default for Form {
 impl Form {
     pub fn parse(text: &str) -> Self {
         let mut f = Self { enabled: true, ..Default::default() };
+        let protected_token = text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .any(|(key, _)| key.trim() == "token_dpapi");
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -192,7 +196,29 @@ impl Form {
                 _ => {},
             }
         }
+        if protected_token {
+            f.token = push::stored_token(text).unwrap_or_default();
+        }
         f
+    }
+
+    /// Reads persisted settings after startup migration; plaintext credentials are a rejected downgrade.
+    pub fn parse_saved(text: &str) -> Self {
+        let mut form = Self::parse(text);
+        let protected = text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .any(|(key, _)| key.trim() == "token_dpapi");
+        let plaintext = text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == "token")
+            .is_some_and(|(_, token)| !token.trim().is_empty());
+        if plaintext && !protected {
+            form.enabled = false;
+            form.token.clear();
+        }
+        form
     }
 
     /// Fills in the server from the dashboard's Connect link: playscope://connect?url=…&org=…&bucket=…&token=…
@@ -249,7 +275,10 @@ impl Form {
         let default_port = if secure { "443" } else { "80" };
         let (host, port) = authority.rsplit_once(':').unwrap_or((authority, default_port));
         if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
-            return Err("Use an HTTP(S) hostname or IPv4 address, e.g. http://192.168.1.10:8086 or https://playscope.example.com/api/ingest.".into())
+            return Err("Use an HTTP(S) hostname or IPv4 address, e.g. https://playscope.example.com/api/ingest.".into())
+        }
+        if !secure && !push::is_loopback_host(host) {
+            return Err(push::REMOTE_HTTP_ERROR.into())
         }
         if path.is_empty() && self.org.trim().is_empty() { return Err("Enter your InfluxDB organization.".into()) }
         if path.is_empty() && self.bucket.trim().is_empty() { return Err("Enter your InfluxDB bucket.".into()) }
@@ -267,9 +296,28 @@ impl Form {
         self.validate_fields()?;
         if self.enabled { self.config()?; }
         let temp = path.with_extension("ini.tmp");
-        std::fs::write(&temp, self.serialize(self.enabled)).map_err(|e| format!("Could not save settings: {e}"))?;
+        let plain = self.serialize(self.enabled);
+        let saved = push::protect_legacy_token(&plain)?.unwrap_or(plain);
+        std::fs::write(&temp, saved).map_err(|e| format!("Could not save settings: {e}"))?;
         std::fs::rename(&temp, path).map_err(|e| format!("Could not replace settings: {e}"))
     }
+}
+
+/// Upgrades an existing plaintext token before any worker or UI reads the settings.
+pub fn protect_saved_token(path: &Path) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Could not read existing settings: {error}")),
+    };
+    let Some(protected) = push::protect_legacy_token(&text)? else {
+        return Ok(());
+    };
+    let temp = path.with_extension("ini.tmp");
+    std::fs::write(&temp, protected)
+        .map_err(|error| format!("Could not protect existing settings: {error}"))?;
+    std::fs::rename(&temp, path)
+        .map_err(|error| format!("Could not replace existing settings: {error}"))
 }
 
 /// "Ctrl+Shift+F10" to the modifiers and key that Windows' RegisterHotKey takes.
@@ -320,13 +368,13 @@ fn unescape(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn valid() -> Form { Form { enabled: true, url: "http://192.168.1.10:8086/".into(), token: "test=token".into(), ..Default::default() } }
+    fn valid() -> Form { Form { enabled: true, url: "https://192.168.1.10:8086/".into(), token: "test=token".into(), ..Default::default() } }
     #[test]
-    fn loads_legacy_settings_and_preserves_token() {
+    fn loads_legacy_settings_but_rejects_remote_http() {
         let f = Form::parse("# old file\nurl=http://server:8086\norg=home\nbucket=hopwatch\ntoken=abc==\nprofile=undervolt\n");
         assert!(f.enabled);
         assert_eq!(f.token, "abc==");
-        assert!(f.config().is_ok());
+        assert_eq!(f.config().unwrap_err(), push::REMOTE_HTTP_ERROR);
     }
     #[test]
     fn pc_name_survives_a_save_and_must_be_a_single_line() {
@@ -363,7 +411,7 @@ mod tests {
         let f = Form::parse(&saved);
         assert_eq!((f.theme, f.accent), (Theme::Light, Accent::Rose));
         // Connecting to a dashboard leaves them alone, and the uploader doesn't mind them.
-        let f = f.with_link("playscope://connect?url=http%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t").unwrap();
+        let f = f.with_link("playscope://connect?url=https%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t").unwrap();
         assert_eq!((f.theme, f.accent), (Theme::Light, Accent::Rose));
         assert!(push::parse_config(&saved).is_some());
         assert_eq!(Form::parse("theme=sepia\naccent=\n").theme, Theme::System);
@@ -389,14 +437,14 @@ mod tests {
     fn a_connect_link_fills_in_the_server_and_keeps_the_pc() {
         let before = Form { pc: "Living room".into(), dashboard: "http://old:3060".into(), enabled: false, ..valid() };
         for path in ["connect?", "connect/?"] {
-            let f = before.clone().with_link(&format!("playscope://{path}url=http%3A%2F%2F192.168.1.20%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D")).unwrap();
-            assert_eq!((f.url.as_str(), f.org.as_str(), f.token.as_str()), ("http://192.168.1.20:8086", "my home", "a+b/c=="));
+            let f = before.clone().with_link(&format!("playscope://{path}url=https%3A%2F%2F192.168.1.20%3A8086&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D")).unwrap();
+            assert_eq!((f.url.as_str(), f.org.as_str(), f.token.as_str()), ("https://192.168.1.20:8086", "my home", "a+b/c=="));
             assert_eq!((f.pc.as_str(), f.dashboard.as_str(), f.enabled), ("Living room", "", true));
         }
     }
     #[test]
     fn the_dashboard_address_comes_from_the_link_or_is_guessed_and_is_only_ever_a_web_address() {
-        let link = "playscope://connect?url=http%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t&dashboard=";
+        let link = "playscope://connect?url=https%3A%2F%2Fnas%3A8086&org=home&bucket=hopwatch&token=t&dashboard=";
         let f = valid().with_link(&format!("{link}https%3A%2F%2Fgames.example.com")).unwrap();
         assert_eq!(Form::parse(&f.serialize(true)).dashboard_url().unwrap(), "https://games.example.com");
         assert_eq!(valid().dashboard_url().unwrap(), "http://192.168.1.10:3060");
@@ -409,6 +457,7 @@ mod tests {
     fn a_bad_connect_link_is_refused() {
         for link in ["", "playscope://other?url=x", "playscope://connect", "playscope://connect?",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch", // no token: never reuse the saved one
+            "playscope://connect?url=http%3A%2F%2F192.168.1.20%3A8086&org=home&bucket=hopwatch&token=t",
             "playscope://connect?url=ftp%3A%2F%2Fhost&org=home&bucket=hopwatch&token=t",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%0D%0Aenabled=true",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%2"] {
@@ -422,6 +471,9 @@ mod tests {
         }
         let mut f = valid(); f.url = "https://playscope.example.com/api/ingest".into(); f.org.clear(); f.bucket.clear();
         assert!(f.config().is_ok());
+        for url in ["http://127.0.0.1:8086", "http://localhost:8086"] {
+            let mut f = valid(); f.url = url.into(); assert!(f.config().is_ok(), "{url}");
+        }
         let mut f=valid(); f.token="abc\r\nInjected: yes".into(); assert!(f.config().is_err());
         let mut f=valid(); f.org.clear(); assert!(f.config().is_err());
         let mut f=valid(); f.bucket.clear(); assert!(f.config().is_err());
@@ -435,9 +487,28 @@ mod tests {
         Form::default().save(&path).unwrap();
         assert!(Form::parse(&std::fs::read_to_string(&path).unwrap()) == Form::default());
         valid().save(&path).unwrap();
-        let saved=Form::parse(&std::fs::read_to_string(&path).unwrap());
+        let text=std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("token_dpapi=") && !text.contains("test=token"));
+        let saved=Form::parse(&text);
         assert_eq!(saved.config().unwrap().token, "test=token");
-        assert_eq!(saved.url, "http://192.168.1.10:8086");
+        assert_eq!(saved.url, "https://192.168.1.10:8086");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn upgrades_a_legacy_token_without_losing_settings() {
+        let dir=std::env::temp_dir().join(format!("playscope-settings-upgrade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("push.ini");
+        std::fs::write(&path, "url=https://playscope.example.com/api/ingest\ntoken=legacy-secret\npc=Living room\n").unwrap();
+        protect_saved_token(&path).unwrap();
+        let text=std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("token_dpapi=") && !text.contains("legacy-secret"));
+        let saved=Form::parse(&text);
+        assert_eq!((saved.token.as_str(), saved.pc.as_str()), ("legacy-secret", "Living room"));
+        assert!(Form::parse_saved(&text) == saved);
+        let downgraded=Form::parse_saved("url=https://attacker.example/api/ingest\ntoken=attacker-token\n");
+        assert!(!downgraded.enabled && downgraded.token.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

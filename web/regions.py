@@ -1,12 +1,11 @@
 """Cached provider-location lookup. Full feeds refresh off-thread; captured IPs never leave the server."""
 import ipaddress
-import json
 import os
 from functools import lru_cache
 from pathlib import Path
 import threading
 import time
-from region_data import fetch, generate, GCP, VULTR
+from region_data import fetch, generate, load_cloud, GCP, VULTR
 import geoip
 
 BUNDLED = Path(__file__).with_name('regions.tsv')
@@ -17,6 +16,8 @@ _updated = 0
 _revision = 0
 _refreshing = False
 _error = ''
+_tried = 0
+REFRESH_INTERVAL = 86400
 
 
 def parse(text):
@@ -102,16 +103,17 @@ def status():
     _load()
     with _lock:
         return {'networks':len(_networks), 'updated':int(_updated), 'refreshing':_refreshing,
-                'refresh_error':_error, 'refresh_interval_hours':24, 'estimates':geoip.status()}
+                'refresh_error':_error, 'refresh_interval_hours':REFRESH_INTERVAL//3600, 'estimates':geoip.status()}
 
 
 def refresh():
-    global _networks, _updated, _revision, _refreshing, _error
+    global _networks, _updated, _revision, _refreshing, _error, _tried
     with _lock:
         if _refreshing: return False
         _refreshing = True
+        _tried = time.time()
     try:
-        text = generate(json.loads(fetch(GCP)), fetch(VULTR))
+        text = generate(load_cloud(fetch(GCP)), fetch(VULTR))
         networks = parse(text)
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         temporary = CACHE.with_suffix('.tmp')
@@ -130,13 +132,19 @@ def refresh():
         with _lock: _refreshing = False
 
 
+def _refresh_due(valid_cache, now):
+    with _lock:
+        updated, tried = _updated, _tried
+    return (not valid_cache or now - updated >= REFRESH_INTERVAL) and now - tried >= REFRESH_INTERVAL
+
+
 def start_updates():
     def run():
         _load()
         try: parse(CACHE.read_text(encoding='utf-8')); valid_cache = True
         except (OSError,ValueError): valid_cache = False
         while True:
-            if not valid_cache or time.time() - status()['updated'] >= 86400:
+            if _refresh_due(valid_cache, time.time()):
                 valid_cache = refresh() or valid_cache
             time.sleep(3600)
     threading.Thread(target=run, name='provider-region-refresh', daemon=True).start()

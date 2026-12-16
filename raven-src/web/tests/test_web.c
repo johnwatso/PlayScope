@@ -271,6 +271,14 @@ static void test_with_browser(void) {
 	CHECK(Rweb_view_is_ready(view));
 	CHECK_STR(Rweb_view_get_error(view), "");
 
+	/* Raw binding calls cannot bypass the native size limit; the next ordinary message still arrives. */
+	g_messages = 0;
+	Rweb_view_run_javascript(view,
+		"window.ravenPostMessage('x'.repeat(70000)); window.raven.postMessage('after limit')", NULL, NULL);
+	CHECK(pump(&g_messages, 1, 10.0));
+	CHECK(g_messages == 1);
+	CHECK_STR(g_message, "after limit");
+
 	/* its title arrives */
 	pump(&g_events[R_WEB_EVENT_TITLE - R_WEB_EVENT_NAVIGATED], 1, 10.0);
 	{
@@ -421,8 +429,11 @@ static void test_with_browser(void) {
 		Rid other = Rweb_view_create();
 		Rwidget_add_child(box, other);
 		g_script_calls = 0;
-		Rweb_view_run_javascript(other, "'second'", on_script, NULL);
+		Rweb_view_run_javascript(other, "typeof window.raven", on_script, NULL);
 		CHECK(pump(&g_script_calls, 1, 15.0));
+		CHECK_STR(g_script_result, "\"undefined\"");
+		Rweb_view_run_javascript(other, "'second'", on_script, NULL);
+		CHECK(pump(&g_script_calls, 2, 15.0));
 		CHECK_STR(g_script_result, "\"second\"");
 		Rwidget_destroy(other);
 		Rdraw_frame();

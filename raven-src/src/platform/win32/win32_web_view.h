@@ -21,6 +21,7 @@ void  rvn_wv2_load_html(rvn_pweb_view_t* view, const char* html, const char* bas
 void  rvn_wv2_command(rvn_pweb_view_t* view, rvn_pweb_command_t command);
 int   rvn_wv2_can(rvn_pweb_view_t* view, rvn_pweb_command_t command);
 void  rvn_wv2_run_javascript(rvn_pweb_view_t* view, const char* script, uint64_t request);
+void  rvn_wv2_set_message_enabled(rvn_pweb_view_t* view, int enabled);
 void  rvn_wv2_focus(rvn_pweb_view_t* view, int focused);
 void* rvn_wv2_native(rvn_pweb_view_t* view);
 /** Frees what is left (the environment, the hidden window): rvn_win32_shutdown. */

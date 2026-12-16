@@ -618,8 +618,8 @@ fn settings_xml(bold: &str) -> String {
           <Expander Name="details" Title="Connection details" Expanded="false">
             <VBox Spacing="8" Slot.Padding="8,8,8,8">
               <Label Text="To fill these in by itself, open your dashboard in a browser on this PC, go to PCs and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
-              <Label Text="InfluxDB address (port 8086, not the dashboard's)" TextSize="12"/>
-              <TextInput Name="url" Placeholder="http://192.168.1.10:8086" MaxLength="256" Height="34"/>
+              <Label Text="Upload address (HTTPS for another computer)" TextSize="12"/>
+              <TextInput Name="url" Placeholder="https://playscope.example.com/api/ingest" MaxLength="256" Height="34"/>
               <HBox Spacing="8">
                 <VBox Spacing="4" Slot.Fill="1"><Label Text="Organization" TextSize="12"/><TextInput Name="org" MaxLength="256" Height="34"/></VBox>
                 <VBox Spacing="4" Slot.Fill="1"><Label Text="Bucket" TextSize="12"/><TextInput Name="bucket" MaxLength="256" Height="34"/></VBox>

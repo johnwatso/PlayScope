@@ -22,7 +22,7 @@ const UPDATE_STATES = { checking: "Checking for a new version, and installing it
   reverted: "The new version didn’t start, so the previous one is back.", waiting: "The newest version didn’t start earlier, so it’s waiting for another." };
 function updateState(u) {
   if (u.requested) return "Starting…";
-  if (u.state === "current" && u.update) return "Nothing newer for the version chosen in <code>PLAYSCOPE_IMAGE</code>.";
+  if (u.state === "current" && u.update) return "The signed container release does not offer a newer dashboard image yet.";
   return Object.hasOwn(UPDATE_STATES, u.state) ? `${UPDATE_STATES[u.state]}${u.state !== "checking" && u.at ? ` <span class="muted">${when(u.at)}</span>` : ""}` : "Not checked yet.";
 }
 const updateBusy = (u) => u.available && (u.requested || u.state === "checking");
@@ -137,6 +137,10 @@ async function viewUpdates() {
       if (tokForm) tokForm.onsubmit = async (e) => {
         e.preventDefault();
         const say = document.getElementById("token-state"), box = document.getElementById("token-created");
+        if (location.protocol !== "https:" && !/^(localhost|127(?:\.\d{1,3}){3})$/i.test(location.hostname)) {
+          say.textContent = "Open the dashboard over HTTPS to create a PC upload token.";
+          return;
+        }
         say.textContent = "Creating token…";
         try {
           const r = await fetch("/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -145,7 +149,7 @@ async function viewUpdates() {
           if (!r.ok) throw new Error(j.error);
           box.hidden = false;
           const ingestUrl = `${location.origin}/api/ingest`;
-          const invite = connectLink({ url: ingestUrl, org: state.connect?.org || "home", bucket: state.connect?.bucket || "hopwatch", token: j.token }, location.hostname, location.origin);
+          const invite = connectLink({ url: ingestUrl, org: state.connect?.org || "home", bucket: state.connect?.bucket || "hopwatch", token: j.token }, location.origin);
           box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code class="code-wrap">${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(ingestUrl)}</code></p><div class="controls mt-2"><a class="btn btn-primary" href="${esc(invite)}">Connect this PC</a><button type="button" class="btn" id="copy-invite">Copy invite link</button></div>`;
           const copyBtn = document.getElementById("copy-invite");
           if (copyBtn) copyBtn.onclick = async () => {

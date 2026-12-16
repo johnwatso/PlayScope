@@ -123,9 +123,11 @@ static const char RVN_WV2_BRIDGE_SCRIPT[] =
 	"  var host = window.chrome && window.chrome.webview;"
 	"  if (!host) return;"
 	"  var raven = { postMessage: function (value) {"
-	"    host.postMessage(typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value));"
+	"    var text;"
+	"    try { text = typeof value === 'string' ? value : JSON.stringify(value === undefined ? null : value); } catch (x) { return; }"
+	"    if (typeof text === 'string' && new TextEncoder().encode(text).byteLength <= 65536) host.postMessage(text);"
 	"  } };"
-	"  Object.defineProperty(window, 'raven', { value: Object.freeze(raven), writable: false, configurable: false });"
+	"  try { Object.defineProperty(window, 'raven', { value: Object.freeze(raven), writable: false, configurable: true }); } catch (x) {}"
 	"})();";
 
 /*
@@ -231,6 +233,16 @@ struct rvn_pweb_view_t {
 	rvn_wv2_event_part_t on[RVN_WV2_ON_COUNT];
 	rvn_wv2_token_t tokens[RVN_WV2_ON_COUNT];
 	int listening[RVN_WV2_ON_COUNT];
+	/** Page messaging is opt-in; script result messages temporarily share its listener. */
+	int message_enabled;
+	uint32_t message_script_calls;
+	uint32_t message_pending_count;
+	size_t message_pending_bytes;
+	ULONGLONG message_window;
+	uint32_t message_window_count;
+	int bridge_adding;
+	int bridge_installed;
+	int bridge_executing;
 
 	/** Where the page is in the container (pixels), and whether it is shown. */
 	RECT bounds;
@@ -271,6 +283,7 @@ typedef struct rvn_wv2_event_t {
 	char* text;
 	char* error;
 	uint64_t request;
+	size_t message_bytes;
 } rvn_wv2_event_t;
 
 static struct {
@@ -302,6 +315,9 @@ static struct {
 	int drain_missed;
 	int log;
 } g_wv2;
+
+static void rvn_wv2_update_message_listener(rvn_pweb_view_t* view);
+static void rvn_wv2_enable_bridge(rvn_pweb_view_t* view);
 
 /* ---------------------------------------------------------------------------
  *  Helpers
@@ -350,6 +366,13 @@ static char* rvn_wv2_take(LPWSTR wide) {
 	char* text = rvn_wv2_narrow(wide);
 	if (wide) CoTaskMemFree(wide);
 	return text;
+}
+
+static size_t rvn_wv2_utf8_size(const WCHAR* wide) {
+	int count;
+	if (!wide) return 0;
+	count = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+	return count > 0 ? (size_t)count - 1 : (size_t)-1;
 }
 
 static WCHAR* rvn_wv2_wcsdup(const WCHAR* text) {
@@ -429,9 +452,39 @@ static const char* rvn_wv2_event_name(rvn_pweb_event_type_t type) {
 	}
 }
 
+static int rvn_wv2_message_admit(rvn_pweb_view_t* view, size_t bytes) {
+	ULONGLONG now;
+	if (!view->message_enabled || bytes > RVN_PWEB_MESSAGE_MAX_BYTES) return 0;
+	now = GetTickCount64();
+	if (!view->message_window || now < view->message_window || now - view->message_window >= 1000) {
+		view->message_window = now;
+		view->message_window_count = 0;
+	}
+	if (view->message_window_count >= RVN_PWEB_MESSAGE_RATE ||
+		view->message_pending_count >= RVN_PWEB_MESSAGE_QUEUE_MAX ||
+		bytes > RVN_PWEB_MESSAGE_QUEUE_BYTES - view->message_pending_bytes) return 0;
+	view->message_window_count++;
+	view->message_pending_count++;
+	view->message_pending_bytes += bytes;
+	return 1;
+}
+
+static void rvn_wv2_release_message(rvn_wv2_event_t* event) {
+	rvn_pweb_view_t* view;
+	if (!event || event->type != RVN_PWEB_MESSAGE || !(view = event->view)) return;
+	if (view->message_pending_count) view->message_pending_count--;
+	if (view->message_pending_bytes >= event->message_bytes) view->message_pending_bytes -= event->message_bytes;
+	else view->message_pending_bytes = 0;
+}
+
 static void rvn_wv2_send(rvn_pweb_view_t* view, rvn_pweb_event_type_t type, const char* text, const char* error, uint64_t request) {
 	rvn_wv2_event_t* event;
+	size_t message_bytes = 0;
 	if (!view || view->closed) return;
+	if (type == RVN_PWEB_MESSAGE) {
+		message_bytes = strlen(text ? text : "");
+		if (!rvn_wv2_message_admit(view, message_bytes)) return;
+	}
 	rvn_wv2_log("view %p: queued %s%s%.120s%s%.120s (request %lu)", (void*)view, rvn_wv2_event_name(type), text ? " text=" : "",
 		text ? text : "", error ? " error=" : "", error ? error : "", (unsigned long)request);
 	event = (rvn_wv2_event_t*)rvn_calloc(sizeof(rvn_wv2_event_t));
@@ -441,6 +494,7 @@ static void rvn_wv2_send(rvn_pweb_view_t* view, rvn_pweb_event_type_t type, cons
 	event->text = text ? rvn_strdup(text) : NULL;
 	event->error = error ? rvn_strdup(error) : NULL;
 	event->request = request;
+	event->message_bytes = message_bytes;
 	if (g_wv2.tail) g_wv2.tail->next = event;
 	else g_wv2.head = event;
 	g_wv2.tail = event;
@@ -463,6 +517,7 @@ static void rvn_wv2_forget_events(rvn_pweb_view_t* view) {
 			if (previous) previous->next = next;
 			else g_wv2.head = next;
 			if (g_wv2.tail == event) g_wv2.tail = previous;
+			rvn_wv2_release_message(event);
 			rvn_wv2_free_event(event);
 		} else {
 			previous = event;
@@ -492,6 +547,7 @@ static void rvn_wv2_drain(void) {
 		told.text = event->text;
 		told.error = event->error;
 		told.request = event->request;
+		rvn_wv2_release_message(event);
 		/* (the callbacks may destroy views: their events are taken out of the queue) */
 		rvn_wv2_log("view %p: told to the core: %s", (void*)event->view, rvn_wv2_event_name(event->type));
 		rvn_web_view_event(&told);
@@ -889,6 +945,7 @@ static void rvn_wv2_fail_waiting(rvn_pweb_view_t* view) {
 		rvn_wv2_send(view, RVN_PWEB_RESULT, NULL, "the page changed before the script ended", view->waiting[i]);
 	}
 	view->waiting_count = 0;
+	rvn_wv2_update_message_listener(view);
 }
 
 /* A message of the wrapper (the end of a promise)? Then it is told as the result of its script. */
@@ -907,6 +964,7 @@ static int rvn_wv2_result_message(rvn_pweb_view_t* view, const char* text) {
 	rvn_wv2_forget_waiting(view, request);
 	if (end[1] == 'v') rvn_wv2_send(view, RVN_PWEB_RESULT, end[2] ? end + 2 : "null", NULL, request);
 	else rvn_wv2_send(view, RVN_PWEB_RESULT, NULL, end[2] ? end + 2 : "the script failed", request);
+	rvn_wv2_update_message_listener(view);
 	return 1;
 }
 
@@ -960,11 +1018,13 @@ static HRESULT STDMETHODCALLTYPE rvn_wv2_call_invoke(rvn_wv2_string_done_t* self
 		rvn_free(told);
 	}
 	if (view->closed) return S_OK;
+	if (!call->raw && view->message_script_calls) view->message_script_calls--;
 	if (FAILED(error)) {
 		char message[96];
 		snprintf(message, sizeof(message), "the script could not run (0x%08lX)", (unsigned long)error);
 		rvn_wv2_log("ExecuteScript: 0x%08lX", (unsigned long)error);
 		rvn_wv2_send(view, RVN_PWEB_RESULT, NULL, message, call->request);
+		rvn_wv2_update_message_listener(view);
 		return S_OK;
 	}
 	if (call->raw) {
@@ -992,6 +1052,7 @@ static HRESULT STDMETHODCALLTYPE rvn_wv2_call_invoke(rvn_wv2_string_done_t* self
 		rvn_wv2_send(view, RVN_PWEB_RESULT, NULL, "the script did not run", call->request);
 	}
 	rvn_free(text);
+	rvn_wv2_update_message_listener(view);
 	return S_OK;
 }
 
@@ -1017,6 +1078,10 @@ static void rvn_wv2_execute(rvn_pweb_view_t* view, const char* script, uint64_t 
 	call->request = request;
 	call->raw = raw;
 	call->script = raw ? NULL : rvn_wv2_crt_strdup(script);
+	if (!raw) {
+		view->message_script_calls++;
+		rvn_wv2_update_message_listener(view);
+	}
 	source = raw ? rvn_strdup(script) : rvn_wv2_wrap(view, script, request);
 	wide = rvn_wv2_widen(source);
 	result = view->core->lpVtbl->ExecuteScript(view->core, wide, &call->iface);
@@ -1026,6 +1091,8 @@ static void rvn_wv2_execute(rvn_pweb_view_t* view, const char* script, uint64_t 
 		snprintf(message, sizeof(message), "the script could not run (0x%08lX)", (unsigned long)result);
 		rvn_wv2_log("ExecuteScript: 0x%08lX", (unsigned long)result);
 		rvn_wv2_send(view, RVN_PWEB_RESULT, NULL, message, request);
+		if (!raw && view->message_script_calls) view->message_script_calls--;
+		rvn_wv2_update_message_listener(view);
 	}
 	rvn_free(wide);
 	rvn_free(source);
@@ -1166,6 +1233,16 @@ static const char* rvn_wv2_error_text(int status) {
 	}
 }
 
+static int rvn_wv2_wide_result_message(const rvn_pweb_view_t* view, const WCHAR* text) {
+	static const WCHAR prefix[] = L"\x0001raven-result:";
+	size_t i, length = sizeof(prefix) / sizeof(prefix[0]) - 1;
+	if (!text || wcsncmp(text, prefix, length) != 0) return 0;
+	for (i = 0; i < 16; i++) {
+		if (text[length + i] != (WCHAR)(unsigned char)view->token[i]) return 0;
+	}
+	return text[length + 16] == L':';
+}
+
 static void rvn_wv2_on(rvn_pweb_view_t* view, int kind, void* args) {
 	rvn_wv2_core_t* core = view->core;
 	switch (kind) {
@@ -1240,15 +1317,26 @@ static void rvn_wv2_on(rvn_pweb_view_t* view, int kind, void* args) {
 			LPWSTR value = NULL;
 			char* text;
 			if (SUCCEEDED(a->lpVtbl->TryGetWebMessageAsString(a, &value)) && value) {
+				int result_message = rvn_wv2_wide_result_message(view, value);
+				if ((!result_message && !view->message_enabled) ||
+					(!result_message && rvn_wv2_utf8_size(value) > RVN_PWEB_MESSAGE_MAX_BYTES)) {
+					CoTaskMemFree(value);
+					break;
+				}
 				text = rvn_wv2_take(value);
-				if (!rvn_wv2_result_message(view, text)) rvn_wv2_send(view, RVN_PWEB_MESSAGE, text, NULL, 0);
+				if (!rvn_wv2_result_message(view, text) && view->message_enabled) rvn_wv2_send(view, RVN_PWEB_MESSAGE, text, NULL, 0);
 				rvn_free(text);
 				break;
 			}
 			if (value) CoTaskMemFree(value);
 			value = NULL;
+			if (!view->message_enabled) break;
 			/* (chrome.webview.postMessage of something else than a string: its JSON) */
 			if (SUCCEEDED(a->lpVtbl->get_WebMessageAsJson(a, &value)) && value) {
+				if (rvn_wv2_utf8_size(value) > RVN_PWEB_MESSAGE_MAX_BYTES) {
+					CoTaskMemFree(value);
+					break;
+				}
 				text = rvn_wv2_take(value);
 				rvn_wv2_send(view, RVN_PWEB_MESSAGE, text, NULL, 0);
 				rvn_free(text);
@@ -1372,6 +1460,21 @@ static void rvn_wv2_unlisten(rvn_pweb_view_t* view, int kind) {
 	}
 }
 
+static void rvn_wv2_update_message_listener(rvn_pweb_view_t* view) {
+	int wanted;
+	HRESULT result;
+	if (!view || view->closed || !view->core) return;
+	wanted = view->message_enabled || view->message_script_calls || view->waiting_count;
+	if (wanted && !view->listening[RVN_WV2_ON_MESSAGE]) {
+		result = rvn_wv2_listen(view, RVN_WV2_ON_MESSAGE);
+		view->listening[RVN_WV2_ON_MESSAGE] = SUCCEEDED(result);
+		if (FAILED(result)) rvn_wv2_log("listening to page messages: 0x%08lX", (unsigned long)result);
+	} else if (!wanted && view->listening[RVN_WV2_ON_MESSAGE]) {
+		rvn_wv2_unlisten(view, RVN_WV2_ON_MESSAGE);
+		view->listening[RVN_WV2_ON_MESSAGE] = 0;
+	}
+}
+
 /* ---------------------------------------------------------------------------
  *  Making a view: environment, controller, window.raven
  * ------------------------------------------------------------------------- */
@@ -1413,7 +1516,8 @@ static void rvn_wv2_ready(rvn_pweb_view_t* view) {
 /* window.raven was added to the pages (ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler). */
 static HRESULT STDMETHODCALLTYPE rvn_wv2_bridge_query(rvn_wv2_string_done_t* self, REFIID riid, void** object) {
 	if (!object) return E_POINTER;
-	if (rvn_wv2_same_iid(riid, &rvn_wv2_iid_unknown) || rvn_wv2_same_iid(riid, &rvn_wv2_iid_add_script_done)) {
+	if (rvn_wv2_same_iid(riid, &rvn_wv2_iid_unknown) || rvn_wv2_same_iid(riid, &rvn_wv2_iid_add_script_done) ||
+		rvn_wv2_same_iid(riid, &rvn_wv2_iid_execute_script_done)) {
 		*object = self;
 		rvn_wv2_view_add_ref(((rvn_wv2_bridge_part_t*)self)->view);
 		return S_OK;
@@ -1432,19 +1536,66 @@ static ULONG STDMETHODCALLTYPE rvn_wv2_bridge_release(rvn_wv2_string_done_t* sel
 	return 1;
 }
 
+static void rvn_wv2_execute_bridge(rvn_pweb_view_t* view);
+
 static HRESULT STDMETHODCALLTYPE rvn_wv2_bridge_invoke(rvn_wv2_string_done_t* self, HRESULT error, LPCWSTR id) {
 	rvn_pweb_view_t* view = ((rvn_wv2_bridge_part_t*)self)->view;
 	(void)id;
-	rvn_wv2_log("AddScriptToExecuteOnDocumentCreated done: 0x%08lX", (unsigned long)error);
-	if (view->closed || view->state != RVN_WV2_PREPARING) return S_OK;
-	/* (without it the pages cannot send messages, but they are shown) */
-	rvn_wv2_ready(view);
+	if (view->closed) return S_OK;
+	if (view->bridge_adding) {
+		view->bridge_adding = 0;
+		view->bridge_installed = SUCCEEDED(error);
+		rvn_wv2_log("AddScriptToExecuteOnDocumentCreated done: 0x%08lX", (unsigned long)error);
+		if (view->state == RVN_WV2_PREPARING) {
+			if (view->bridge_installed && view->message_enabled) rvn_wv2_execute_bridge(view);
+			rvn_wv2_ready(view);
+			return S_OK;
+		}
+		if (view->bridge_installed && view->message_enabled) rvn_wv2_execute_bridge(view);
+	} else if (view->bridge_executing) {
+		view->bridge_executing = 0;
+		rvn_wv2_log("message bridge in current page: 0x%08lX", (unsigned long)error);
+	}
 	return S_OK;
 }
 
 static const rvn_wv2_string_done_vtbl_t g_rvn_wv2_bridge_vtbl = {
 	rvn_wv2_bridge_query, rvn_wv2_bridge_add_ref, rvn_wv2_bridge_release, rvn_wv2_bridge_invoke
 };
+
+static void rvn_wv2_execute_bridge(rvn_pweb_view_t* view) {
+	WCHAR* bridge;
+	HRESULT result;
+	if (!view || view->closed || !view->core || !view->message_enabled || view->bridge_executing) return;
+	bridge = rvn_wv2_widen(RVN_WV2_BRIDGE_SCRIPT);
+	view->bridge_executing = 1;
+	result = view->core->lpVtbl->ExecuteScript(view->core, bridge, &view->bridge_part.iface);
+	rvn_free(bridge);
+	if (FAILED(result)) {
+		view->bridge_executing = 0;
+		rvn_wv2_log("ExecuteScript for message bridge: 0x%08lX", (unsigned long)result);
+	}
+}
+
+static void rvn_wv2_enable_bridge(rvn_pweb_view_t* view) {
+	WCHAR* bridge;
+	HRESULT result;
+	if (!view || view->closed || !view->core || !view->message_enabled) return;
+	if (view->bridge_installed) {
+		if (view->state == RVN_WV2_READY) rvn_wv2_execute_bridge(view);
+		return;
+	}
+	if (view->bridge_adding) return;
+	bridge = rvn_wv2_widen(RVN_WV2_BRIDGE_SCRIPT);
+	view->bridge_adding = 1;
+	result = view->core->lpVtbl->AddScriptToExecuteOnDocumentCreated(view->core, bridge, &view->bridge_part.iface);
+	rvn_free(bridge);
+	if (FAILED(result)) {
+		view->bridge_adding = 0;
+		rvn_wv2_log("AddScriptToExecuteOnDocumentCreated: 0x%08lX", (unsigned long)result);
+		if (view->state == RVN_WV2_PREPARING) rvn_wv2_ready(view);
+	}
+}
 
 /* The controller of a view is made (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler). */
 static HRESULT STDMETHODCALLTYPE rvn_wv2_controller_query(rvn_wv2_controller_done_t* self, REFIID riid, void** object) {
@@ -1471,7 +1622,6 @@ static ULONG STDMETHODCALLTYPE rvn_wv2_controller_release(rvn_wv2_controller_don
 static HRESULT STDMETHODCALLTYPE rvn_wv2_controller_invoke(rvn_wv2_controller_done_t* self, HRESULT error, rvn_wv2_controller_t* controller) {
 	rvn_pweb_view_t* view = ((rvn_wv2_controller_part_t*)self)->view;
 	rvn_wv2_core_t* core = NULL;
-	WCHAR* bridge;
 	HRESULT result;
 	int kind;
 	rvn_wv2_log("controller of view %p created: 0x%08lX", (void*)view, (unsigned long)error);
@@ -1494,18 +1644,18 @@ static HRESULT STDMETHODCALLTYPE rvn_wv2_controller_invoke(rvn_wv2_controller_do
 	view->controller = controller;
 	view->core = core;
 	for (kind = 0; kind < RVN_WV2_ON_COUNT; kind++) {
+		if (kind == RVN_WV2_ON_MESSAGE) continue;
 		result = rvn_wv2_listen(view, kind);
 		view->listening[kind] = SUCCEEDED(result);
 		if (FAILED(result)) rvn_wv2_log("listening to event %d: 0x%08lX", kind, (unsigned long)result);
 	}
 	controller->lpVtbl->put_Bounds(controller, view->bounds);
 	controller->lpVtbl->put_IsVisible(controller, view->visible ? TRUE : FALSE);
-	view->state = RVN_WV2_PREPARING;
-	bridge = rvn_wv2_widen(RVN_WV2_BRIDGE_SCRIPT);
-	result = core->lpVtbl->AddScriptToExecuteOnDocumentCreated(core, bridge, &view->bridge_part.iface);
-	rvn_free(bridge);
-	if (FAILED(result)) {
-		rvn_wv2_log("AddScriptToExecuteOnDocumentCreated: 0x%08lX", (unsigned long)result);
+	rvn_wv2_update_message_listener(view);
+	if (view->message_enabled) {
+		view->state = RVN_WV2_PREPARING;
+		rvn_wv2_enable_bridge(view);
+	} else {
 		rvn_wv2_ready(view);
 	}
 	return S_OK;
@@ -1837,6 +1987,19 @@ void rvn_wv2_run_javascript(rvn_pweb_view_t* view, const char* script, uint64_t 
 		view->scripts[view->script_count].script = rvn_strdup(script ? script : "");
 		view->scripts[view->script_count].request = request;
 		view->script_count++;
+	}
+	rvn_wv2_leave();
+}
+
+void rvn_wv2_set_message_enabled(rvn_pweb_view_t* view, int enabled) {
+	if (!view || view->closed) return;
+	if (view->message_enabled == (enabled != 0)) return;
+	rvn_wv2_enter();
+	view->message_enabled = enabled != 0;
+	rvn_wv2_update_message_listener(view);
+	if (view->message_enabled) {
+		if (view->core && view->state == RVN_WV2_READY && !view->bridge_installed) view->state = RVN_WV2_PREPARING;
+		rvn_wv2_enable_bridge(view);
 	}
 	rvn_wv2_leave();
 }

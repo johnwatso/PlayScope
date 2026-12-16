@@ -170,12 +170,15 @@ impl AppHost {
 
     /// THE FINALS' arena, mode and season from finals.id, through the dashboard. None: wait for them.
     fn finals(&mut self, item: &Item) -> Option<Option<crate::agent::Details>> {
-        let Some(origin) = crate::saved_settings().dashboard_url() else { return Some(None) };
+        let form = crate::saved_settings();
+        if !form.enabled { return Some(None) }
+        let Ok(config) = form.config() else { return Some(None) };
+        let Some(origin) = config.recording_origin() else { return Some(None) };
         let cached = self.asked.get(&item.source).filter(|(at, _)| at.elapsed() < Duration::from_secs(120)).map(|(_, d)| d.clone());
         let answer = match cached {
             Some(d) => d,
             None => {
-                let d = crate::agent::recording_details(&origin, item.created, item.modified);
+                let d = crate::agent::recording_details(&origin, &config.token, &config.pc, item.created, item.modified);
                 self.asked.insert(item.source.clone(), (Instant::now(), d.clone()));
                 d
             }
@@ -246,8 +249,8 @@ fn pc_name() -> String {
 /// The Recording Manager reads recordings and uses the share as the signed-in user, not as the administrator PlayScope
 /// runs as: Windows gives an administrator started at sign-in neither the user's saved network passwords nor their
 /// mapped drives. The user's own rights come from their desktop, File Explorer, in this Windows session, so PlayScope
-/// sees the share as File Explorer does and can't delete anything the user couldn't. Without File Explorer it works
-/// as itself.
+/// sees the share as File Explorer does and can't delete anything the user couldn't. Without that non-elevated token,
+/// no recording or share operation is attempted.
 mod user {
     use std::cell::Cell;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -297,30 +300,42 @@ mod user {
         found
     }
 
-    /// Runs `f` as the signed-in user, or as PlayScope itself when their desktop can't be found.
-    pub fn run<T>(f: impl FnOnce() -> T) -> T {
-        if AS_USER.get() != 0 { return f() }
-        let Some(token) = desktop() else { return f() };
-        struct Back(HANDLE, bool);
+    /// Runs `f` only while impersonating the signed-in, non-elevated desktop user.
+    pub fn run<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+        if AS_USER.get() != 0 { return Ok(f()) }
+        let Some(token) = desktop() else {
+            return Err("PlayScope couldn't use your Windows account because File Explorer isn't available.".into())
+        };
+        struct Back(HANDLE);
         impl Drop for Back {
             fn drop(&mut self) {
-                if self.1 { unsafe { RevertToSelf() }; AS_USER.set(0) }
+                unsafe { RevertToSelf() };
+                AS_USER.set(0);
                 unsafe { CloseHandle(self.0) };
             }
         }
-        let on = unsafe { ImpersonateLoggedOnUser(token) } != 0;
-        if on { AS_USER.set(token as usize) }
-        let _back = Back(token, on);
-        f()
+        if unsafe { ImpersonateLoggedOnUser(token) } == 0 {
+            let why = std::io::Error::last_os_error();
+            unsafe { CloseHandle(token) };
+            return Err(format!("PlayScope couldn't use your Windows account: {why}"))
+        }
+        AS_USER.set(token as usize);
+        let _back = Back(token);
+        Ok(f())
     }
 
     /// Runs `f` as PlayScope itself, for its own files in ProgramData, even inside `run`.
     pub fn own(f: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
         let token = AS_USER.get();
         if token == 0 { return f() }
-        unsafe { RevertToSelf() };
+        if unsafe { RevertToSelf() } == 0 { return Err(std::io::Error::last_os_error()) }
+        AS_USER.set(0);
         let out = f();
-        unsafe { ImpersonateLoggedOnUser(token as HANDLE) };
+        if unsafe { ImpersonateLoggedOnUser(token as HANDLE) } == 0 {
+            let why = std::io::Error::last_os_error();
+            panic!("couldn't restore Recording Manager user impersonation: {why}")
+        }
+        AS_USER.set(token);
         out
     }
 }
@@ -371,12 +386,12 @@ fn worker() {
         let wait = recordings::decide(&activity(), &settings, Instant::now());
         // Looking for recordings lists folders and nothing more, and even that waits while a match is on.
         if !matches!(wait, Some(Wait::Match)) && scanned.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
-            user::run(|| engine.scan(&settings, now_unix()));
+            if let Err(why) = user::run(|| engine.scan(&settings, now_unix())) { log(why) }
             scanned = Some(Instant::now());
             view = base_view(&engine, true);
         }
         if pruned.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600)) {
-            user::run(|| engine.queue.prune(now_unix(), |p| p.exists()));
+            if let Err(why) = user::run(|| engine.queue.prune(now_unix(), |p| p.exists())) { log(why) }
             let _ = engine.queue.save();
             pruned = Some(Instant::now());
         }
@@ -396,13 +411,13 @@ fn worker() {
         host.view = view.clone();
         host.measured = None;
         match user::run(|| engine.step(&settings, &mut host)) {
-            Outcome::Progress => { share = None; continue }
-            Outcome::Paused => {}
-            Outcome::NoShare(why) => {
+            Ok(Outcome::Progress) => { share = None; continue }
+            Ok(Outcome::Paused) => {}
+            Ok(Outcome::NoShare(why)) | Err(why) => {
                 log(format!("can't reach the share: {why}"));
                 share = Some((Instant::now() + Duration::from_secs(60), why));
             }
-            Outcome::Later | Outcome::Idle => {
+            Ok(Outcome::Later) | Ok(Outcome::Idle) => {
                 share = None;
                 let view = base_view(&engine, true);
                 let (n, _) = engine.queue.pending();
@@ -656,8 +671,8 @@ fn test_share() {
     message(&format!("Testing {dest}…"));
     std::thread::spawn(move || {
         let _ = tx.send(match user::run(|| recordings::test_share(&dest)) {
-            Ok(()) => format!("{dest} works: PlayScope can write to it and read back what it wrote."),
-            Err(e) => e,
+            Ok(Ok(())) => format!("{dest} works: PlayScope can write to it and read back what it wrote."),
+            Ok(Err(e)) | Err(e) => e,
         });
     });
 }
@@ -665,7 +680,9 @@ fn test_share() {
 fn open_share() {
     let dest = read_settings().destination;
     if dest.trim().is_empty() { message("Enter and save a network share first."); return }
-    let _ = std::process::Command::new("explorer.exe").arg(dest.trim()).spawn();
+    if let Some(explorer) = crate::system::windows_file("explorer.exe") {
+        let _ = std::process::Command::new(explorer).arg(dest.trim()).spawn();
+    }
 }
 
 pub fn bind_actions() {

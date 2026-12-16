@@ -8,11 +8,11 @@ In a terminal on an always-on Linux computer or Mac with Docker, such as a home 
 curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
 ```
 
-[The script](../install.sh) checks that Docker is running, downloads `compose.yaml` to a `playscope` folder in your home folder, starts it and prints the address to open. Running it again updates everything, including InfluxDB 2.7 and `compose.yaml`, and keeps your matches and `.env`. If `compose.yaml` changed, the previous one is kept as `compose.yaml.old`.
+[The script](../install.sh) checks that Docker is running, verifies the signed container manifest and `compose.yaml`, then installs only the image digests named there. It keeps the previous configuration and containers if verification fails. Running it again updates everything, including InfluxDB 2.7 and `compose.yaml`, and keeps your matches and `.env`. If `compose.yaml` changed, the previous one is kept as `compose.yaml.old`.
 
-- To connect a gaming PC, open the dashboard on it, go to **PCs** and follow the steps there.
+- To connect a gaming PC, open the dashboard over HTTPS and follow the steps under **PCs**. For a LAN server, configure a TLS reverse proxy with a certificate trusted by Windows. HTTP uploads are restricted to loopback.
 - To use another folder, put `PLAYSCOPE_DIR` before `sh`: `... | PLAYSCOPE_DIR=/srv/playscope sh`
-- If the page doesn't load from another device, allow ports 3060 and 8086 through the server's firewall.
+- If the page doesn't load from another device, allow port 3060 through the server's firewall.
 
 ### On a Mac
 
@@ -94,18 +94,21 @@ It works without any. To change something, such as the port, download [`env.exam
 
 ## First start
 
-The first start makes up the database's password and admin token, then creates a read-only token for the dashboard and a write-only token for the gaming PCs. The `secrets` and `tokens` containers do this and then stop, which is normal.
+The first start makes up the database's password and admin token, then creates read and write tokens used only by the dashboard server. The `secrets` and `tokens` containers do this and then stop, which is normal.
 
-- To sign in to InfluxDB itself, open port 8086 in a browser. The user is `admin`, and this shows the password: `docker compose exec influxdb cat /secrets/password`
+- InfluxDB listens only on this server by default. Open `http://127.0.0.1:8086` on the server (or through an SSH tunnel) to sign in as `admin`; this shows the password: `docker compose exec influxdb cat /secrets/password`
 - A password or token of your own only applies to a new, empty database. Set them in `.env` before the first start.
 - Data is kept in Docker volumes through updates. `docker compose down -v` deletes it.
+- New buckets keep one year of telemetry by default. Existing buckets keep their current policy unless you explicitly set `INFLUX_RETENTION`. Back up older data before shortening retention.
 
 ## Access and privacy
 
-- By default the dashboard has no login, and anyone on your network can open it. To require a password, set `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE` in `.env` and restart the dashboard. Don't make port 8086 reachable from the internet. As a safety net the dashboard refuses visitors from public addresses unless `ALLOW_PUBLIC=true` is set (for example behind a reverse proxy or Cloudflare Tunnel with HTTPS).
-- To limit it to the server itself, set `WEB_BIND_ADDRESS` and `INFLUX_BIND_ADDRESS` to `127.0.0.1`.
-- Gaming PCs can upload through the dashboard at `/api/ingest` using per-PC or friend upload tokens created on the **Settings** page (with optional PC name pinning, revocation, and one-click `playscope://connect` invite links), so InfluxDB does not need to be exposed.
-- Anyone with dashboard access can delete recordings. The default Connect button also shares the InfluxDB bucket write token with the browser. This token permits writes and deletion. Set `CONNECT_BUTTON=false` in `.env` to hide it. Per-PC invites in **Settings** still work through the dashboard.
+- By default the dashboard has no login, and anyone on your network can open it. To require a password, set `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE` in `.env` and restart the dashboard. As a safety net the dashboard refuses visitors from public addresses unless `ALLOW_PUBLIC=true` is set (for example behind a reverse proxy or Cloudflare Tunnel with HTTPS).
+- InfluxDB is bound to `127.0.0.1` by default. Keep it private; if direct database access is deliberately required, set `INFLUX_BIND_ADDRESS` explicitly and restrict port 8086 with a firewall.
+- Gaming PCs upload through the dashboard at `/api/ingest` using per-PC or friend upload tokens created on the **Settings** page. Tokens are shown once, can be pinned to a PC name, and can be revoked independently; the browser never receives the database token.
+- Anyone with dashboard access can delete recordings and manage upload tokens. Require a dashboard password if other devices on the network are not trusted.
+- A public reverse proxy must use proxy mode because the dashboard sees the proxy's private address, not the visitor's. `CLOUDFLARE_TUNNEL_TOKEN` enables proxy mode automatically; set `PUBLIC_PROXY=true` for another proxy. In proxy mode PlayScope refuses to start unless a dashboard password is configured or `PROXY_AUTHENTICATED=true` confirms that an upstream login protects every dashboard route. Keep the dashboard port unreachable except through that authenticated proxy when relying on upstream login.
+- Per-PC and friend tokens accept only PlayScope's telemetry schema and recent Unix-second timestamps. Each token has bounded request, concurrency, daily data, point, series and field budgets; exceeding a daily budget pauses that token until the next UTC day without affecting other PCs.
 - On the **Settings** page you can also toggle the **Notes and tags** panel on match and play session pages (off by default; saved notes and tags are kept when hidden).
 - The web page loads nothing from other sites. The server downloads game icons from Steam, and arena pictures from THE FINALS Wiki for [The Finals page](#the-finals), unless they are turned off on the **Settings** page or with `GAME_ARTWORK=false`. It contacts finals.id only after a key is saved for The Finals page. It asks GitHub for new versions once a day; set `UPDATE_CHECK=false` to stop that.
 
@@ -178,34 +181,33 @@ Open a match to see frame stutter counts, likely causes and the timeline, separa
 
 ## Several gaming PCs
 
-Choose **Connect this PC** on each one and give each a different **PC name**. The dashboard then has a PC picker, shows every match in progress, and compares PCs under **Compare → PC**.
-
-If InfluxDB isn't at the dashboard's own address on port 8086, set `INFLUX_PUBLIC_URL` in `.env` to the address the PCs should use.
+Create a separate upload token on **Settings** for each PC, pin it to that PC's name, and choose **Connect this PC** in the one-time result. The dashboard then has a PC picker, shows every match in progress, and compares PCs under **Compare → PC**.
 
 Change a PC's name between matches. Matches already uploaded keep the old name. Matches from versions before PC names appear as `Gaming PC`; set `DEFAULT_PC_NAME` in `.env` to that PC's current name to show them together. Only one PC can be unnamed, so update the app on every PC before adding a second.
 
 ## Updates
 
-The `updater` container installs new dashboard versions once a day. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one.
+The `updater` container installs new dashboard versions once a day. It verifies the release signature and pulls the exact image digest in that manifest; moving a registry tag cannot choose what runs. Your matches, tokens and settings are kept. If a new version doesn't start, it goes back to the one before and waits for a newer one.
 
-To turn this off or update straight away, choose the version number at the top of the dashboard, or open the gear menu beside the PC name and choose **All settings**. Anyone who can open the dashboard can use that page, but it can only install the version set by `PLAYSCOPE_IMAGE`. You can also update from the folder with `compose.yaml`:
+To turn this off or update straight away, choose the version number at the top of the dashboard, or open the gear menu beside the PC name and choose **All settings**. Anyone who can open the dashboard can ask it to update, but the updater only installs the image in the signed release manifest. To update every container and the Compose configuration, run the install command again:
 
 ```sh
-docker compose pull && docker compose up -d
+curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/install.sh | sh
 ```
 
 - **Removing the updater:** it needs access to Docker on your server (`/var/run/docker.sock`), which is as powerful as an administrator account. It opens no ports, and the dashboard itself has no such access: the two only share a small folder of settings. To remove it, instead of only turning automatic updates off, put `AUTO_UPDATE=0` in `.env` and run `docker compose up -d`.
-- **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env`. `:latest` is the newest release, `:0.8` gets fixes to 0.8 only, and `:0.8.1` never changes. To go back, set the older number and run `docker compose up -d`.
-- **When the release notes mention Compose or settings changes,** run the [install command](#installing) again, or download the new `compose.yaml` and run `docker compose up -d`.
+- **Choosing a version:** set `PLAYSCOPE_IMAGE` in `.env` to the complete `name@sha256` reference from that release's `container-release.env`, then run `docker compose up -d`. Do not use a mutable tag for a container that receives dashboard tokens.
+- **Older `PLAYSCOPE_IMAGE=:latest` settings are refused:** remove that line to follow signed current releases, or replace it with a complete digest.
+- **When the release notes mention Compose or settings changes,** run the [install command](#installing) again so the replacement is verified before Docker uses it.
 - **The install command backs up first.** It copies the running InfluxDB database, a snapshot of `playscope.sqlite3` when present, `compose.yaml` and `.env` to a new folder in `backups`, beside `compose.yaml`. The copies contain passwords and tokens. It never removes old ones, so delete those you don't need.
-- **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you run either command. Back up before changing it, and don't move to 3.
+- **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you rerun the install command. Back up before changing it, and don't move to 3.
 
 ### A setup of your own
 
-If you changed where the database is kept, the install command stops without changing anything, because the standard `compose.yaml` would start an empty database. Update only the dashboard instead. In your `compose.yaml`, use this image for `web`:
+If you changed where the database is kept, the install command stops without changing anything, because the standard `compose.yaml` would start an empty database. Update only the dashboard instead. In your `compose.yaml`, use the complete `web_image` reference from that release's signed `container-release.env`:
 
 ```yaml
-image: ghcr.io/johnwatso/playscope-dashboard:latest
+image: ghcr.io/johnwatso/playscope-dashboard@sha256:<64 hexadecimal characters>
 ```
 
 Then run this in the same folder, now and for each update:
@@ -244,7 +246,7 @@ Keep the backup and your `.env` somewhere safe. When restoring to a fresh dashbo
 
 - **Empty or showing an error:** run `docker compose logs web influxdb secrets tokens`, and check that a new match has been uploaded. An empty dashboard is normal until you connect a PC and play.
 - **Port already in use:** change `WEB_PORT` in `.env`.
-- **PC can't connect:** allow port 8086 through the server's firewall, and check `INFLUX_BIND_ADDRESS` if you set it.
+- **PC can't connect:** allow the dashboard's port (3060 by default) through the server's firewall and check that its upload token is active.
 
 ## Without the image registry
 
@@ -258,16 +260,15 @@ Set `PLAYSCOPE_IMAGE` in `.env` to the name this prints and `AUTO_UPDATE=0`, the
 
 ## Without Docker
 
-You need Python 3.10 or later and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). In InfluxDB, create an organization, a bucket, and separate read-only and write-only tokens. Then, from a copy of this repository:
+You need Python 3.10 or later and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). In InfluxDB, create an organization, a bucket with finite retention (one year is the Compose default), and separate read-only and write-only tokens. Then, from a copy of this repository:
 
 ```sh
 export INFLUX_URL=http://YOUR_INFLUX_SERVER:8086
 export INFLUX_ORG=home
 export INFLUX_BUCKET=hopwatch
 export INFLUX_TOKEN=YOUR_READ_ONLY_TOKEN
-# Optional, for the Connect this PC button:
+# Kept on the server for proxied uploads and recording deletion:
 export INFLUX_WRITE_TOKEN=YOUR_WRITE_ONLY_TOKEN
-export INFLUX_PUBLIC_URL=http://YOUR_INFLUX_SERVER:8086
 export PORT=3060
 python3 web/server.py
 ```

@@ -23,9 +23,9 @@ It starts the dashboard and prints the address to open. There is nothing to conf
 > [!WARNING]
 > **Anti-cheat software could still flag PlayScope.** It is designed to stay out of your games: it doesn't read or change a game's memory, inject anything into it or alter its traffic. But it runs as administrator, watches network and frame timing through Windows, and can install a hardware sensor driver (PawnIO). No anti-cheat maker has approved it, so check your game's rules and use it at your own risk. To lower the chance, untick **CPU sensor driver** in the installer. You only lose CPU temperature and power, and motherboard fans.
 
-1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. It isn't code-signed, so Windows may warn you: choose **More info → Run anyway**.
+1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. Before allowing administrator access, confirm Windows shows **Verified publisher: PlayScope**. Cancel if the publisher is unknown or different; never choose **Run anyway** for an unverified installer.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
-3. Open the dashboard in a browser on the same PC, go to **PCs** and choose **Connect this PC**. PlayScope opens with everything filled in. Choose **Save**, and it says whether it connected.
+3. Open the dashboard in a browser on the same PC, go to **Settings → Upload tokens**, and create a token pinned to this PC’s name. Choose **Connect this PC** in the one-time result. PlayScope opens with everything filled in; choose **Save**.
 
 Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
 
@@ -39,7 +39,7 @@ If the dashboard rejects an upload, the Windows app shows how many rows are wait
 
 ## Updates
 
-Both parts update themselves once a day. You can turn that off in the Windows app's settings and on the dashboard's **Settings** page. The Windows app waits until no game is running, and only installs signed updates. The dashboard's updater needs control of Docker on your server; [here is how to remove it](docs/dashboard.md#updates).
+Both parts update themselves once a day. You can turn that off in the Windows app's settings and on the dashboard's **Settings** page. Both accept only releases signed by PlayScope's update key; the dashboard also pins every image by digest. The dashboard's updater needs control of Docker on your server; [here is how to remove it](docs/dashboard.md#updates).
 
 Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: in the dashboard’s gear menu beside the PC name, and in the Windows app's settings.
 

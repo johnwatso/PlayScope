@@ -61,6 +61,12 @@ typedef struct rvn_pweb_event_t {
 	uint64_t request;
 } rvn_pweb_event_t;
 
+/* Untrusted page messages are admitted within these per-view native budgets. */
+#define RVN_PWEB_MESSAGE_MAX_BYTES ((size_t)65536)
+#define RVN_PWEB_MESSAGE_QUEUE_MAX 64u
+#define RVN_PWEB_MESSAGE_QUEUE_BYTES ((size_t)512 * 1024)
+#define RVN_PWEB_MESSAGE_RATE 128u
+
 /** The navigation commands of a web view of the system. */
 typedef enum rvn_pweb_command_t {
 	RVN_PWEB_BACK,
@@ -743,6 +749,8 @@ typedef struct rvn_platform_t {
 	int   (*web_view_can)(rvn_pweb_view_t* view, rvn_pweb_command_t command);
 	/** Runs a script; its end comes back as RVN_PWEB_RESULT with `request`, later. */
 	void  (*web_view_run_javascript)(rvn_pweb_view_t* view, const char* script, uint64_t request);
+	/** Enables page messages only while the widget has a callback. */
+	void  (*web_view_set_message_enabled)(rvn_pweb_view_t* view, int enabled);
 	/** Gives the keyboard to the page, or takes it back to the window. */
 	void  (*web_view_focus)(rvn_pweb_view_t* view, int focused);
 	/** The view of the system (WKWebView*, ICoreWebView2*). */

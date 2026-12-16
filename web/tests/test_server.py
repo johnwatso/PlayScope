@@ -104,6 +104,13 @@ class ComparisonTests(unittest.TestCase):
 
 
 class StrangerTests(unittest.TestCase):
+    def test_public_proxy_requires_authentication(self):
+        with self.assertRaisesRegex(RuntimeError, "public proxy is enabled without authentication"):
+            server.validate_proxy_security(True, False, False)
+        server.validate_proxy_security(True, True, False)
+        server.validate_proxy_security(True, False, True)
+        server.validate_proxy_security(False, False, False)
+
     def test_only_private_addresses_are_let_in_unless_allowed(self):
         from unittest.mock import patch
         for home in ("127.0.0.1", "192.168.1.5", "10.0.0.2", "172.18.0.1", "100.100.1.1", "fe80::1%eth0", "fd00::1"):
@@ -698,6 +705,22 @@ class PcTests(unittest.TestCase):
         with patch.object(server.urllib.request, "urlopen", return_value=io.BytesIO(csv)):
             self.assertEqual(server.flux("x"), [{"pc": "007", "gpu_driver": "566.30", "fps_avg": 200}])
 
+    def test_csv_export_keeps_telemetry_literal_for_spreadsheets(self):
+        import csv
+        import io
+        dangerous = {**match(1000), "pc": "=PC()", "game": "+GAME()", "region": "-REGION()",
+                     "server": "@SERVER()", "gpu_driver": "\tDRIVER", "profile": "\rPROFILE",
+                     "version": "\nVERSION", "tags": ["=TAG()", "ordinary"], "note": "  =NOTE()"}
+        ordinary = {**match(2000), "pc": "007", "game": "Normal game", "tags": ["one", "two"], "note": "memo"}
+        rows = list(csv.DictReader(io.StringIO(server.export_csv([dangerous, ordinary]).decode("utf-8"))))
+        self.assertEqual({key: rows[0][key] for key in ("pc", "game", "region", "server", "gpu_driver", "profile",
+                                                         "version", "tags", "note")},
+                         {"pc": "'=PC()", "game": "'+GAME()", "region": "'-REGION()", "server": "'@SERVER()",
+                          "gpu_driver": "'\tDRIVER", "profile": "'\rPROFILE", "version": "'\nVERSION",
+                          "tags": "'=TAG(); ordinary", "note": "'  =NOTE()"})
+        self.assertEqual({key: rows[1][key] for key in ("pc", "game", "tags", "note", "fps_avg")},
+                         {"pc": "007", "game": "Normal game", "tags": "one; two", "note": "memo", "fps_avg": "200"})
+
     def test_previous_session_must_match_pc_games_driver_and_profile(self):
         ms = [{**match(1000), "pc": "A"}, {**match(50000), "pc": "B"}, {**match(90000), "pc": "A"}]
         self.assertEqual(server.session_detail(ms, "90000")["previous"]["id"], 1000)
@@ -795,13 +818,17 @@ class ConnectTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"T_FILE": str(file) + "-missing"}):
                 self.assertEqual(server.secret("T"), "")
 
-    def test_nothing_is_offered_without_a_write_token(self):
-        with mock.patch.object(server, "WRITE_TOKEN", ""):
-            self.assertEqual(server.connect_info(), {})
-
-    def test_the_read_token_is_never_offered(self):
+    def test_browser_connection_info_never_contains_database_tokens(self):
         with mock.patch.object(server, "WRITE_TOKEN", "write"), mock.patch.object(server, "TOKEN", "read"):
-            self.assertEqual(server.connect_info(), {"url": "", "org": "home", "bucket": "hopwatch", "token": "write"})
+            self.assertEqual(server.connect_info(), {"org": "home", "bucket": "hopwatch"})
+            self.assertNotIn("token", server.connect_info())
+
+    def test_database_write_token_is_not_an_upload_token(self):
+        tokens = mock.Mock()
+        tokens.verify_token.return_value = None
+        with mock.patch.object(server, "WRITE_TOKEN", "write"), mock.patch.object(server, "get_store", return_value=tokens):
+            self.assertIsNone(server.authenticate_ingest("Token write"))
+        tokens.verify_token.assert_called_once_with("write")
 
 
 class BenchmarkTests(unittest.TestCase):

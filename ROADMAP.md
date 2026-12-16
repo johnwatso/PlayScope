@@ -106,7 +106,6 @@ Not planned yet, but they fit with the above.
 - **Before and after:** point out when FPS, temperatures or packet loss changed after a driver update or tuning change.
 - **Bulk deletion** for a PC or a friend's data. Individual recording deletion and CSV/JSON exports are available.
 - **Tuning details for NVIDIA and Intel cards.** NVIDIA cards have their power limit recorded; clock and voltage offsets on NVIDIA cards, and Intel cards, aren't covered yet.
-- **Code signing for the installer**, so Windows stops warning about it.
 
 ## Always
 

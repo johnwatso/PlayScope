@@ -2298,6 +2298,7 @@ const rvn_platform_t* rvn_platform_win32(void) {
 		.web_view_set_rect = rvn_wv2_set_rect, .web_view_load_url = rvn_wv2_load_url,
 		.web_view_load_html = rvn_wv2_load_html, .web_view_command = rvn_wv2_command,
 		.web_view_can = rvn_wv2_can, .web_view_run_javascript = rvn_wv2_run_javascript,
+		.web_view_set_message_enabled = rvn_wv2_set_message_enabled,
 		.web_view_focus = rvn_wv2_focus, .web_view_native = rvn_wv2_native
 	};
 	return &platform;
