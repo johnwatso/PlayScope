@@ -23,7 +23,7 @@ It starts the dashboard and prints its local address. For a gaming PC on another
 > [!WARNING]
 > **Anti-cheat software could still flag PlayScope.** It is designed to stay out of your games: it doesn't read or change a game's memory, inject anything into it or alter its traffic. But it runs as administrator, watches network and frame timing through Windows, and can install a hardware sensor driver (PawnIO). No anti-cheat maker has approved it, so check your game's rules and use it at your own risk. To lower the chance, untick **CPU sensor driver** in the installer. You only lose CPU temperature and power, and motherboard fans.
 
-1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe) and run it. Before allowing administrator access, confirm Windows shows **Verified publisher: PlayScope**. Cancel if the publisher is unknown or different; never choose **Run anyway** for an unverified installer.
+1. On the gaming PC, download [`PlayScope-Setup.exe`](https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe). **[Verify the GitHub attestation](docs/windows-app.md#verify-the-download) before running it as administrator.** A Windows publisher certificate is optional. Stop if verification fails.
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
 3. Open the dashboard using its HTTPS address in a browser on the gaming PC, go to **Settings → Upload tokens**, and create a token pinned to this PC’s name. Choose **Connect this PC** in the one-time result. PlayScope opens with everything filled in; choose **Save**.
 

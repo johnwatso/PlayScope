@@ -201,7 +201,7 @@ function bindFilters() {
 const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, kind: state.kind, ...extra }).filter(([, v]) => v)).toString();
 const connectLink = (c, dashboard) => `playscope://connect?${Object.entries({ url: c.url, org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
-  return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a> and run it. Before allowing administrator access, confirm Windows shows <b>Verified publisher: PlayScope</b>. Cancel if the publisher is unknown or different; never choose <b>Run anyway</b> for an unverified installer.</li>
+  return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a>. <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/windows-app.md#verify-the-download">Verify the GitHub attestation</a> before running it as administrator. A Windows publisher certificate is optional. If verification fails, do not run the installer.</li>
   <li>Open <a href="#/settings"><b>Dashboard Settings</b></a> over HTTPS, create an upload token pinned to this PC’s name, then choose <b>Connect this PC</b> in the one-time result.</li>
   <li>PlayScope opens with the dashboard’s upload address and scoped token filled in. Check the PC name, then save.</li>
   <li>Play a match. It appears here when the match ends.</li></ol>`;

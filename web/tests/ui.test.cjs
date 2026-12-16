@@ -168,10 +168,11 @@ test('the Connect link carries scoped proxy settings', () => {
   assert.equal(run(`connectLink(${c})`), 'playscope://connect?url=http%3A%2F%2Fnas%3A3060%2Fapi%2Fingest&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
   assert.ok(run(`connectLink(${c}, "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
 });
-test('the first install requires the authenticated publisher', () => {
+test('the first install directs users to verify the GitHub attestation before elevation', () => {
   const html = run('(() => { globalThis.location = {hostname:"nas",origin:"http://nas"}; state.connect = {}; return addPcSteps(); })()');
-  assert.ok(html.includes('<b>Verified publisher: PlayScope</b>'));
-  assert.ok(html.includes('never choose <b>Run anyway</b> for an unverified installer'));
+  assert.ok(html.includes('docs/windows-app.md#verify-the-download'));
+  assert.ok(html.includes('Verify the GitHub attestation'));
+  assert.ok(html.includes('If verification fails, do not run the installer.'));
 });
 test('the version is beside the name, with a link only when there is an update', () => {
   assert.equal(run('versionTag({version:"",update:null})'), '');

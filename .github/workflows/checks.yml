@@ -106,6 +106,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test optional Authenticode and reject broken signing configurations
+        shell: pwsh
+        run: ./scripts/test-sign-installer.ps1
       - name: Test heartbeat and update coordination on Windows
         shell: pwsh
         timeout-minutes: 3

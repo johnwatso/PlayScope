@@ -2,6 +2,23 @@
 
 Runs on each gaming PC, records its matches and chosen play sessions and sends them to [your dashboard](dashboard.md).
 
+## Verify the download
+
+Before opening the installer, check the [release notes](https://github.com/johnwatso/PlayScope/releases/latest) for the version and whether the installer also has a Windows publisher certificate. Install the [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login` if needed.
+
+For the latest release, open PowerShell in your downloads folder and run the following commands. For a specific release, set `$tag` to its exact tag instead.
+
+```powershell
+$tag = gh release view -R johnwatso/PlayScope --json tagName --jq .tagName
+if ($LASTEXITCODE -ne 0 -or !$tag) { throw "Could not identify the release" }
+gh attestation verify .\PlayScope-Setup.exe -R johnwatso/PlayScope --signer-workflow johnwatso/PlayScope/.github/workflows/release.yml --source-ref "refs/tags/$tag" --deny-self-hosted-runners
+if ($LASTEXITCODE -ne 0) { throw "Verification failed. Do not run the installer." }
+```
+
+A successful check ties the exact file to PlayScope's release workflow and tag. Use the same command with `playscope-windows-x64.zip` to check the portable build. Stop if verification fails or an attestation is missing. Older releases can predate attestations.
+
+Without Authenticode, Windows may show **Unknown publisher** even after a successful GitHub check. If the release advertises Authenticode, Windows must also show **PlayScope** as the verified publisher. Cancel if the publisher differs or a signature is invalid. An attestation does not certify the code is safe.
+
 ## What the installer includes
 
 | Part | What it adds | Ticked at first |
@@ -318,7 +335,7 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 - **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`. Inspect `sensors-found.txt` locally. Available sensors depend on your hardware.
 - **Sharing diagnostics:** choose **Export diagnostics…** in **Settings** or the tray menu. The Windows app saves a local text file with versions, helper and runtime status, and selected NVIDIA and LibreHardwareMonitor readings. Review it before sharing. Logs, settings files, URLs, paths, names and match history are excluded. **Do not share reports saved by 0.15.0.** Update and export again.
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows the dashboard port (3060 by default).
-- **Antivirus warning:** Release installers are Authenticode-signed. Before allowing administrator access, confirm Windows shows **Verified publisher: PlayScope**. Cancel if the publisher is unknown or different; never bypass that warning. If antivirus software flags a correctly signed installer, [report it to Microsoft as a false positive](https://www.microsoft.com/wdsi/filesubmission).
+- **Antivirus warning:** Stop the installation and [verify the download](#verify-the-download). If the alert persists, investigate it before allowing administrator access.
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.
 
 ## Without the installer

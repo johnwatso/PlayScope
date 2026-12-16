@@ -9,7 +9,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 ### 🔒 Security
 
 - The dashboard keeps database credentials private, limits telemetry uploads and requires authentication in proxy mode.
-- Container updates verify signed image digests. Windows releases now require a signed installer.
+- Container updates verify signed image digests. GitHub attestations cover release downloads and the dashboard image. Windows publisher signing is optional.
 - The Windows app protects saved upload tokens, requires HTTPS for remote uploads and checks the full archive copy before deleting a recording.
 - Provider downloads, XML expansion and web view messages now have resource limits.
 
