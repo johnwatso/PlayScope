@@ -43,3 +43,6 @@ try {
   foreach ($name in $original.Keys) { [Environment]::SetEnvironmentVariable($name, $original[$name]) }
   Remove-Item -LiteralPath $work.FullName -Recurse -Force
 }
+# GitHub's pwsh wrapper propagates the last native exit code. The final test
+# deliberately makes SignTool fail and has already checked that exact error.
+exit 0
