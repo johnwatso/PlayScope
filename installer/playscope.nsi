@@ -57,17 +57,28 @@ Function ${PREFIX}PrepareSetup
   InitPluginsDir
   ${GetFileName} "$PLUGINSDIR" $1
   StrCpy $SetupDir "$PROGRAMFILES64\PlayScope Installer $1"
-  System::Call 'kernel32::SetEnvironmentVariableW(w "PLAYSCOPE_SETUP_DIR", w "$SetupDir") i.r0'
+  ; Create with the final security descriptor in one Windows operation. Do not
+  ; reuse an existing directory, even if the generated name happens to collide.
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", i 1, *p .r2, p 0) i.r0'
   ${If} $0 == 0
     StrCpy $SetupDir ""
-    StrCpy $0 1
+    StrCpy $0 11
     Return
   ${EndIf}
-  nsExec::ExecToLog `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference='Stop';$$path=$$env:PLAYSCOPE_SETUP_DIR;if([IO.Directory]::Exists($$path) -or [IO.File]::Exists($$path)){exit 10};$$acl=New-Object Security.AccessControl.DirectorySecurity;$$acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NW;;;HI)');[IO.Directory]::CreateDirectory($$path,$$acl)|Out-Null"`
-  Pop $0
-  ${If} $0 != 0
+  ; SECURITY_ATTRIBUTES for the 32-bit NSIS process.
+  System::Call '*(i 12, p r2, i 0) p.r3'
+  ${If} $3 == 0
+    System::Call 'kernel32::LocalFree(p r2)'
     StrCpy $SetupDir ""
-    StrCpy $0 1
+    StrCpy $0 12
+    Return
+  ${EndIf}
+  System::Call 'kernel32::CreateDirectoryW(w "$SetupDir", p r3) i.r0'
+  System::Free $3
+  System::Call 'kernel32::LocalFree(p r2)'
+  ${If} $0 == 0
+    StrCpy $SetupDir ""
+    StrCpy $0 13
     Return
   ${EndIf}
   ; Reject a reparse point even though the fresh path is beneath a protected parent.
@@ -81,7 +92,14 @@ Function ${PREFIX}PrepareSetup
     Return
   ${EndIf}
   ClearErrors
-  File "/oname=$SetupDir\setup.ps1" "setup.ps1"
+  SetOutPath "$SetupDir"
+  ${If} ${Errors}
+    !insertmacro CleanupSetup
+    StrCpy $0 14
+    Return
+  ${EndIf}
+  File "setup.ps1"
+  SetOutPath "$WINDIR"
   ${If} ${Errors}
     !insertmacro CleanupSetup
     StrCpy $0 1
@@ -204,7 +222,8 @@ Function .onInit
   SetShellVarContext all
   Call PrepareSetup
   ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder ($0)." /SD IDOK
+    SetErrorLevel $0
     Abort
   ${EndIf}
   ; Update in place, unless /D chose a folder.
@@ -278,7 +297,8 @@ Function un.onInit
   SetShellVarContext all
   Call un.PrepareSetup
   ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "PlayScope could not create a secure temporary folder ($0)." /SD IDOK
+    SetErrorLevel $0
     Abort
   ${EndIf}
 FunctionEnd

@@ -7,7 +7,7 @@ $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PlayScope'
 function Check($what, $ok) { if (-not $ok) { throw "Failed: $what" }; Write-Output "ok: $what" }
 function Install($options) {
   $p = Start-Process $Setup -ArgumentList $options -Wait -PassThru
-  Check "installer finished ($options)" ($p.ExitCode -in 0, 3010)
+  Check "installer finished ($options), exit code $($p.ExitCode)" ($p.ExitCode -in 0, 3010)
 }
 
 # As on a PC that still has the app from before the rename.
