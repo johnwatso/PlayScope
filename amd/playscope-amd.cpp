@@ -11,6 +11,7 @@
 #include "IDisplaySettings.h"
 #include "IGPUTuning.h"
 #include "IGPUAutoTuning.h"
+#include "IGPUManualFanTuning.h"
 #include "IGPUManualGFXTuning.h"
 #include "IGPUManualPowerTuning.h"
 #include "IGPUManualVRAMTuning.h"
@@ -33,6 +34,10 @@ struct Output {
     }
     void number(const char* key, ADLX_RESULT result, adlx_int value) {
         if (ADLX_SUCCEEDED(result)) add("\t%s=%d", key, value);
+    }
+    void range(const char* key, ADLX_RESULT result, const ADLX_IntRange& v) {
+        if (ADLX_SUCCEEDED(result) && v.step > 0 && v.maxValue >= v.minValue)
+            add("\trange_%s=%d:%d:%d", key, v.minValue, v.maxValue, v.step);
     }
     void flag(const char* key, ADLX_RESULT result, adlx_bool value) {
         if (ADLX_SUCCEEDED(result)) add("\t%s=%s", key, value ? "true" : "false");
@@ -98,6 +103,37 @@ static void snapshot(IADLXSystem* system, Output& out) {
     }
     out.add("\ttuning_status=available");
     adlx_bool b = false; ADLX_RESULT r;
+    const char* id = nullptr;
+    if (ADLX_SUCCEEDED(selected->DeviceId(&id))) out.text("tuning_device_id", id);
+    if (ADLX_SUCCEEDED(selected->SubSystemId(&id))) out.text("tuning_subsystem_id", id);
+    {
+        Ref<IADLXInterface> base;
+        Ref<IADLXManualFanTuning> fan;
+        if (ADLX_SUCCEEDED(tuning->GetManualFanTuning(selected.p, &base.p)) &&
+            ADLX_SUCCEEDED(base->QueryInterface(IADLXManualFanTuning::IID(), (void**)&fan.p))) {
+            adlx_int v = 0;
+            r = fan->GetZeroRPMState(&b); out.flag("tuning_zero_rpm", r, b);
+            { ADLX_IntRange limits{}; r = fan->GetMinFanSpeedRange(&limits); out.range("min_fan", r, limits); }
+            r = fan->GetMinFanSpeed(&v); out.number("tuning_min_fan", r, v);
+            { ADLX_IntRange limits{}; r = fan->GetTargetFanSpeedRange(&limits); out.range("target_fan", r, limits); }
+            r = fan->GetTargetFanSpeed(&v); out.number("tuning_target_fan", r, v);
+            { ADLX_IntRange limits{}; r = fan->GetMinAcousticLimitRange(&limits); out.range("acoustic_limit", r, limits); }
+            r = fan->GetMinAcousticLimit(&v); out.number("tuning_acoustic_limit", r, v);
+            Ref<IADLXManualFanTuningStateList> states;
+            if (ADLX_SUCCEEDED(fan->GetFanTuningStates(&states.p)) && states->Size() <= 16) {
+                char buf[512] = {};
+                Output curve{buf, sizeof buf};
+                for (adlx_uint i = states->Begin(); i < states->End(); ++i) {
+                    Ref<IADLXManualFanTuningState> state;
+                    adlx_int temp, speed;
+                    if (!ADLX_SUCCEEDED(states->At(i, &state.p)) || !ADLX_SUCCEEDED(state->GetTemperature(&temp))
+                        || !ADLX_SUCCEEDED(state->GetFanSpeed(&speed))) { curve.len = 0; break; }
+                    curve.add("%s%d:%d", curve.len ? "|" : "", temp, speed);
+                }
+                if (curve.len) out.add("\ttuning_fan_curve=%s", buf);
+            }
+        }
+    }
     r = tuning->IsAtFactory(selected.p, &b); out.flag("tuning_factory", r, b);
     {
         Ref<IADLXInterface> base;
@@ -116,10 +152,14 @@ static void snapshot(IADLXSystem* system, Output& out) {
         if (ADLX_SUCCEEDED(tuning->GetManualGFXTuning(selected.p, &base.p)) &&
             ADLX_SUCCEEDED(base->QueryInterface(IADLXManualGraphicsTuning2::IID(), (void**)&gfx.p))) {
             adlx_int v = 0;
+            { ADLX_IntRange limits{}; r = gfx->GetGPUVoltageRange(&limits); out.range("voltage_mv", r, limits); }
             r = gfx->GetGPUVoltage(&v); out.number("tuning_voltage_mv", r, v);
+            { ADLX_IntRange limits{}; r = gfx->GetGPUMaxFrequencyRange(&limits); out.range("max_frequency_mhz", r, limits); }
             r = gfx->GetGPUMaxFrequency(&v); out.number("tuning_max_frequency_mhz", r, v);
+            { ADLX_IntRange limits{}; r = gfx->GetGPUMinFrequencyRange(&limits); out.range("min_frequency_mhz", r, limits); }
             r = gfx->GetGPUMinFrequency(&v); out.number("tuning_min_frequency_mhz", r, v);
             if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualGraphicsTuning2_1::IID(), (void**)&defaults.p))) {
+                r = defaults->GetGPUMinFrequencyDefault(&v); out.number("tuning_default_min_frequency_mhz", r, v);
                 r = defaults->GetGPUVoltageDefault(&v); out.number("tuning_default_voltage_mv", r, v);
                 r = defaults->GetGPUMaxFrequencyDefault(&v); out.number("tuning_default_max_frequency_mhz", r, v);
             }
@@ -132,6 +172,7 @@ static void snapshot(IADLXSystem* system, Output& out) {
         if (ADLX_SUCCEEDED(tuning->GetManualVRAMTuning(selected.p, &base.p)) &&
             ADLX_SUCCEEDED(base->QueryInterface(IADLXManualVRAMTuning2::IID(), (void**)&vram.p))) {
             adlx_int v = 0;
+            { ADLX_IntRange limits{}; r = vram->GetMaxVRAMFrequencyRange(&limits); out.range("vram_max_mhz", r, limits); }
             r = vram->GetMaxVRAMFrequency(&v); out.number("tuning_vram_max_mhz", r, v);
             static const char* const timings[] = {"default", "fast", "fast level 2", "automatic", "level 1", "level 2"};
             ADLX_MEMORYTIMING_DESCRIPTION timing = MEMORYTIMING_DEFAULT;
@@ -149,6 +190,7 @@ static void snapshot(IADLXSystem* system, Output& out) {
         if (ADLX_SUCCEEDED(tuning->GetManualPowerTuning(selected.p, &base.p)) &&
             ADLX_SUCCEEDED(base->QueryInterface(IADLXManualPowerTuning::IID(), (void**)&power.p))) {
             adlx_int v = 0;
+            { ADLX_IntRange limits{}; r = power->GetPowerLimitRange(&limits); out.range("power_limit_pct", r, limits); }
             r = power->GetPowerLimit(&v); out.number("tuning_power_limit_pct", r, v);
             if (ADLX_SUCCEEDED(base->QueryInterface(IADLXManualPowerTuning1::IID(), (void**)&defaults.p))) {
                 r = defaults->GetPowerLimitDefault(&v); out.number("tuning_default_power_limit_pct", r, v);
@@ -168,6 +210,8 @@ static void snapshot(IADLXSystem* system, Output& out) {
         }
     }
 }
+
+#include "experimental-power.h"
 
 static void read(Output& out) {
     out.add("info\ttuning_status=AMD ADLX unavailable");

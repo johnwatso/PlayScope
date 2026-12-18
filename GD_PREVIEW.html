@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PlayScope · Session overview</title>
+<style>
+* {box-sizing:border-box}
+:root {color-scheme:light;--ink:#1f2023;--muted:#606067;--rule:#e3e3e7;--page:#fafafa;--accent:#7856ff;font-family:"Instrument Sans","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--page)}
+body {margin:0}
+header,main,footer {max-width:1232px;margin:auto;padding-inline:clamp(16px,4vw,56px)}
+header {height:72px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--rule)}
+.brand {font-size:23px;font-weight:600;letter-spacing:-1.3px;display:flex;align-items:center;gap:10px}
+.mark {display:flex;align-items:center;gap:3px;background:var(--ink);border-radius:9px;padding:8px;height:31px}
+.mark i {width:3px;height:8px;background:#dad0ff;border-radius:4px}
+.mark i:nth-child(2){height:17px}.mark i:last-child{height:12px}
+small,.muted,footer {color:var(--muted);font-size:13px}
+.intro {display:flex;align-items:end;justify-content:space-between;gap:18px;padding:45px 0 25px}
+h1,h2,p {margin:0}
+h1 {font-size:clamp(37px,5vw,62px);font-weight:500;letter-spacing:-.065em}
+.intro p {margin-top:8px;color:var(--muted)}
+.stats {display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--rule)}
+.stat {padding:22px 18px;border-left:1px solid var(--rule)}
+.stat:first-child {border-left:0;padding-left:0}
+.stat b {font-weight:450;font-size:clamp(29px,4vw,46px);letter-spacing:-.055em;display:block;margin-top:8px;font-variant-numeric:tabular-nums}
+.stat span {font-size:16px;letter-spacing:0;color:var(--muted)}
+.panel {background:radial-gradient(ellipse at 94% 0%,#683d69 0%,transparent 44%),radial-gradient(ellipse at 0% 110%,#433187 0%,transparent 64%),#150040;color:#fff;border-radius:16px;padding:clamp(18px,3vw,34px);margin-top:28px}
+.panel-head {display:flex;justify-content:space-between;align-items:center;gap:15px}
+h2 {font-size:clamp(22px,3vw,30px);letter-spacing:-.045em;font-weight:500}
+.controls {display:flex;background:#ffffff13;border:1px solid #ffffff38;border-radius:30px;padding:3px}
+button {font:inherit;border:0;cursor:pointer}
+.controls button {padding:8px 16px;border-radius:25px;background:transparent;color:white;font-size:13px}
+.controls button[aria-pressed=true]{background:#dad0ff;color:#221340}
+button:focus-visible {outline:3px solid #ff824d;outline-offset:2px}
+figure {margin:22px 0 0}
+figcaption {color:#e3dafa;font-size:13px}
+canvas {display:block;width:100%;height:190px}
+.list-head {margin:31px 0 14px;display:flex;align-items:baseline;justify-content:space-between}
+table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td {text-align:right;border-bottom:1px solid var(--rule);padding:13px 8px;font-weight:400}
+th {font-size:12px;color:var(--muted);background:#f3f3f4}
+th:first-child,td:first-child {text-align:left;padding-left:14px}
+td:first-child {font-weight:500}
+footer {padding-block:21px 36px}
+@media(max-width:600px){
+header{height:55px}.intro,.panel-head{align-items:start;flex-direction:column}.intro{padding-top:26px;gap:9px}
+.stats{grid-template-columns:1fr 1fr}.stat:nth-child(3){border-left:0;padding-left:0}.stat:nth-child(n+3){border-top:1px solid var(--rule)}
+.stat{padding-block:14px}th,td{font-size:12px;padding-inline:4px}.panel{margin-top:20px}canvas{height:160px}
+}
+</style>
+</head>
+<body>
+<header><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>PlayScope</div><small>Dashboard preview</small></header>
+<main>
+<section aria-labelledby="title">
+<div class="intro"><div><h1 id="title">Session overview</h1><p>THE FINALS · Gaming PC</p></div><small>13 December 2026</small></div>
+<div class="stats">
+<div class="stat"><small>Average frame rate</small><b>142 <span>FPS</span></b></div>
+<div class="stat"><small>Average latency</small><b>28 <span>ms</span></b></div>
+<div class="stat"><small>Packet loss</small><b>0.2<span>%</span></b></div>
+<div class="stat"><small>Time played</small><b>48 <span>min</span></b></div>
+</div>
+</section>
+<section class="panel" aria-labelledby="chart-title">
+<div class="panel-head"><h2 id="chart-title">Match performance</h2><div class="controls" role="group" aria-label="Chart metric">
+<button type="button" aria-pressed="true" data-key="fps">Frame rate</button><button type="button" aria-pressed="false" data-key="latency">Latency</button></div></div>
+<figure><figcaption id="caption" aria-live="polite">Average FPS by match</figcaption><canvas aria-label="Match averages are also listed in the table below." role="img"></canvas></figure>
+</section>
+<section aria-labelledby="matches"><div class="list-head"><h2 id="matches">Match history</h2><small>4 matches</small></div>
+<table><thead><tr><th scope="col">Match</th><th scope="col">Duration</th><th scope="col">Avg FPS</th><th scope="col">Latency</th><th scope="col">Loss</th></tr></thead>
+<tbody>
+<tr><td>Match 1</td><td>12 min</td><td>140</td><td>26 ms</td><td>0.0%</td></tr>
+<tr><td>Match 2</td><td>12 min</td><td>152</td><td>24 ms</td><td>0.0%</td></tr>
+<tr><td>Match 3</td><td>12 min</td><td>128</td><td>38 ms</td><td>0.8%</td></tr>
+<tr><td>Match 4</td><td>12 min</td><td>148</td><td>24 ms</td><td>0.0%</td></tr>
+</tbody></table></section>
+</main><footer>Illustrative session data</footer>
+<script>
+const canvas = document.querySelector('canvas');
+const metrics = {
+  fps: {column:2, label:'Average FPS by match', ticks:[120,140,160], color:'#cfbeff'},
+  latency: {column:3, label:'Average latency by match (ms)', ticks:[20,30,40], color:'#ffbfac'}
+};
+let selected = 'fps';
+function draw() {
+  const {width,height} = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio,ratio);
+  const metric = metrics[selected];
+  const bottom = height - 32;
+  const x = index => 40 + index * (width - 70) / 3;
+  const y = value => bottom - (value - metric.ticks[0]) / (metric.ticks[2] - metric.ticks[0]) * (bottom - 22);
+  ctx.font = '12px Arial';
+  ctx.fillStyle = '#e3dafa';
+  for (const tick of metric.ticks) {
+    ctx.fillText(tick,0,y(tick)+4);
+    ctx.strokeStyle = '#ffffff33';
+    ctx.beginPath(); ctx.moveTo(32,y(tick)); ctx.lineTo(width-12,y(tick)); ctx.stroke();
+  }
+  const values = Array.from(document.querySelectorAll('tbody tr'), row => parseFloat(row.cells[metric.column].textContent));
+  ctx.beginPath();
+  values.forEach((v,i) => i === 0 ? ctx.moveTo(x(i),y(v)) : ctx.lineTo(x(i),y(v)));
+  ctx.lineWidth = 3; ctx.strokeStyle = metric.color; ctx.stroke();
+  ctx.textAlign = 'center';
+  values.forEach((v,i) => {
+    ctx.fillStyle = metric.color;
+    ctx.beginPath(); ctx.arc(x(i),y(v),5,0,Math.PI*2); ctx.fill();
+    ctx.fillText(v,x(i),y(v)-11);
+    ctx.fillStyle = '#e3dafa'; ctx.fillText('Match '+(i+1),x(i),height-7);
+  });
+}
+document.querySelector('.controls').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  selected = button.dataset.key;
+  for (const control of document.querySelectorAll('.controls button')) control.setAttribute('aria-pressed',String(control === button));
+  document.getElementById('caption').textContent = metrics[selected].label;
+  draw();
+});
+new ResizeObserver(draw).observe(canvas);
+draw();
+</script>
+</body></html>

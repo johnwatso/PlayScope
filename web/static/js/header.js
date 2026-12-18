@@ -13,16 +13,23 @@ function drawHeader(error) {
   const lastEl = document.getElementById("last-recording");
   lastEl.textContent = last?.last ? `Last: ${ago(last.last)}` : "No recordings yet";
   lastEl.title = last?.last ? `Last recording ${when(last.last)}` : "";
-  document.querySelector(".who .pc-dot").className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
+  // Older dashboards only reported PCs with a live recording.
+  const online = state.connected?.filter(name => !state.pc || name === state.pc).length ?? playing.length;
+  const dotClass = `pc-dot ${error ? "down" : online ? "live" : ""}`;
+  const connection = error ? "Connection unavailable" : online ? "Connected" : "No recent check-in";
+  const dot = document.querySelector(".who .pc-dot");
+  dot.className = dotClass;
+  dot.title = connection;
   el.className = `status ${error ? "down" : playing.length ? "live" : ""}`;
   el.innerHTML = error ? "Can’t reach the database"
     : playing.length > 1 ? `<a href="#/live">${playing.length} PCs playing</a>`
     : playing.length ? `<a href="#/live">${esc(playing[0].now.game)} · ${f0(playing[0].now.fps)} fps</a>`
-    : last ? "Not recording" : "Connect a gaming PC";
+    : online ? `${online > 1 ? online + " PCs connected" : "Connected"} · Idle`
+    : last ? (state.connected ? "No recent check-in" : "Not recording") : "Connect a gaming PC";
   document.querySelector('#nav [data-page="live"]').classList.toggle("on", playing.length > 0);
   const names = state.pcs.map((p) => p.name), box = document.getElementById("pc"), barPc = document.getElementById("bar-pc");
   const barDot = barPc?.querySelector(".pc-dot");
-  if (barDot) barDot.className = `pc-dot ${error ? "down" : playing.length ? "live" : ""}`;
+  if (barDot) { barDot.className = dotClass; barDot.title = connection; }
   const wanted = names.join("\n") + `\n${state.pc}`;
   if (box.dataset.shown === wanted) return; // don't close a select someone has open
   box.dataset.shown = wanted;
@@ -41,30 +48,41 @@ function drawHeader(error) {
   if (select) select.onchange = () => onPcChange(select.value);
   if (barPc) {
     barPc.hidden = !names.length;
+    const light = `<span class="${dotClass}" title="${connection}" aria-hidden="true"></span>`;
     barPc.innerHTML = names.length > 1
-      ? `<select aria-label="Active PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>`
-      : names.length === 1 ? `<span class="bar-pc-pill"><span class="pc-dot ${error ? "down" : playing.length ? "live" : ""}" aria-hidden="true"></span>${esc(names[0])}</span>` : "";
+      ? `${light}<select aria-label="Active PC">${options([["", "All PCs"], ...names.map((n) => [n, n])], state.pc)}</select>`
+      : names.length === 1 ? `<span class="bar-pc-pill">${light}${esc(names[0])}</span>` : "";
     const barSelect = barPc.querySelector("select");
     if (barSelect) barSelect.onchange = () => onPcChange(barSelect.value);
   }
 }
-function mergePcs(recorded, live) {
-  const known = new Set(recorded.map((p) => p.name));
-  return [...recorded, ...live.filter((p) => !known.has(p.name)).map((p) => ({ name: p.name, matches: 0, last: p.now.t, gpu: null }))];
+function mergePcs(recorded, live, connected = []) {
+  const pcs = new Map(recorded.map(p => [p.name, p]));
+  for (const name of [...live.map(p => p.name), ...connected]) {
+    if (!pcs.has(name)) pcs.set(name, { name, matches: 0, last: 0, gpu: null });
+  }
+  return [...pcs.values()];
 }
 async function loadPcs() {
   const [recorded, connect] = await Promise.all([api("/api/pcs"), api("/api/connect")]);
   state.connect = connect;
-  state.pcs = mergePcs(recorded.pcs, state.live);
+  state.connected = recorded.connected ?? null;
+  state.pcs = mergePcs(recorded.pcs, state.live, state.connected ?? []);
   if (state.pc && !state.pcs.some((p) => p.name === state.pc)) { state.pc = ""; store("pc", ""); }
 }
 /** Returns whether a match has started or ended since the last look. */
 async function loadLive() {
   const names = () => state.live.map((p) => [p.name, p.now.game, p.now.session_kind, p.now.server, p.now.session_start_unix].join("|")).join("\n"), before = names();
-  state.live = (await api("/api/live")).pcs;
-  if (before === names()) return false;
-  await loadPcs();
-  return true;
+  const live = await api("/api/live");
+  state.connected = live.connected ?? null;
+  state.live = live.pcs;
+  const changed = before !== names();
+  // A PC can check in before its first recording. Otherwise changing just the light needs no history query.
+  const known = new Set(state.pcs.map(p => p.name));
+  const missing = state.connected?.some(name => !known.has(name));
+  const expired = state.pcs.some(p => !p.matches && !state.live.some(l => l.name === p.name) && !state.connected?.includes(p.name));
+  if (changed || missing || expired) await loadPcs();
+  return changed;
 }
 let polling = false, nextPoll = 0, pendingLiveRefresh = false;
 /** Every 2 seconds while a PC is playing or a live page is open; every 15 otherwise, to notice a match starting. */
@@ -97,7 +115,7 @@ async function pollLive() {
     if (changed && ["gpu", "cpu"].includes(currentPage()) && !hardwareFeed) await refresh();
     // A match just started or ended, so the lists are out of date — avoid interrupting active text entry.
     const editing = document.activeElement?.matches?.("input, textarea, select");
-    if (changed && ["overview", "pcs", "live"].includes(currentPage())) pendingLiveRefresh = true;
+    if (changed && ["overview", "pcs", "live", "sessions", "play", "benchmarks"].includes(currentPage())) pendingLiveRefresh = true;
     if (pendingLiveRefresh && !editing && !document.getElementById("confirm-dialog")?.open) {
       pendingLiveRefresh = false;
       await refresh();

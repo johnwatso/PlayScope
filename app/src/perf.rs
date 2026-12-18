@@ -43,7 +43,9 @@ pub fn diagnostic_fields(info: &HashMap<String, String>) -> Vec<(String, String)
         "tuning_status", "tuning_gpu", "tuning_factory", "tuning_auto_uv", "tuning_auto_oc", "tuning_auto_vram_oc", "tuning_preset",
         "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz", "tuning_default_max_frequency_mhz",
         "tuning_min_frequency_mhz", "tuning_vram_max_mhz", "tuning_default_vram_max_mhz", "tuning_memory_timing",
-        "tuning_power_limit_pct", "tuning_default_power_limit_pct",
+        "tuning_power_limit_pct", "tuning_default_power_limit_pct", "tuning_device_id", "tuning_subsystem_id",
+        "tuning_default_min_frequency_mhz", "tuning_zero_rpm", "tuning_fan_curve", "tuning_target_fan", "tuning_min_fan",
+        "tuning_acoustic_limit", "tuning_power_limit_mw", "tuning_default_power_limit_mw", "tuning_mixed", "tuning_incomplete", "tuning_checks",
         "diagnostics_status", "sensors_status", "sensors_error", "nvml_status", "fan_1_name", "fan_2_name", "fan_3_name", "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name"];
     allowed.iter().filter_map(|k| {
         let value: String = info.get(*k)?.chars().filter(|c| !c.is_control()).take(1024).collect();
@@ -334,20 +336,21 @@ fn sensors_command(script: &Path, lhm: &Path, data: &Path) -> Option<Command> {
 #[cfg(not(windows))]
 fn sensors_command(_: &Path, _: &Path, _: &Path) -> Option<Command> { None }
 
-/// The hardware details and graphics tuning right now, outside a match: the sensor script's "info" line and,
-/// when installed, the AMD helper's. Blocks for up to 45 s, so call it off the sampler thread.
-pub fn inventory(dir: &Path, data: &Path) -> HashMap<String, String> {
-    inventory_with_sensors(dir, data).0
-}
-
 /// Keep the one-shot LibreHardwareMonitor sample separate from the hardware inventory.
 /// Diagnostics can compare it with NVML without exporting raw sensor names or files.
 pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, String>, HashMap<String, f64>) {
+    inventory_probe(dir, data, false)
+}
+pub fn benchmark_settings(dir: &Path, data: &Path) -> HashMap<String,String> {
+    inventory_probe(dir, data, true).0
+}
+fn inventory_probe(dir:&Path,data:&Path,tuning_only:bool) -> (HashMap<String,String>,HashMap<String,f64>) {
     let shared: Arc<Mutex<Shared>> = Default::default();
     let script = dir.join(SENSOR_SCRIPT);
     let sensors = script.is_file().then(|| {
         let sh = shared.clone();
         let mut command = sensors_command(&script, &dir.join("lhm"), data)?;
+        if tuning_only { command.arg("-TuningOnly"); }
         spawn_lines(&mut command, move |line| sensor_line(&mut sh.lock().unwrap(), line))
     }).flatten();
     let amd_exe = dir.join("playscope-amd.exe");
@@ -356,7 +359,8 @@ pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, Strin
     let started = Instant::now();
     let (mut sensors, mut amd) = (sensors, amd);
     loop {
-        let sensors_done = sensors.is_none() || shared.lock().unwrap().sensors_at.is_some() || started.elapsed() > Duration::from_secs(45);
+        let sensors_done = sensors.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None)))
+            || shared.lock().unwrap().sensors_at.is_some() || started.elapsed() > Duration::from_secs(if tuning_only { 9 } else { 45 });
         if sensors_done { if let Some(mut c) = sensors.take() { let _ = c.kill(); let _ = c.wait(); } }
         let amd_done = match amd.as_mut() { None => true, Some(c) => !matches!(c.try_wait(), Ok(None)) || started.elapsed() > Duration::from_secs(10) };
         if amd_done { if let Some(mut c) = amd.take() { let _ = c.kill(); let _ = c.wait(); } }
@@ -368,8 +372,14 @@ pub fn inventory_with_sensors(dir: &Path, data: &Path) -> (HashMap<String, Strin
         let sample = shared.lock().unwrap();
         (sample.info.clone(), sample.sensors.clone())
     };
-    info.extend(amd_info.lock().unwrap().info.clone());
-    if let Some(nv) = nvml::Session::open() {
+    if !info.get("gpu").is_some_and(|g| g.to_lowercase().contains("nvidia")) {
+        info.extend(amd_info.lock().unwrap().info.clone());
+    }
+    if let Some(nv) = nvml::Session::open().filter(|_| info.get("gpu").is_some_and(|g| {
+        let name = g.to_ascii_lowercase();
+        name.contains("nvidia") || name.contains("geforce") || name.contains("quadro")
+    })) {
+        info.retain(|k, _| !k.starts_with("tuning_"));
         info.extend(nv.info());
     }
     (info, readings)
@@ -540,19 +550,61 @@ fn start_presentmon(pm_exe: &Path, data: &Path, pid: u32, label: &str, run: u32,
     Ok(child)
 }
 
+/// Keep the original snapshot intact. Lost capabilities are different from a confirmed change.
+fn recheck(first: &mut HashMap<String, String>, next: &HashMap<String, String>) {
+    let keys = |k: &&String| k.starts_with("tuning_") && !matches!(k.as_str(), "tuning_mixed" | "tuning_incomplete" | "tuning_checks" | "tuning_status");
+    let changed = first.keys().filter(keys).any(|k| next.get(k).is_some_and(|v| first[k] != *v));
+    if changed { first.insert("tuning_mixed".into(), "true".into()); }
+    if next.get("tuning_status").map(String::as_str) != Some("available") ||
+       first.keys().filter(keys).any(|k| !next.contains_key(k)) || next.keys().filter(keys).any(|k| !first.contains_key(k)) {
+        first.insert("tuning_incomplete".into(), "true".into());
+    }
+}
+
+#[derive(Default)]
+pub struct Intervals {
+    pub aligned_seconds: u32,
+    pub fps_sum: f64,
+    pub watts_sum: f64,
+    n: u64, sum: f64, squares: f64,
+}
+impl Intervals {
+    fn add(&mut self, frames: &[f32], watts: Option<f64>) {
+        let total = frames.iter().map(|v| *v as f64).sum::<f64>();
+        for &ms in frames {
+            self.n += 1;
+            self.sum += ms as f64;
+            self.squares += (ms as f64).powi(2);
+        }
+        // Reject partial seconds and gaps. Both sides use exactly the same one-second bins.
+        if let Some(w) = watts.filter(|w| w.is_finite() && *w > 0.0 && (800.0..=1200.0).contains(&total)) {
+            self.aligned_seconds += 1;
+            self.fps_sum += frames.len() as f64 * 1000.0 / total;
+            self.watts_sum += w;
+        }
+    }
+    pub fn deviation(&self) -> Option<f64> {
+        let n = self.n as f64;
+        (n > 1.0).then(|| (self.squares / n - (self.sum / n).powi(2)).max(0.0).sqrt())
+    }
+}
+
 /// FPS + sensors for one match. Dropping it stops both helpers.
 pub struct Session {
     pm: Capture,
-    restart: Box<dyn Fn(u32) -> Capture + Send>,
+    restart: Box<dyn Fn(u32, u32) -> Capture + Send>,
     restarts: u32,
     lhm: Option<Child>,
     nvml: Option<nvml::Session>,
     amd: Option<Child>,
     amd_started: std::time::Instant,
+    amd_path: std::path::PathBuf,
+    checks: u32,
+    pub intervals: Intervals,
     amd_installed: bool,
     amd_timed_out: bool,
     amd_exited: bool,
-    pid: u32,
+    pub(crate) pid: u32,
     recording: bool, // a match or play session, not the overlay
     probe: display::Probe,
     pub display: display::Tracker,
@@ -593,12 +645,12 @@ impl Session {
     /// Empty outside a match, for the overlay only: nothing is kept.
     pub fn start(dir: &Path, data: &Path, pid: u32, label: &str) -> Session {
         let shared: Arc<Mutex<Shared>> = Default::default();
-        let restart: Box<dyn Fn(u32) -> Capture + Send> = {
+        let restart: Box<dyn Fn(u32, u32) -> Capture + Send> = {
             let (dir, data, label, sh) = (dir.to_path_buf(), data.to_path_buf(), label.to_string(), shared.clone());
             // Its own file each time, so a restart keeps the frames from before.
-            Box::new(move |n| Capture::start(&dir, &data, pid, &if n == 0 { label.clone() } else { format!("{label} {}", n + 1) }, n, &sh))
+            Box::new(move |pid, n| Capture::start(&dir, &data, pid, &if n == 0 { label.clone() } else { format!("{label} {}", n + 1) }, n, &sh))
         };
-        let pm = restart(0);
+        let pm = restart(pid, 0);
         let lhm_dir = dir.join("lhm");
         let lhm = {
             let script = dir.join(SENSOR_SCRIPT);
@@ -619,7 +671,7 @@ impl Session {
         let amd_exe = dir.join("playscope-amd.exe"); // optional: see amd/
         let amd_installed = !label.is_empty() && amd_exe.exists();
         let amd = amd_installed.then(|| spawn_lines(&mut Command::new(&amd_exe), move |line| amd_line(&mut sh.lock().unwrap(), line))).flatten();
-        Session { pm, restart, restarts: 0, lhm, nvml, amd, amd_started: std::time::Instant::now(), amd_installed, amd_timed_out: false, amd_exited: false,
+        Session { pm, restart, restarts: 0, lhm, nvml, amd, amd_started: Instant::now(), amd_path: amd_exe, checks: 0, intervals: Default::default(), amd_installed, amd_timed_out: false, amd_exited: false,
             pid, recording: !label.is_empty(), probe: Default::default(), display: Default::default(),
             shared, frames: Frames::new(), peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(),
             pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
@@ -629,12 +681,19 @@ impl Session {
     pub fn fps_problem(&mut self) -> Option<FpsProblem> { self.pm.problem() }
     /// This run of PresentMon has seen frames.
     pub fn has_frames(&self) -> bool { self.pm.frames > 0 }
+    /// A benchmark can launch a different process for each workload. Keep the session and sensors running.
+    pub fn follow_process(&mut self, pid: u32) -> bool {
+        if pid == self.pid { return false }
+        self.pid = pid;
+        self.restart_fps();
+        true
+    }
     /// Starts PresentMon again, after it was fixed.
     pub fn restart_fps(&mut self) {
         // Stop the old one first: both use the same trace.
         self.pm = Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
         self.restarts += 1;
-        self.pm = (self.restart)(self.restarts);
+        self.pm = (self.restart)(self.pid, self.restarts);
     }
 
     /// FPS since the last call and the latest sensor readings, without counting them towards the match.
@@ -664,6 +723,22 @@ impl Session {
                 self.amd_exited = true;
             }
         }
+        if self.recording && self.amd_started.elapsed() >= Duration::from_secs(60) {
+            self.amd_started = Instant::now();
+            self.checks += 1;
+            if let Some(nv) = &self.nvml {
+                let flag = match nv.limit_changed() { Some(true) => Some("tuning_mixed"), None => Some("tuning_incomplete"), _ => None };
+                if let Some(key) = flag { self.shared.lock().unwrap().info.insert(key.into(), "true".into()); }
+            } else if self.amd_installed && self.shared.lock().unwrap().info.get("tuning_status").is_some_and(|v| v == "available") {
+                let sh = self.shared.clone();
+                self.amd = spawn_lines(&mut Command::new(&self.amd_path), move |line| {
+                    if let Some(rest) = line.strip_prefix("info\t") {
+                        recheck(&mut sh.lock().unwrap().info, &kv(rest));
+                    }
+                });
+                if self.amd.is_none() { self.shared.lock().unwrap().info.insert("tuning_incomplete".into(), "true".into()); }
+            }
+        }
         let (raw, lhm_sensors, csv) = {
             let mut s = self.shared.lock().unwrap();
             s.peeked = 0;
@@ -677,6 +752,7 @@ impl Session {
         self.stutters.add(&stutters);
         let ft = &pm.frame_ms;
         for &ms in ft { self.frames.add(ms) }
+        self.intervals.add(ft, sensors.get("gpu_power").copied());
         self.pm_frames += pm.frames as u64;
         self.pm.frames += pm.frames as u64;
         self.pm_dropped += pm.dropped as u64;
@@ -738,8 +814,10 @@ impl Session {
     pub fn info(&self) -> HashMap<String, String> {
         let mut info = self.shared.lock().unwrap().info.clone();
         if let Some(nv) = &self.nvml {
+            info.retain(|k, _| !k.starts_with("tuning_") || matches!(k.as_str(), "tuning_mixed" | "tuning_incomplete"));
             info.extend(nv.info());
         }
+        info.insert("tuning_checks".into(), self.checks.to_string());
         info
     }
     pub fn peak(&self, k: &str) -> Option<f64> { self.peak.get(k).copied() }
@@ -776,6 +854,21 @@ mod tests {
         assert_eq!(state.sensors["gpu_hotspot"], 99.);
     }
 
+    #[test]
+    fn changes_and_coverage() {
+        let mut first = kv("tuning_status=available\ttuning_voltage_mv=-70");
+        recheck(&mut first, &kv("tuning_status=available"));
+        assert!(!first.contains_key("tuning_mixed"));
+        assert!(first.contains_key("tuning_incomplete"));
+        recheck(&mut first, &kv("tuning_status=available\ttuning_voltage_mv=-75"));
+        assert_eq!(first["tuning_mixed"], "true");
+        let mut bins = Intervals::default();
+        bins.add(&[5.0; 200], Some(250.0));
+        bins.add(&[10.0; 100], None);
+        bins.add(&[5.0; 5], Some(20.0));
+        assert_eq!(bins.aligned_seconds, 1);
+        assert_eq!(bins.fps_sum / bins.watts_sum, 0.8);
+    }
     #[test]
     fn tuning_labels() {
         let label = |pairs: &[(&str, &str)]| {
@@ -1006,7 +1099,7 @@ mod tests {
         let none = || Capture { child: None, problem: None, errors: Default::default(), started: Instant::now(), exited: None, frames: 0 };
         let shared: Arc<Mutex<Shared>> = Default::default();
         shared.lock().unwrap().csv = PmCsv::header("SwapChainAddress,MsBetweenPresents,MsGPUBusy,MsCPUBusy").map(Arc::new);
-        Session { pm: none(), restart: Box::new(move |_| none()), restarts: 0, lhm: None, nvml: None, amd: None, amd_started: Instant::now(), amd_installed: false,
+        Session { pm: none(), restart: Box::new(move |_, _| none()), restarts: 0, lhm: None, nvml: None, amd: None, amd_started: Instant::now(), amd_path: Default::default(), checks: 0, intervals: Default::default(), amd_installed: false,
             amd_timed_out: false, amd_exited: false, pid: 0, recording: false, probe: Default::default(), display: Default::default(), shared, frames: Frames::new(),
             peak: HashMap::new(), sum: HashMap::new(), pm_text: HashMap::new(), pm_frames: 0, pm_dropped: 0, detector: Default::default(), stutters: Default::default() }
     }
@@ -1030,6 +1123,16 @@ mod tests {
         s.peek();
         assert_eq!(s.second().stutters, Stutters::default()); // no new frames
         assert_eq!((s.stutters.count, s.stutters.gpu, s.stutters.frames, s.stutters.seconds, s.stutters.ms), (1, 1, 71, 2, 760)); // the seconds added up
+    }
+
+    #[test]
+    fn changing_benchmark_process_keeps_the_session() {
+        let mut s = session();
+        feed(&s, 0, 100, "0xA,10,8,6");
+        s.second();
+        assert!(s.follow_process(25));
+        assert!(!s.follow_process(25));
+        assert_eq!((s.pid, s.restarts, s.stutters.frames), (25, 1, 70));
     }
 
     #[test]

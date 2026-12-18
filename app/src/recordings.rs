@@ -63,6 +63,11 @@ impl Default for Settings {
 fn single_line(s: &str) -> String { s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string() }
 
 impl Settings {
+    /// Activating deletion or moving its deadline earlier can affect existing archives.
+    pub fn earlier_deletion(&self, saved: &Self) -> Option<u32> {
+        self.delete_after.filter(|days| saved.delete_after.is_none_or(|before| *days < before))
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut s = Settings::default();
         for line in text.lines() {
@@ -1293,6 +1298,19 @@ mod tests {
     fn run(e: &mut Engine, s: &Settings, host: &mut dyn Host) {
         for _ in 0..100 { if matches!(e.step(s, host), Outcome::Idle) { return } }
         panic!("never finished");
+    }
+
+    #[test]
+    fn only_new_or_shorter_deletion_rules_need_confirmation() {
+        let keep = Settings::default();
+        let week = Settings { delete_after: Some(7), ..keep.clone() };
+        let now = Settings { delete_after: Some(0), ..keep.clone() };
+        assert_eq!(week.earlier_deletion(&keep), Some(7));
+        assert_eq!(now.earlier_deletion(&week), Some(0));
+        assert_eq!(now.earlier_deletion(&keep), Some(0));
+        assert_eq!(week.earlier_deletion(&week), None);
+        assert_eq!(week.earlier_deletion(&now), None);
+        assert_eq!(keep.earlier_deletion(&week), None);
     }
 
     #[test]

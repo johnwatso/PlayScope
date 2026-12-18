@@ -23,17 +23,21 @@ pub struct Reply { pub watching: bool, pub upload_secs: u64, pub version: String
 /// What the rest of the app goes by: how often to upload, and the version the dashboard could update to.
 #[derive(Clone, Debug, PartialEq)]
 /// `location` is where the dashboard says the server asked about is.
-pub struct State { pub upload_secs: u64, pub dashboard_version: Option<String>, pub dashboard_update: Option<String>, pub location: Option<(IpAddr, String)> }
+pub struct State { pub replied_at: Option<Instant>, pub upload_secs: u64, pub dashboard_version: Option<String>, pub dashboard_update: Option<String>, pub location: Option<(IpAddr, String)> }
 
 impl Default for State {
-    fn default() -> Self { State { upload_secs: FAST, dashboard_version: None, dashboard_update: None, location: None } }
+    fn default() -> Self { State { replied_at: None, upload_secs: FAST, dashboard_version: None, dashboard_update: None, location: None } }
 }
 
 impl State {
+    pub fn connected(&self) -> bool {
+        self.replied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+    }
+
     /// No answer, or none that makes sense, is the same as no dashboard.
     pub fn from_reply(reply: Option<Reply>, server: Option<IpAddr>) -> State {
         reply.map_or_else(State::default, |r| State {
-            upload_secs: r.upload_secs,
+            replied_at: Some(Instant::now()), upload_secs: r.upload_secs,
             dashboard_version: (!r.version.is_empty()).then_some(r.version),
             dashboard_update: r.update,
             location: server.zip(r.location),
@@ -214,8 +218,8 @@ pub fn start(dashboard: impl Fn() -> Option<Ask> + Send + 'static,
             if let Some(t) = last { status += &format!("&uploaded={t}") }
         }
         let now = ask_with_status(dashboard(), &status);
+        *shared.lock().unwrap() = now.clone();
         apply(&now);
-        *shared.lock().unwrap() = now;
         std::thread::sleep(EVERY.saturating_sub(started.elapsed()));
     });
     state
@@ -445,9 +449,9 @@ mod tests {
 
     #[test]
     fn falls_back_to_every_two_seconds_and_clears_the_notice() {
-        let stale = State { upload_secs: SLOW, dashboard_version: Some("0.9.3".into()), dashboard_update: Some("0.10.0".into()), location: None };
+        let stale = State { replied_at: Some(Instant::now()), upload_secs: SLOW, dashboard_version: Some("0.9.3".into()), dashboard_update: Some("0.10.0".into()), location: None };
         assert_eq!(State::from_reply(None, None), State::default());
-        assert_eq!(State::default(), State { upload_secs: FAST, dashboard_version: None, dashboard_update: None, location: None });
+        assert_eq!(State::default(), State { replied_at: None, upload_secs: FAST, dashboard_version: None, dashboard_update: None, location: None });
         assert_ne!(State::from_reply(None, None), stale);
         assert_eq!(ask(None), State::default()); // no dashboard
         assert_eq!(ask(Some(("https://playscope.invalid".into(), "PC".into(), None))), State::default()); // never resolves
@@ -460,7 +464,9 @@ mod tests {
     fn asks_a_real_dashboard() {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"protocol\": 1, \"watching\": false, \"upload_interval_s\": 15, \"version\": \"0.9.3\", \"update\": {\"version\": \"0.9.4\", \"url\": \"https://github.com/x\"}}");
         let state = ask(Some((format!("http://127.0.0.1:{port}"), "Living room".into(), None)));
-        assert_eq!(state, State { upload_secs: SLOW, dashboard_version: Some("0.9.3".into()), dashboard_update: Some("0.9.4".into()), location: None });
+        assert!(state.connected());
+        assert!(!State { replied_at: Some(Instant::now() - Duration::from_secs(30)), ..state.clone() }.connected());
+        assert_eq!(state, State { replied_at: state.replied_at, upload_secs: SLOW, dashboard_version: Some("0.9.3".into()), dashboard_update: Some("0.9.4".into()), location: None });
         let got = got.join().unwrap();
         assert!(got.starts_with("GET /api/agent?pc=Living%20room HTTP/1.0\r\n"), "{got}");
 
@@ -494,7 +500,9 @@ mod tests {
         let (port, got) = dashboard("HTTP/1.0 200 OK\r\n\r\n{\"protocol\":1,\"watching\":true,\"upload_interval_s\":2,\"version\":\"0.9.3\",\"update\":null}");
         let (tx, rx) = std::sync::mpsc::channel();
         let state = start(move || Some((format!("http://127.0.0.1:{port}"), "PC".into(), None)), || Some((7, Some(123))), move |s| { let _ = tx.send(s.clone()); });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), State { upload_secs: FAST, dashboard_version: Some("0.9.3".into()), dashboard_update: None, location: None });
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(first.connected());
+        assert_eq!(first, State { replied_at: first.replied_at, upload_secs: FAST, dashboard_version: Some("0.9.3".into()), dashboard_update: None, location: None });
         assert!(got.join().unwrap().contains("&queued=7&uploaded=123 HTTP/1.0"));
         // The listener is gone, so the next answer, 5 s later, is the fallback.
         let started = Instant::now();

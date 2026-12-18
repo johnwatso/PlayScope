@@ -235,6 +235,22 @@ impl Catalog {
         list
     }
 
+    /// Steam's square app icon lives directly under the app id. Ignore the posters, logos and
+    /// headers alongside it and in subfolders. New icons can coexist with older cached copies.
+    pub fn thumbnail(&self, game: &str) -> Option<PathBuf> {
+        let app = self.app_id(game)?.to_string();
+        self.roots.iter().filter_map(|root| {
+            std::fs::read_dir(root.join("appcache/librarycache").join(&app)).ok()
+        }).flatten().flatten().filter_map(|entry| {
+            let path = entry.path();
+            let stem = path.file_stem()?.to_str()?;
+            if !path.extension()?.eq_ignore_ascii_case("jpg") || stem.len() != 40
+                || !stem.bytes().all(|b| b.is_ascii_hexdigit()) { return None }
+            let meta = entry.metadata().ok()?;
+            (meta.is_file() && meta.len() > 0).then(|| (meta.modified().ok(), path))
+        }).max().map(|(_, path)| path)
+    }
+
     /// A picture Steam keeps of a game for its library, if it has one: the tall one, or else its wide banner or
     /// background, which is cut to fit. Steam saves them as the library shows each game. Nothing is downloaded.
     pub fn artwork(&self, game: &str) -> Option<PathBuf> {
@@ -721,6 +737,19 @@ mod tests {
             assert_eq!(catalog.artwork(name), Some(cache.join(file)));
         }
         assert_eq!((catalog.artwork("Bad"), catalog.artwork("Not installed")), (None, None));
+        // Square slots must never crop a poster, or pick up another game's icon.
+        let hash = "9532db560dca3b4982f4af3f5981b6b2ce2a6909";
+        for file in ["header.jpg", "logo.png", "abcdef.jpg", &format!("bde08/{hash}.jpg"), &format!("{hash}.png")] {
+            std::fs::write(cache.join("2073850").join(file), "x").unwrap();
+        }
+        let icon = cache.join(format!("2073850/{hash}.jpg"));
+        std::fs::write(&icon, "").unwrap();
+        assert_eq!(catalog.thumbnail("The Finals"), None);
+        std::fs::write(&icon, "x").unwrap();
+        assert_eq!(catalog.thumbnail("The Finals"), Some(icon));
+        assert_eq!(catalog.artwork("The Finals"), Some(cache.join("2073850/bde08/library_capsule.jpg")));
+        assert_eq!(catalog.thumbnail("Counter-Strike 2"), None);
+        assert_eq!(catalog.thumbnail("Bad"), None);
         // Without a tall picture, the banner, then the background, wherever each is.
         std::fs::create_dir_all(cache.join("20/a1")).unwrap();
         let game20 = Catalog { games: vec![game("Banner", "20")], roots: vec![root.clone()], ..Default::default() };

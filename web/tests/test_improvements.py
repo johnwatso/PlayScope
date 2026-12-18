@@ -216,6 +216,22 @@ class IngestAndMetaApiTests(unittest.TestCase):
         with self.assertRaises(server.BadRequest):
             server._validated_ingest(valid, "Alex", scoped=True, precision="ns", now=now)
 
+    def test_scoped_tuning_and_rolling_samples(self):
+        now = 1_800_000_000
+        samples = "|".join(str(now-i) + ",12.123" * len(server.stability.SENSORS) for i in reversed(range(90)))
+        rows = [
+            f'hopwatch_match,game=Game tuning_checks="2",tuning_device_id="7550",frame_sd_ms=2,aligned_seconds=60i {now}',
+            f'hopwatch_benchmark,test=Nomad attribution="Observed",score=7421,gpu_load_avg=95,gpu_power_avg=280 {now}',
+            f'playscope_stability,pc=Spoofed samples="{samples}",events="{now},display,2",recovered=1i,last_unix={now}i {now}',
+        ]
+        payload, points, _, _ = server._validated_ingest("\n".join(rows).encode(), "Desk", scoped=True, now=now)
+        self.assertEqual(points, 3)
+        self.assertEqual(payload.count(b"pc=Desk"), 3)
+        for line in (rows[-1].replace("samples=", "private="), rows[-1].replace(samples, samples + "|1,2"),
+                     rows[-1].replace("12.123", "secret"), rows[1].replace("score=", "write_gpu=")):
+            with self.assertRaises(server.BadRequest):
+                server._validated_ingest(line.encode(), "Desk", scoped=True, now=now)
+
     def test_scoped_ingest_gate_limits_rate_and_concurrency(self):
         gate = server._IngestGate()
         self.assertEqual(gate.begin("friend", now=0), 0)
@@ -346,6 +362,19 @@ class ReliabilityTests(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_idle_check_ins_expire_without_creating_live_recordings(self):
+        with mock.patch.object(server, "HEARTBEATS", {}), mock.patch.object(server, "flux", return_value=[]), \
+             mock.patch.object(server.time, "time", return_value=1000) as now:
+            server.remember_agent("Desk", {})
+            now.return_value += 29
+            server.remember_agent("Laptop", {})
+            self.assertEqual(server.connected_pcs(), ["Desk", "Laptop"])
+            self.assertEqual(server.live()["pcs"], [])
+            now.return_value += 1
+            self.assertEqual(server.connected_pcs(), ["Laptop"])
+            now.return_value += 30
+            self.assertEqual(server.connected_pcs(), [])
+
     def test_visible_history_and_bounded_heartbeats(self):
         rows = [{"pc":"Desk", "id":1, "end":10, "game":"A", "fps_avg":120},
                 {"pc":"Desk", "id":2, "end":12, "game":"Hidden", "hidden":True}]

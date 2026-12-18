@@ -1,6 +1,6 @@
 # Run by playscope.exe from the folder it is installed in: -Dir is the lhm folder, -Data where the diagnostics go,
 # -Parent the app's process id. System32 and ProgramFiles come from Windows APIs in the app. It stops when the app does.
-param([string]$Dir, [string]$Data, [int]$Parent, [string]$System32, [string]$ProgramFiles)
+param([string]$Dir, [string]$Data, [int]$Parent, [string]$System32, [string]$ProgramFiles, [switch]$TuningOnly)
 $ErrorActionPreference = 'Stop'
 $System32 = if ($System32) { $System32 } else { [Environment]::SystemDirectory }
 $ProgramFiles = if ($ProgramFiles) { $ProgramFiles } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles) }
@@ -22,6 +22,7 @@ try {
   $info.power_plan = if ($plan -and $plan -notlike '@*') { $plan } else { $active }
   $info.diagnostics_status = 'available'
 } catch {}
+if (-not $TuningOnly) {
 $known = @(
   @('MSI Afterburner', 'MSI Afterburner', @('MSIAfterburner')),
   @('Fan Control', 'Fan ?Control', @('FanControl')),
@@ -50,6 +51,7 @@ try {
 } catch { $info.tools_installed = 'Detection unavailable'; $info.tools_running = 'Detection unavailable' }
 $info | ConvertTo-Json | Set-Content -Path (Join-Path $Data 'diagnostics-latest.json') -ErrorAction SilentlyContinue
 Say ("info`t" + (($info.Keys | Sort-Object | ForEach-Object { $_ + '=' + (InfoValue $info[$_]) }) -join "`t"))
+}
 # NVIDIA's power limit from nvidia-smi, which comes with its driver: "name, limit W, default W" per card.
 # The offset from the default is recorded like AMD's power-limit percentage. Clock offsets aren't readable here.
 function NvidiaTuning($lines) {
@@ -102,6 +104,10 @@ if ($nv) {
   } catch {}
   $t = NvidiaTuning $lines
   Say ("info`t" + (($t.Keys | Sort-Object | ForEach-Object { $_ + '=' + $t[$_] }) -join "`t"))
+}
+if ($TuningOnly) {
+  Say ("info`tcpu=" + (InfoValue $info.cpu) + "`tram_gb=" + $info.ram_gb)
+  exit
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Dir 'LibreHardwareMonitorLib.dll'))) {
   $info.sensors_status = 'LibreHardwareMonitor library not installed'

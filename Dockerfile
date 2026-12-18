@@ -10,7 +10,7 @@ LABEL org.opencontainers.image.revision=$VCS_REF \
       dev.orbstack.icon="https://raw.githubusercontent.com/johnwatso/PlayScope/main/web/static/icon-180.png"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080 PLAYSCOPE_VERSION=$VERSION
 WORKDIR /app
-COPY web/server.py web/influx.py web/store.py web/auth.py web/insights.py web/enrichment.py web/stutters.py web/recordings.py web/artwork.py web/finals.py web/display.py web/regions.py web/geoip.py web/region_data.py web/regions.tsv ./
+COPY web/stability.py web/tuning.py web/server.py web/influx.py web/store.py web/auth.py web/insights.py web/enrichment.py web/stutters.py web/recordings.py web/artwork.py web/finals.py web/display.py web/regions.py web/geoip.py web/region_data.py web/regions.tsv ./
 COPY web/static/ ./static/
 # Region lists are cached here. A new volume takes on this ownership.
 RUN mkdir /data && chown 65532:65532 /data

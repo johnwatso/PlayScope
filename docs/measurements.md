@@ -2,6 +2,10 @@
 
 The dashboard also has a **What the numbers mean** page, linked at the bottom of every page.
 
+## GPU tuning
+
+[Tuning measurements and limits](tuning.md#measurements-and-limits) explains configuration fingerprints, workload matching, medians, sample coverage, aligned FPS/W, estimated joules per frame and the evidence needed to call a change meaningful.
+
 ## Lag spikes
 
 A lag spike is a second in which the game server sent nothing for at least 150 ms, and for at least four times its usual interval. These don't count:

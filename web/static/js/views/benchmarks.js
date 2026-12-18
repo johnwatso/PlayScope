@@ -2,18 +2,23 @@
 // The Benchmarks page: 3DMark results the Windows app found on each PC.
 
 async function viewBenchmarks() {
-  const d = await api(`/api/benchmarks?${query({ kind: "", test: state.benchTest || "" })}`);
-  if (state.benchTest && !d.tests.includes(state.benchTest)) state.benchTest = "";
+  const load = () => api(`/api/benchmarks?${query({ kind: "", test: state.benchTest || "" })}`);
+  let d = await load();
+  if (state.benchTest && !d.tests.includes(state.benchTest)) {
+    state.benchTest = "";
+    d = await load();
+  }
   const picker = d.tests.length > 1 || state.benchTest
     ? `<select id="b-test" aria-label="Test">${options([["", "All tests"], ...d.tests.map((t) => [t, t])], state.benchTest || "")}</select>` : "";
-  const controls = `<div class="controls">${picker}<div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
+  const controls = `<div class="controls"><button type="button" id="b-refresh" class="btn">Refresh</button>${picker}<div class="seg" id="f-days" role="group" aria-label="Date range">${RANGES.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${state.days === v}">${l}</button>`).join("")}</div></div>`;
   return {
     title: "Benchmarks",
-    html: `${pageHead("Benchmarks", "3DMark results, picked up from each PC after every run.", controls)}
+    html: `${pageHead("Benchmarks", "3DMark scores appear here after each run. Find time in the app under <a href='#/sessions/play'>Play sessions</a>.", controls)}
       ${d.runs.length ? `${d.summary.map((t, i) => benchmarkSection(t, i)).join("")}
         <section class="section"><div class="section-head"><h2>All runs</h2></div><div id="b-runs"></div></section>` : noBenchmarks()}`,
     mount() {
       bindFilters();
+      document.getElementById("b-refresh").onclick = refresh;
       const pick = document.getElementById("b-test");
       if (pick) pick.onchange = () => { state.benchTest = pick.value; refresh(); };
       d.summary.forEach((t, i) => {

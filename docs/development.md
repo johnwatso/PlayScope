@@ -15,7 +15,7 @@ scripts/build-installer.sh   # dist/PlayScope-Setup.exe
 
 The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
 
-`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures, to check a design. The pictures in `docs/` (`window.png`, `window-activity.png`, `window-settings.png`) are taken from the real app on Windows instead, so that fonts and game artwork look as they do there.
+`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures, to check a design. The `docs/preview-*.png` images use this preview with sample data. The preview also checks row expansion, game filtering, transfer details, first-run errors and the live layout at minimum size. The older `docs/window*.png` references were captured on Windows and show native fonts and Steam artwork.
 
 `raven-src/` is [Raven](https://github.com/oscar-soirey/Raven) 0.3.1 (tag `v0.3.1`), unchanged except that the 5 MB `tools/designer/images/SplashScreenNew.psd` is left out. To update it, replace the whole folder with a newer tag, run `cargo update -p raven-gui` in `app/` and `app/preview/`, and compare the pictures from `preview-ui.sh` before and after.
 
@@ -33,12 +33,17 @@ The dashboard's pages are plain scripts in `web/static/js/`, with no build step.
 
 `web/static/echarts.min.js` is a copy of ECharts with only the charts and parts the dashboard uses, listed in `web/echarts/entry.js`. After changing that list or the version in `web/echarts/package.json`, run `scripts/build-echarts.sh` (needs Node.js) and commit the new file.
 
+## Tuning development
+
+The local analysis and simulated provider live in `app/tuning`. The Windows coordinator uses the existing sampler and Raven window. Run `TUNING_PREVIEW=1 PLAYSCOPE_DATA_DIR="$(mktemp -d)" python3 scripts/preview-dashboard.py` and visit [Tuning](http://127.0.0.1:3070/#/tuning) for synthetic Radeon and GeForce examples. The [validation checklist](tuning.md#physical-validation-checklist) covers gaps between fixtures and hardware. Leave the experimental ADLX code excluded from packaged binaries.
+
 ## Tests
 
 [`checks.yml`](../.github/workflows/checks.yml) runs on every push to `main` and lists every test. These run on any computer with Rust, Python and Node:
 
 ```sh
-for module in appearance benchmarks week overlay autostart display perf push regions ping steam version agent winhttp recordings; do
+cargo test --locked --manifest-path app/Cargo.toml -p playscope-tuning
+for module in appearance benchmarks week overlay autostart display nvml diagnostics fancontrol stability perf push regions ping steam stores version agent winhttp recordings; do
   rustc --edition 2021 --test "app/src/$module.rs" -o "/tmp/test-$module" && "/tmp/test-$module"
 done
 rustc --edition 2021 --test app/tests/settings.rs -o /tmp/test-settings && /tmp/test-settings

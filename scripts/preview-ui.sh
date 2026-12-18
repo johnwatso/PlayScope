@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Draws the Windows app's windows on this Mac and saves them as PNGs in the folder given, to check a design
-# without a Windows PC. ARTWORK is a folder with finals.jpg and cod.jpg, to see the games with pictures. Needs: brew install cmake molten-vk vulkan-loader. Fonts differ from Windows.
+# without a Windows PC. ARTWORK may contain finals.jpg and cod.jpg (posters) and finals-icon.jpg and cod-icon.jpg (square icons).
+# Needs: brew install cmake molten-vk vulkan-loader. Fonts differ from Windows.
 set -euo pipefail
 out=$(mkdir -p "${1:?Usage: preview-ui.sh FOLDER [ARTWORK]}" && cd "$1" && pwd)
 art=${2:+$(cd "$2" && pwd)}

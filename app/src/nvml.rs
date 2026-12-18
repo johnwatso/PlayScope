@@ -153,6 +153,7 @@ mod imp {
     type FnFanSpeed = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn;
     type FnFanSpeedV2 = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> NvmlReturn;
     type FnFanSpeedRpm = unsafe extern "C" fn(NvmlDevice, *mut NvmlFanSpeedInfo) -> NvmlReturn;
+    type FnConstraints = unsafe extern "C" fn(NvmlDevice, *mut c_uint, *mut c_uint) -> NvmlReturn;
     type FnPowerLimit = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn;
     type FnPerfState = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn;
 
@@ -205,6 +206,7 @@ mod imp {
         fan_speed: Option<FnFanSpeed>,
         fan_speed_v2: Option<FnFanSpeedV2>,
         fan_speed_rpm: Option<FnFanSpeedRpm>,
+        constraints: Option<FnConstraints>,
         power_limit: Option<FnPowerLimit>,
         power_default_limit: Option<FnPowerLimit>,
         perf_state: Option<FnPerfState>,
@@ -252,6 +254,7 @@ mod imp {
                     fan_speed: sym(dll, b"nvmlDeviceGetFanSpeed\0"),
                     fan_speed_v2: sym(dll, b"nvmlDeviceGetFanSpeed_v2\0"),
                     fan_speed_rpm: sym(dll, b"nvmlDeviceGetFanSpeedRPM\0"),
+                    constraints: sym(dll, b"nvmlDeviceGetPowerManagementLimitConstraints\0"),
                     power_limit: sym(dll, b"nvmlDeviceGetPowerManagementLimit\0"),
                     power_default_limit: sym(dll, b"nvmlDeviceGetPowerManagementDefaultLimit\0"),
                     perf_state: sym(dll, b"nvmlDeviceGetPerformanceState\0"),
@@ -399,7 +402,15 @@ mod imp {
                 if !name.is_empty() {
                     info.insert("tuning_gpu".into(), name);
                 }
+                if let Some(f) = api.constraints {
+                    let (mut lo, mut hi) = (0,0);
+                    if unsafe { f(device, &mut lo, &mut hi) } == NVML_SUCCESS && lo > 0 && hi >= lo {
+                        info.insert("range_power_limit_mw".into(), format!("{lo}:{hi}:unknown"));
+                    }
+                }
                 let (lim, def) = api.power_limits(device);
+                if let Some(v) = lim { info.insert("tuning_power_limit_mw".into(), v.to_string()); }
+                if let Some(v) = def { info.insert("tuning_default_power_limit_mw".into(), v.to_string()); }
                 if let (Some(l), Some(d)) = (lim, def) {
                     if let Some(pct) = power_limit_pct(l, d) {
                         info.insert("tuning_power_limit_pct".into(), pct.to_string());
@@ -408,6 +419,11 @@ mod imp {
                 }
             }
             Some(Session { api, device, info })
+        }
+
+        pub fn limit_changed(&self) -> Option<bool> {
+            let old = self.info.get("tuning_power_limit_mw")?.parse::<u32>().ok()?;
+            Some(self.api.power_limits(self.device).0? != old)
         }
 
         pub fn info(&self) -> HashMap<String, String> {
@@ -516,6 +532,7 @@ mod imp {
     pub struct Session;
     impl Session {
         pub fn open() -> Option<Self> { None }
+        pub fn limit_changed(&self) -> Option<bool> { None }
         pub fn info(&self) -> HashMap<String, String> { HashMap::new() }
         pub fn sample(&self) -> HashMap<String, f64> { HashMap::new() }
     }

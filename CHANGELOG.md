@@ -13,6 +13,32 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The Windows app protects saved upload tokens, requires HTTPS for remote uploads and checks the full archive copy before deleting a recording.
 - Provider downloads, XML expansion and web view messages now have resource limits.
 
+### 🎛️ Tuning Assistant
+
+- Compare 3DMark scores with observed GPU settings in the Windows app, even without a dashboard. Choose a baseline and goal, review results and keep checking them through normal gameplay.
+- Use **Tuning** on the dashboard to name configurations, compare similar recordings, review Windows incident evidence and export a PNG.
+- Real GPU changes stay manual. Try Assisted or Automatic with a simulated Radeon. Licensed Enterprise installations can opt in to local Time Spy launches.
+
+### 🖥️ Windows app
+
+- Overview puts the last session and recent results together. During play, larger readings, a time axis and a chart that fits the window keep the latest lag event in view.
+- Square tiles in Overview and Activity use Steam's local game icons. Games without an icon show their initials.
+- Activity lets you filter recent results by game and expand a row for details. Choose **View live** when a match starts, or check recording and upload status from the tray icon.
+- **Video archive** replaces **Recordings** in the sidebar. Select a transfer to see its full path and status. Settings has shortcuts to each section and shows pending connection edits.
+- The Windows app records 3DMark in **Activity**, including short sessions. The light on the PC icon turns green when the dashboard replies and uploads have no errors.
+
+### 📊 Dashboard
+
+- The PC light shows recent check-ins even between recordings. **Servers** centres the map using the browser’s time zone.
+- **Benchmarks** has a refresh button and a link to **Play sessions** for time spent in 3DMark.
+
+### 🐛 Bug fixes
+
+- The Windows app looks for 3DMark results in redirected Documents folders and retries files it couldn’t read or queue. It rechecks saved scores once after updating.
+- The Windows app shows missing FPS support on first launch. **Check connection** opens Settings when uploads fail.
+- Changing the Windows app’s archive switch no longer saves other edits. New or shorter local deletion rules require confirmation. Automatic updates wait for unsaved archive edits.
+- Saving the Windows app’s dashboard connection leaves pending overlay shortcut edits alone.
+
 ## 0.16.0 - 2026-12-15
 
 PlayScope 0.16.0 fixes a privacy issue in Windows diagnostics and adds dashboard tools to explore recordings, compare performance and check system health.

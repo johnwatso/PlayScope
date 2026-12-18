@@ -14,7 +14,7 @@ const state = {
   serverSearch: "", serverFlagged: false, starred: false, region: "",
   benchTest: "",
   compare: { game: "", profile: "", gpu_driver: "", display_config: "", version: "", arena: "", mode: "" }, baseline: {}, selected: {}, compareBar: "fps_avg", compareAll: "", refineOpen: false,
-  pcs: [], live: [], connect: {},
+  pcs: [], live: [], connected: null, connect: {},
 };
 
 // ---------- formatting ----------
@@ -106,6 +106,7 @@ const ICONS = {
   compare: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/>', // Lucide "git-compare"
   benchmarks: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>', // Lucide "gauge"
   pcs: '<path d="M12 18h6"/><path d="M6 18h.01"/><path d="M8 6h1"/><rect x="2" y="14" width="20" height="8" rx="2"/><rect x="4" y="2" width="16" height="12" rx="2"/>', // Lucide "computer"
+  tuning: '<path d="M2 6h4m4 0h12M2 12h12m4 0h4M2 18h6m4 0h10"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>', // Lucide sliders-horizontal
   gpu: '<path d="M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2"/><path d="M2 21V3"/><path d="M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3"/><circle cx="16" cy="11" r="2"/><circle cx="8" cy="11" r="2"/>', // Lucide "gpu"
   cpu: '<path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>', // Lucide "cpu"
   thermometer: '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0"/>', // Lucide "thermometer"

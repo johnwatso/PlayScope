@@ -18,7 +18,7 @@ _ORIG_URLOPEN = urllib.request.urlopen
 TEXT = {
     "pc", "game", "server", "region", "profile", "gpu_driver", "gpu", "cpu",
     "collector_version", "game_version", "display_key", "display_name", "test",
-    "run_id", "benchmark_version", "display_source", "display_capture_status",
+    "tuning_device_id", "tuning_subsystem_id", "run_id", "benchmark_version", "display_source", "display_capture_status",
     "freesync_status", "freesync_source", "vrr_range_source", "vrr_active_status",
 }
 

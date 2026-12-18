@@ -33,7 +33,7 @@ NVIDIA cards need nothing extra: the power limit is read with `nvidia-smi`, whic
 
 PresentMon, LibreHardwareMonitor and the AMD helper are inside the installer. The AMD helper has its own [terms](../amd/EULA.txt), which the installer shows when it is ticked. PawnIO is a kernel driver, downloaded from [its official release](https://github.com/namazso/PawnIO.Setup/releases) and checked before it runs.
 
-Running the installer again updates PlayScope and keeps the parts you have. To add one, tick it. If PresentMon is missing, the **Fix** button in the app's window also adds it.
+Running the installer again updates PlayScope and keeps the parts you have. To add one, tick it. If PresentMon is missing, the **Fix FPS** button in the app's window also adds it.
 
 To change **Start when I sign in** later, use the switch in **Settings**. It opens in the system tray, as administrator and without a prompt, so only a copy in Program Files can do it.
 
@@ -43,20 +43,22 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 ## The window
 
-PlayScope opens in the system tray. Click its icon, or choose **Show PlayScope** in its menu, to open the window. Closing the window puts PlayScope back in the tray; it keeps recording. **Quit** in the tray menu stops it.
+Hover over the tray icon to check recording and upload status. Click it to open the window. Closing the window sends PlayScope back to the tray and recording continues. Choose **Quit** in the tray menu to stop it.
 
-The sidebar has four pages, also on **Ctrl+1** to **Ctrl+4**:
+The sidebar has four pages. Press **Ctrl+1** through **Ctrl+4** to switch between them.
 
-- **Overview**: whether PlayScope is ready, waiting for a match or recording. During a recording it shows the game, how long it has run, FPS, 1% low, ping and packet loss, the frame rate of the last two minutes, GPU and CPU temperature and lag spikes. Single-player sessions leave out ping, packet loss and lag spikes. Otherwise it shows your last session and the games you played most recently.
-- **Activity**: the last seven days on this PC: totals, each game with a square per match (green without lag spikes, amber with, grey for a play session), and every match by day.
-- **Recordings**: the [Recording Manager](#recording-manager), which copies gameplay recordings to a network share.
-- **Settings**: everything below. The theme, accent, games, overlay and starting and updating apply as soon as they change. The dashboard connection, the name of this PC and the overlay shortcut wait for **Save** or **Apply**.
+- **Overview** shows your last session and the three latest results. Select a row for details. During a match, you can see the game, elapsed time, FPS, 1% low, ping, packet loss, frame rate over the last two minutes, temperatures and the latest network event. Single-player sessions leave out network measurements.
+- **Activity** shows seven-day totals and up to 40 recent results. The game filter applies to those rows only. Expand **Games and network history** to see up to six games and the latest 34 results per game, newest on the right. A green circle means no lag spikes, an amber square means one or more spikes and a grey dash means a play session. Choose **View live** to follow an active recording.
+- **Video archive** opens the [Recording Manager](#recording-manager) for copying gameplay videos to a network share.
+- **Settings** has shortcuts to each group. Choose **Save** or **Discard** for connection and PC name edits. Choose **Apply** for the overlay shortcut. Other settings apply immediately.
 
-<img src="window-activity.png" width="640" alt="The Activity page: matches, play time and average FPS for the last seven days, each game with its Steam artwork and a square per match, and recent matches by day">
+<img src="preview-live.png" width="640" alt="Windows app preview during a match with frame rate history, a lag event and temperatures">
 
-<img src="window-settings.png" width="640" alt="The Settings page: the dashboard connection, the name of this PC, and game detection with the switch for single-player Steam games">
+<img src="preview-activity.png" width="640" alt="Activity preview with weekly totals, a game filter and recent results">
 
-The bar at the bottom says whether the dashboard is connected, connecting, unreachable or not set up, and **Open dashboard** opens it. The window remembers its size and place, and the sidebar shows only its icons when the window is narrow.
+<img src="preview-settings.png" width="640" alt="Settings preview with section shortcuts, connection details and game detection">
+
+The light on the PC icon turns green when the dashboard replies to PlayScope’s check-in and there’s no upload error. It works while idle and in the narrow sidebar. The bottom bar shows the dashboard connection. If uploads fail, choose **Check connection** to open the connection settings. **Open dashboard** remains available in the tray menu. PlayScope remembers the window size and position. The sidebar switches to icons in narrow windows.
 
 ## Updates
 
@@ -98,25 +100,31 @@ The choice applies at once, and changed games are listed under **Changed games**
 
 To record a game from Xbox, Epic or another store as play sessions, open **Games from other stores**, enter the game’s `.exe` name as shown in Task Manager’s **Details** tab, give it a name and choose **Add**. Choose the actual game, rather than its launcher. Select an entry and choose **Remove** to stop recording it.
 
-A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game's choice changes, or another game PlayScope records is brought to the front. Recordings shorter than a minute are discarded. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
+A play session starts when the game is brought to the front. It continues through alt-tab, and ends when the process exits, the game's choice changes, or another game PlayScope records is brought to the front. PlayScope discards recordings shorter than a minute, except for 3DMark sessions. Chosen games use this mode even when they have network traffic, so online matches aren’t recorded as duplicates.
 
 Play sessions keep FPS, frame times, sensors, tuning and stutters, with no ping, packet-loss statistics or server rating. The app keeps them in recent history even without a dashboard; when connected, the dashboard’s **Play sessions** page shows them.
 
 PlayScope must run as administrator to see network events. It listens to traffic passively. It asks Windows which programs are running and where their files are, but doesn't read or change a game's memory, inject anything into it or alter its traffic. Anti-cheat software could still flag it, or the PawnIO driver. If you installed PawnIO and want it gone, remove it in **Settings → Apps**.
 
+## Tuning Assistant
+
+Open **Tuning** to inspect detected settings, choose a baseline and objective, and review benchmark and gameplay history. This works offline. GPU changes are manual. Only the isolated simulator enables Assisted and Automatic. See the [workflow, supported controls and recovery instructions](tuning.md).
+
 ## 3DMark results
 
-When 3DMark finishes a test, it saves the result in `Documents\3DMark` (also when OneDrive keeps your Documents folder). PlayScope looks there every 30 seconds and sends each new result to the dashboard's **Benchmarks** page: the test, its scores, each test's frame rate, the graphics card and when it ran. A run that finished in the last 15 minutes also gets the graphics driver and tuning it ran with, read the same way as for a match.
+With **Record single-player Steam games** on, bringing 3DMark to the front starts a play session. PlayScope also recognises standalone installations. The session follows the benchmark as it switches processes. When it ends, you can find it in **Activity** and on the dashboard under **Sessions → Play sessions**, even if the test produced no score.
+
+When 3DMark finishes a test, it saves the result in `Documents\3DMark` (including when you’ve moved Documents or use OneDrive). PlayScope looks there every 30 seconds and sends each new result to the dashboard's **Benchmarks** page: the test, its scores, each test's frame rate, the graphics card and when it ran. PlayScope associates settings only when matching observations bracket the test and cover the interval. It keeps scores with uncertain settings out of tuning comparisons.
 
 - Results saved before PlayScope looked for them are sent the first time it does, without the driver and tuning.
 - Stress tests and feature tests have no score and are skipped.
-- Only the scores, times and card are read. The result file also holds 3DMark's licence keys, which are never read or sent.
-- 3DMark itself isn't recorded as a play session.
-- Nothing is sent until the dashboard is set up. Which results have been sent is kept in `benchmarks-sent.txt`.
+- PlayScope extracts the scores, run ID, timestamps, card and benchmark version. It does not store or send licence keys from the archive.
+- Score imports work independently of play session recording. Importing an older score can’t recreate time in the app or missing sensor readings.
+- PlayScope queues scores only when a dashboard is configured. It retries unreadable files and records successful queue entries in `benchmarks-sent.txt`. The first scan after updating rechecks older files in case a previous import failed.
 
 ## Recording Manager
 
-Copies the videos your recording program saves, such as Radeon ReLive, NVIDIA ShadowPlay or OBS, from the gaming PC to a network share, and can delete them from the PC afterwards. It is on the **Recordings** page, off until you turn on **Archive recordings to a network share**, and only copies until you choose otherwise.
+Copies the videos your recording program saves, such as Radeon ReLive, NVIDIA ShadowPlay or OBS, from the gaming PC to a network share, and can delete them from the PC afterwards. It is on the **Video archive** page, off until you turn on **Archive recordings to a network share**, and only copies until you choose otherwise.
 
 Videos go straight from the PC to the share. They never pass through the dashboard or its server.
 
@@ -128,6 +136,8 @@ Everything you need is under **Set up**. The rest is under **More settings**, an
 2. Check the **Recording folders**. Until you first save, the ones found on this PC are filled in: Radeon ReLive (where AMD Software says it saves, and `Videos\Radeon ReLive`), NVIDIA, the Xbox Game Bar's `Captures`, `Discord Clips` and each OBS profile's recording folder. **Add folder…** adds another, and **Add found folder** one found later. Folders inside a source are included, apart from ReLive's `replay_cache` and `thumb_cache`.
 3. Choose the **Names on the share** and what happens **After a recording is archived**, then **Save**.
 4. Turn on **Archive recordings to a network share**.
+
+Use **Save** or **Discard** in the bar that appears when you edit archive settings. Turning the archive off pauses transfers without saving edits. Turning it on uses the saved settings. PlayScope asks you to confirm before enabling local deletion or shortening the delay. This can also affect videos archived earlier.
 
 A share can't be inside a source folder, or a source inside the share. PlayScope also leaves a hidden `.playscope-archive` file at the top of the share and never reads a folder that has one, so the archive is never copied into itself.
 
@@ -179,11 +189,11 @@ A recording is copied once its program has finished it: it must have stopped cha
 
 ### Checking and deleting
 
-Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry failed** tries again.
+Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry transfers** tries again.
 
 With **Delete it from this PC** under **After a recording is archived**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy is still on the share at the same size. If the copy is missing, the original is kept and the page says so. The original is deleted for good, not moved to the Recycle Bin.
 
-The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. **Open share** opens the share in File Explorer.
+The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. Select a transfer to read the full entry, including the path and outcome. **Open share** opens the share in File Explorer.
 
 PlayScope only reads the recording files. It doesn't connect to the recording program or the game.
 
@@ -222,7 +232,7 @@ Wire any of these into a Fan Control **Trigger** or **Mix** curve to keep fans q
 
 ## Without a dashboard
 
-Choose **Use without one** when PlayScope first opens. **Overview** then shows the current match and your last session, and **Activity** each game from the last seven days and your last 40 matches, also while a game is running. Game posters come from Steam's own files on the PC. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
+Choose **Use this PC only** when PlayScope first opens. **Overview** then shows the current match and your last session, and **Activity** shows seven-day totals and up to 40 recent results, also while a game is running. Square tiles use Steam's local game icons or initials when an icon is missing. The tall game cards use posters from the same local cache. Everything is in [CSV files](#files) on the PC. History beyond that, charts of past matches, tuning profiles and comparisons need [the dashboard](dashboard.md).
 
 You can connect one at any time, but matches recorded before then are not uploaded.
 
@@ -283,7 +293,8 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
 | `regions.tsv` | Cached server locations |
-| `benchmarks-sent.txt` | 3DMark results already sent |
+| `benchmarks-sent.txt` and `benchmarks-local.txt` | 3DMark results queued for upload or imported locally |
+| `tuning-v1.json` and `stability\` | Local tuning history and pending incident windows |
 | `recordings.ini` | Recording Manager settings |
 | `recordings-queue.txt` | Recordings found, waiting, archived and deleted |
 | `recording-context.csv` | The game, version, driver and FPS of each match and play session, for naming recordings, kept for 400 days |
@@ -331,7 +342,7 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 ## Fixes
 
 - **No game detected:** check that PlayScope is running as administrator and that no older Hopwatch copy is open. New Steam games are noticed within 30 seconds. See [which games are recorded](#which-games-are-recorded).
-- **No FPS:** open the PlayScope window, which says why, and choose **Fix**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
+- **No FPS:** open the PlayScope window, which says why, and choose **Fix FPS**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
 - **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`. Inspect `sensors-found.txt` locally. Available sensors depend on your hardware.
 - **Sharing diagnostics:** choose **Export diagnostics…** in **Settings** or the tray menu. The Windows app saves a local text file with versions, helper and runtime status, and selected NVIDIA and LibreHardwareMonitor readings. Review it before sharing. Logs, settings files, URLs, paths, names and match history are excluded. **Do not share reports saved by 0.15.0.** Update and export again.
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows the dashboard port (3060 by default).

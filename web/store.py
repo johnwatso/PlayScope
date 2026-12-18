@@ -1,6 +1,7 @@
 """Persistent SQLite metadata, quality cache, and revocable ingest tokens. Python stdlib only."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -76,6 +77,29 @@ class Store:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS tuning_config (
+                pc TEXT NOT NULL, gpu TEXT NOT NULL, fingerprint TEXT NOT NULL, canonical TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', favourite INTEGER NOT NULL DEFAULT 0,
+                baseline INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(pc,gpu,fingerprint)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS tuning_baseline ON tuning_config(pc,gpu) WHERE baseline=1;
+            CREATE TABLE IF NOT EXISTS tuning_incident (
+                pc TEXT NOT NULL, gpu TEXT NOT NULL, incident TEXT NOT NULL, recording TEXT NOT NULL,
+                reported INTEGER NOT NULL, annotation TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY(pc,gpu,incident)
+            );
+            CREATE TABLE IF NOT EXISTS tuning_session (
+                id INTEGER PRIMARY KEY, pc TEXT NOT NULL, gpu TEXT NOT NULL, name TEXT NOT NULL,
+                objective TEXT NOT NULL, baseline TEXT NOT NULL, workload TEXT NOT NULL,
+                state TEXT NOT NULL, windows TEXT NOT NULL, created INTEGER NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS tuning_active ON tuning_session(pc,gpu) WHERE state='active';
+            CREATE TABLE IF NOT EXISTS tuning_ack (
+                pc TEXT NOT NULL, gpu TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(pc,gpu,signature)
+            );
+            CREATE TABLE IF NOT EXISTS tuning_manual (
+                pc TEXT NOT NULL, gpu TEXT NOT NULL, recording TEXT NOT NULL, settings TEXT NOT NULL,
+                PRIMARY KEY(pc,gpu,recording)
+            );
             CREATE TABLE IF NOT EXISTS quality_cache (
                 match_id TEXT PRIMARY KEY,
                 end_ts INTEGER NOT NULL,
@@ -124,6 +148,11 @@ class Store:
         self._conn = conn
         return conn
 
+    @contextmanager
+    def transaction(self):
+        with self._lock, self._db() as db:
+            yield db
+
     # ---------- Quality cache ----------
 
     def load_quality(self) -> dict[str, dict]:
@@ -161,6 +190,8 @@ class Store:
                 db = self._db()
                 db.execute("DELETE FROM quality_cache WHERE match_id = ?", (str(match_id),))
                 db.execute("DELETE FROM match_meta WHERE match_id = ?", (str(match_id),))
+                db.execute("DELETE FROM tuning_incident WHERE recording = ?", ("game/" + str(match_id),))
+                db.execute("DELETE FROM tuning_manual WHERE recording = ?", ("game/" + str(match_id),))
                 db.commit()
             except (sqlite3.Error, OSError):
                 pass

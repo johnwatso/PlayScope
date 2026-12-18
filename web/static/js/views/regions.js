@@ -1,6 +1,7 @@
 "use strict";
 // Representative hosting locations. No IP or player coordinates go to an external map service.
 const REGION_CENTRES = {
+  "auckland":[175,-37],"wellington":[175,-41],"christchurch":[173,-44],"new zealand":[173,-41],
   "sydney":[151,-34], "alexandria, au":[151,-34],"melbourne":[145,-38],"port melbourne":[145,-38],
   "singapore":[104,1],"tokyo":[140,36],"shinagawa-ku":[140,36],"osaka":[135,35],"seoul":[127,38],
   "taiwan":[121,24],"hong kong":[114,22],"bangkok":[101,14],"jakarta":[107,-6],
@@ -19,6 +20,40 @@ const REGION_CENTRES = {
 function regionLocation(name) {
   const key=name.trim().toLowerCase(), city=key.split(",")[0];
   return Object.hasOwn(REGION_CENTRES,key) ? REGION_CENTRES[key] : Object.hasOwn(REGION_CENTRES,city) ? REGION_CENTRES[city] : null;
+}
+// The browser already supplies this time zone for dates. No location permission or network lookup.
+function mapCentre(zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  zone = ZONE_ALIASES[zone] ?? zone;
+  const point = Object.hasOwn(ZONE_CENTRES, zone) ? ZONE_CENTRES[zone] : null;
+  return { point: point || [0, 12.5], city: point ? zone.split("/").at(-1).replaceAll("_", " ") : "" };
+}
+// Keep north up and fit both hemispheres. Compress distant latitudes to leave room near home.
+// The bundled equirectangular outline runs from 85°N to 60°S at three pixels per degree.
+function mapScale(home, south) {
+  return Math.asinh(Math.max(44, south ? home + 66 : 88 - home) / 60);
+}
+function mapPoint([lon, lat], [centre, home]) {
+  const x = ((lon - centre + 540) % 360) / 3.6;
+  const y = 50 + 50 * Math.asinh((home - lat) / 60) / mapScale(home, lat < home);
+  return [x, y];
+}
+function drawLand(canvas) {
+  const { point } = mapCentre(), image = new Image(1080, 435);
+  image.onload = () => {
+    if (!canvas.isConnected) return;
+    const ctx = canvas.getContext("2d"), { width, height } = canvas;
+    const x = Math.round(mapPoint([-180, 0], point)[0] * width / 100);
+    // Invert the same latitude scale for each scanline and wrap at the date line.
+    for (let j = 0; j < height; j++) {
+      const y = 2 * (j + 0.5) / height - 1;
+      const lat = point[1] - 60 * Math.sinh(y * mapScale(point[1], y > 0));
+      const row = (85 - lat) * 3;
+      if (row < 0 || row >= 435) continue;
+      ctx.drawImage(image, 0, row, 1080, 1, x, j, width, 1);
+      if (x) ctx.drawImage(image, 0, row, 1080, 1, x - width, j, width, 1);
+    }
+  };
+  image.src = "/land.svg";
 }
 const serverTagKey = (game,ip) => JSON.stringify([game,ip]);
 const serverTag = (game,ip) => preference("serverNotes",{})[serverTagKey(game,ip)] || {};
@@ -56,22 +91,29 @@ function regionPanel(d) {
       <span><b>${regionLabel(name)}</b><small>${esc(r.game)} · ${plural(r.count,"match","matches")}</small></span>
       <span><b>${pingText(net.ping_ms,net.ping_estimated)}</b><small>${r.rated ? `${r.rough}/${r.rated} unstable` : "Unrated"}</small></span></button>`;
   });
+  const { point: centre, city } = mapCentre();
   const pins = rows.map(r=>{
     const name=r.region, point=regionLocation(name || "");
     if(!point || placed.has(name)) return "";
     placed.add(name);
+    const [left, top] = mapPoint(point, centre);
     const group=rows.filter(g=>g.region===name), rated=group.reduce((n,g)=>n+g.rated,0), rough=group.reduce((n,g)=>n+g.rough,0);
     const label=`${name} · ${group.map(g=>`${g.game} ${pingText(g.network_metrics.ping_ms,g.network_metrics.ping_estimated)}`).join(", ")} · ${rated ? `${rough}/${rated} unstable` : "Unrated"}`;
-    return `<button class="map-pin ${rated ? rough ? "has-lag":"rated" : ""}" style="left:${(point[0]+180)/3.6}%;top:${(85-point[1])/1.45}%" type="button" data-area="${esc(name)}" title="${esc(label)}" aria-label="${esc(label)}"></button>`;
+    return `<button class="map-pin ${rated ? rough ? "has-lag":"rated" : ""}" style="left:${left}%;top:${top}%" type="button" data-area="${esc(name)}" title="${esc(label)}" aria-label="${esc(label)}"></button>`;
   }).join("");
   return `<section class="panel region-overview mb-4">
     <div class="section-head"><h2>Hosting regions</h2><span class="muted small">Select a region to filter · ~ estimated ping</span></div>
-    <div class="atlas">${pins ? `<div><div class="land">${pins}</div><p id="pin-note" class="muted small" aria-live="polite">Approximate locations · Green for no unstable ratings, amber for one or more, grey for unrated.</p></div>` : ""}
+    <div class="atlas">${pins ? `<div><div class="land"><canvas width="1080" height="540" aria-hidden="true"></canvas>
+      ${city ? `<span class="map-centre" aria-hidden="true"></span>` : ""}${pins}</div>
+      ${city ? `<p class="muted small mt-2">Centred near ${esc(city)} using your time zone</p>` : ""}
+      <p id="pin-note" class="muted small" aria-live="polite">Approximate locations · Green for no unstable ratings, amber for one or more, grey for unrated.</p></div>` : ""}
     <div class="region-list">${cards.join("")}</div></div>
     ${placed.size<new Set(rows.map(r=>r.region)).size ? '<p class="muted small mt-2">Unmapped locations are listed without pins.</p>' : ""}</section>
     ${historyPanel(d.history)}`;
 }
 function bindRegions(d) {
+  const canvas = document.querySelector(".land canvas");
+  if (canvas) drawLand(canvas);
   document.querySelectorAll("[data-area]").forEach(b=>{
     b.onclick=()=>{state.region=b.dataset.area;if(b.dataset.game)state.game=b.dataset.game;refresh();};
     if(b.title) b.onfocus=b.onmouseenter=()=>{document.getElementById("pin-note").textContent=b.title;};

@@ -1,4 +1,4 @@
-//! The window: a sidebar, four pages (Overview, Activity, Recordings, Settings) and a status bar, and how a View is shown on them.
+//! The window: a sidebar, five pages (Overview, Activity, Recordings, Tuning, Settings) and a status bar, and how a View is shown on them.
 //! It knows nothing about capturing, so that scripts/preview-ui.sh can draw it on any computer.
 use raven::*;
 use crate::appearance::{Look, Tone};
@@ -11,22 +11,21 @@ fn hex(c: u32) -> String { format!("#{c:06X}") }
 /// How many recent matches the Activity page lists, and how many games it shows.
 pub const ROWS: usize = 40;
 pub const GAMES: usize = 6;
-/// The matches shown as squares for each game on Activity, and on Overview.
+/// Results per game on Activity, and rows on Overview.
 pub const SQUARES: usize = 34;
-const PLAYED: usize = 2;
-const PLAYED_SQUARES: usize = 18;
+const RECENT: usize = 3;
 pub const CHART_SECONDS: usize = 120;
 /// Narrower than this, the sidebar shows only its icons.
-const COMPACT_BELOW: f32 = 820.0;
+const COMPACT_BELOW: f32 = 880.0;
 pub const SIZE: (i32, i32) = (900, 640);
 const MIN_SIZE: (i32, i32) = (720, 540);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Overview, Activity, Recordings, Settings }
+pub enum Page { Overview, Activity, Recordings, Tuning, Settings }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::Overview, Page::Activity, Page::Recordings, Page::Settings];
-    fn key(self) -> &'static str { match self { Page::Overview => "overview", Page::Activity => "activity", Page::Recordings => "recordings", Page::Settings => "settings" } }
+    pub const ALL: [Page; 5] = [Page::Overview, Page::Activity, Page::Recordings, Page::Tuning, Page::Settings];
+    fn key(self) -> &'static str { match self { Page::Overview => "overview", Page::Activity => "activity", Page::Recordings => "recordings", Page::Tuning => "tuning", Page::Settings => "settings" } }
     pub fn action(self) -> String { format!("nav.{}", self.key()) }
 }
 
@@ -35,14 +34,14 @@ pub struct View {
     pub dot: Tone,
     pub title: String,
     pub subtitle: String,
-    pub art: Option<PathBuf>,  // of the game being played
     pub place: String,         // "Online match · Sydney", "Single-player session"
     pub live: Option<Live>,
     pub recap: Option<Recap>,
-    pub shelf: Vec<Game>,      // the games of the last 7 days, most played first
+    pub shelf: Vec<Game>,      // the games of the last 7 days, most recent first
     pub recent: Vec<Row>,      // newest first
     pub totals: Option<Totals>,
     pub link: Link,
+    pub connected: bool, // recent heartbeat reply and no upload error
     pub dashboard: bool, // there is one to open
     pub idle: bool, // no game is running and nothing is wrong
     pub fps_notice: Option<(String, bool)>, // why FPS isn't recorded, and whether to offer to fix it
@@ -75,7 +74,7 @@ pub struct Live {
 
 /// A recorded match or play session. `day` is the heading it goes under.
 #[derive(Clone, PartialEq)]
-pub struct Row { pub day: String, pub game: String, pub when: String, pub fps: String, pub network: String, pub network_color: Tone, pub art: Option<PathBuf> }
+pub struct Row { pub day: String, pub game: String, pub when: String, pub duration: String, pub detail: String, pub fps: String, pub network: String, pub network_color: Tone, pub thumbnail: Option<PathBuf> }
 
 /// The Recordings page: what Recording Manager is doing, and what it has done.
 #[derive(Clone, PartialEq, Default)]
@@ -100,7 +99,18 @@ pub struct Recordings {
 
 /// The latest session.
 #[derive(Clone, PartialEq)]
-pub struct Recap { pub when: String, pub fps: Option<f64>, pub spikes: u64, pub count: usize, pub count_label: String, pub network: bool } // network: it had online matches
+pub struct Recap {
+    pub games: usize,
+    pub best: Option<f64>,
+    pub affected: usize,
+    pub online: usize,
+    pub started: String,
+    pub when: String,
+    pub fps: Option<f64>,
+    pub spikes: u64,
+    pub count: usize,
+    pub count_label: String,
+}
 
 /// The last 7 days.
 #[derive(Clone, PartialEq)]
@@ -127,6 +137,7 @@ fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.cha
 const ICONS: &[(&str, &str)] = &[
     ("logo", r#"<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.5"/>"#),
     ("overview", r#"<rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/>"#),
+    ("tuning", r#"<path d="M2 6h4m4 0h12M2 12h12m4 0h4M2 18h6m4 0h10"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>"#),
     ("activity", r#"<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3.5 2"/>"#),
     ("settings", r#"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>"#),
     ("monitor", r#"<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/>"#),
@@ -181,11 +192,11 @@ fn theme_xml(look: Look) -> String {
   <Style Widget="Border" Class="notice" Panel="{notice}"/>
   <Style Widget="Border" Class="line" Panel="{line}"/>
   <Style Widget="Button" Class="nav" State="Hovered" Background="{raised}"/>
-  <Style Widget="Button" Class="selected" Background="{raised}"/>
+  <Style Widget="Button" Class="selected" Background="{selected}"/>
   <Style Widget="Button" Class="selected" State="Hovered" Background="{raised}"/>
 </Theme>"##, name = if look.dark { "WindowsDark" } else { "WindowsLight" }, accent = hex(look.accent()), on_accent = hex(look.on_accent()),
         window = hex(look.window()), card = hex(look.card()), text = hex(look.tone(Tone::Text)), line = hex(look.line()), muted = hex(look.muted()),
-        sidebar = hex(look.sidebar()), raised = hex(look.raised()), notice = format!("#{notice:06X}{alpha:02X}"))
+        selected = hex(look.tint(look.accent())), sidebar = hex(look.sidebar()), raised = hex(look.raised()), notice = format!("#{notice:06X}{alpha:02X}"))
 }
 
 unsafe fn load_theme(look: Look) { Rtheme_load_from_memory(cstr(&theme_xml(look)).as_ptr(), 0); }
@@ -195,7 +206,7 @@ unsafe fn load_theme(look: Look) { Rtheme_load_from_memory(cstr(&theme_xml(look)
 fn nav(page: Page, label: &str) -> String {
     let key = page.key();
     format!(r##"
-      <Button Name="nav.{key}" Style="Flat" Class="nav" OnClicked="nav.{key}" Tooltip="{label}" Height="40">
+      <Button Name="nav.{key}" Style="Flat" Class="nav" OnClicked="nav.{key}" Tooltip="{label}" Height="44">
         <HBox Spacing="12" Slot.HAlign="Left">
           <Border Name="nav.{key}.bar" CornerRadius="2" Visibility="Hidden" Slot.VAlign="Center"><Spacer Width="3" Height="18"/></Border>
           {icon}
@@ -212,21 +223,20 @@ fn stat(name: &str, icon_name: &str, label: &str, bold: &str) -> String {
             {icon}
             <VBox Spacing="0" Slot.Fill="1">
               <Label Name="{name}" Text="–" TextSize="24" {bold}/>
-              <Label Name="{name}.label" Text="{label}" TextSize="12" Class="muted"/>
+              <Label Name="{name}.label" Text="{label}" Wrap="true" TextSize="12" Class="muted"/>
             </VBox>
           </HBox>
         </Border>"##, icon = icon(icon_name, 22, &format!(r#"Name="{name}.icon""#)))
 }
 
-/// A reading of the match being played.
+/// Primary readings share a baseline, with smaller temperatures below the chart.
 fn metric(name: &str, label: &str, bold: &str) -> String {
-    format!(r##"
-            <Border Name="{name}.tile" Class="raised" CornerRadius="6" Padding="12,8" Slot.Fill="1">
-              <VBox Spacing="0">
-                <Label Name="{name}" Text="–" TextSize="22" {bold}/>
-                <Label Text="{label}" TextSize="12" Class="muted"/>
-              </VBox>
-            </Border>"##)
+    let size = if matches!(name, "gpu" | "cpu") { 23 } else { 32 };
+    format!(r#"
+            <VBox Name="{name}.tile" Spacing="3" Slot.Fill="1">
+              <Label Text="{label}" TextSize="14" Class="muted"/>
+              <Label Name="{name}" Text="–" TextSize="{size}" {bold}/>
+            </VBox>"#)
 }
 
 /// Its picture, or its initials on a colour.
@@ -239,8 +249,8 @@ fn cover(name: &str, width: u32, height: u32, text: u32) -> String {
           </Overlay>"##)
 }
 
-fn game_card(name: &str, squares: usize, art: (u32, u32), bold: &str) -> String {
-    let squares: String = (0..squares).map(|i| format!(r##"<Border Name="{name}.{i}" CornerRadius="3" Visibility="Collapsed"><Spacer Width="12" Height="12"/></Border>"##)).collect();
+fn game_card(name: &str, bold: &str) -> String {
+    let squares: String = (0..SQUARES).map(|i| format!(r##"<Border Name="{name}.{i}" CornerRadius="3" Width="11" Height="11" Visibility="Collapsed"></Border>"##)).collect();
     format!(r##"
       <Border Name="{name}" Class="card" CornerRadius="8" Padding="12" Visibility="Collapsed">
         <HBox Spacing="16">
@@ -248,24 +258,24 @@ fn game_card(name: &str, squares: usize, art: (u32, u32), bold: &str) -> String 
           <VBox Spacing="2" Slot.Fill="1">
             <HBox Spacing="12">
               <VBox Spacing="2" Slot.Fill="1">
-                <Label Name="{name}.name" Text="" TextSize="16" {bold}/>
-                <Label Name="{name}.summary" Text="" TextSize="13" Class="muted"/>
+                <Label Name="{name}.name" Text="" Wrap="true" TextSize="16" {bold}/>
+                <Label Name="{name}.summary" Text="" Wrap="true" TextSize="13" Class="muted"/>
               </VBox>
               <VBox Name="{name}.fps.box" Spacing="0">
                 <Label Name="{name}.fps" Text="" TextSize="22" Slot.HAlign="Right" {bold}/>
                 <Label Text="Avg FPS" TextSize="12" Class="muted" Slot.HAlign="Right"/>
               </VBox>
             </HBox>
-            <WrapBox Spacing="4" Slot.Padding="0,8,0,0">{squares}</WrapBox>
+            <WrapBox Spacing="3" Slot.Padding="0,8,0,0">{squares}</WrapBox>
           </VBox>
         </HBox>
-      </Border>"##, cover = cover(name, art.0, art.1, if art.0 > 60 { 22 } else { 16 }))
+      </Border>"##, cover = cover(name, 48, 72, 16))
 }
 
 fn heading(title: &str, lead: &str, bold: &str) -> String {
     format!(r##"
       <VBox Spacing="2">
-        <Label Text="{title}" TextSize="26" {bold}/>
+        <Label Text="{title}" TextSize="28" {bold}/>
         <Label Text="{lead}" TextSize="13" Class="muted" Wrap="true"/>
       </VBox>"##)
 }
@@ -276,7 +286,7 @@ fn notices() -> String {
         <HBox Spacing="12">
           <Image Source="icons/warning.svg" Width="20" Height="20" Name="notice.icon" Slot.VAlign="Center"/>
           <Label Name="notice.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
-          <Button Name="notice.fix" Text="Fix" OnClicked="fps.fix" Slot.VAlign="Center"/>
+          <Button Name="notice.fix" Text="Fix FPS" OnClicked="fps.fix" Slot.VAlign="Center"/>
         </HBox>
       </Border>
       <Border Name="outdated" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed">
@@ -288,131 +298,179 @@ fn notices() -> String {
       </Border>"##.into()
 }
 
+/// Subtle separators keep the targets large without drawing a card around each row.
+fn history_rows(prefix: &str, count: usize, bold: &str) -> String {
+    let rows: String = (0..count).map(|i| {
+        let name = format!("{prefix}{i}");
+        format!(r##"
+        <VBox Name="{name}" Spacing="0" Visibility="Collapsed">
+          <Border Class="line"><Spacer Height="1"/></Border>
+          <Button Name="{name}.button" OnClicked="{name}.expand" Style="Flat" Class="nav">
+            <HBox Spacing="8" Slot.Padding="0,4">
+              {cover}
+              <Label Name="{name}.game" Text="" TextSize="14" Slot.Fill="1" Slot.VAlign="Center" Wrap="true" {bold}/>
+              <Label Name="{name}.when" Text="" Width="108" TextSize="13" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
+              <Label Name="{name}.duration" Text="" Width="84" TextSize="13" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
+              <Label Name="{name}.fps" Text="" Width="66" TextSize="14" Slot.VAlign="Center" TextAlign="Right" {bold}/>
+              <Label Name="{name}.network" Text="" Width="104" TextSize="13" Slot.VAlign="Center" TextAlign="Right"/>
+            </HBox>
+          </Button>
+          <Label Name="{name}.detail" Visibility="Collapsed" Text="" TextSize="13" Class="muted" Wrap="true" Slot.Padding="12,3,12,12"/>
+        </VBox>"##, cover = cover(&name, 32, 32, 12))
+    }).collect();
+    format!(r##"
+        <HBox Spacing="8" Slot.Padding="12,4,12,8">
+          <Label Text="Game" TextSize="12" Class="muted" Slot.Fill="1"/>
+          <Label Text="Started" TextSize="12" Class="muted" Width="108" TextAlign="Right"/>
+          <Label Text="Duration" TextSize="12" Class="muted" Width="84" TextAlign="Right"/>
+          <Label Text="Avg FPS" TextSize="12" Class="muted" Width="66" TextAlign="Right"/>
+          <Label Text="Network" TextSize="12" Class="muted" Width="104" TextAlign="Right"/>
+        </HBox>
+        {rows}"##)
+}
+
+fn summary_metric(name: &str, title: &str, bold: &str) -> String {
+    format!(r#"
+        <VBox Name="last.{name}.card" Slot.Fill="1" Spacing="2">
+          <Label Name="last.{name}.label" Text="{title}" Class="muted" TextSize="14"/>
+          <Label Name="last.{name}" Text="" TextSize="32" {bold}/>
+          <Label Name="last.{name}.note" Text="" Class="muted" TextSize="12" Wrap="true"/>
+        </VBox>"#)
+}
+
 fn overview_xml(bold: &str) -> String {
-    let played: String = (0..PLAYED).map(|i| game_card(&format!("played{i}"), PLAYED_SQUARES, (64, 96), bold)).collect();
     format!(r##"
     <ScrollBox Name="page.overview">
-     <VBox Spacing="20" Slot.Padding="28,24,28,28">
-      {heading}
-      <Border Name="hero" Class="card" CornerRadius="8" Padding="20,18">
-        <HBox Spacing="18">
-          <Image Name="hero.ready" Source="icons/ready.svg" Width="52" Height="52" Slot.VAlign="Center"/>
-          <Image Name="hero.waiting" Source="icons/radar.svg" Width="52" Height="52" Slot.VAlign="Center" Visibility="Collapsed"/>
-          <Image Name="hero.error" Source="icons/warning.svg" Width="52" Height="52" Slot.VAlign="Center" Visibility="Collapsed"/>
-          <VBox Spacing="3" Slot.Fill="1" Slot.VAlign="Center">
-            <Label Name="hero.title" Text="" TextSize="22" {bold}/>
-            <Label Name="hero.text" Text="" TextSize="13" Class="muted" Wrap="true"/>
+     <VBox Spacing="18" Slot.Padding="28,22,28,24">
+      <HBox Name="hero" Spacing="12">
+        <Label Text="Overview" TextSize="28" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
+        <Border Name="hero.badge" CornerRadius="18" Padding="14,7" Slot.VAlign="Center">
+          <HBox Spacing="8">
+            <Border Name="hero.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
+            <Label Name="hero.title" Text="" TextSize="14" {bold}/>
+          </HBox>
+        </Border>
+      </HBox>
+      <Label Name="hero.text" Text="" TextSize="14" Class="muted" Wrap="true"/>
+      <VBox Name="live" Spacing="16" Visibility="Collapsed">
+        <HBox Spacing="12">
+          <VBox Spacing="2" Slot.Fill="1">
+            <Label Name="live.game" Text="" TextSize="28" Wrap="true" {bold}/>
+            <Label Name="live.place" Text="" TextSize="14" Class="muted"/>
           </VBox>
-          <Border Name="hero.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
-        </HBox>
-      </Border>
-      <VBox Name="live" Spacing="12" Visibility="Collapsed">
-        <Border Class="card" CornerRadius="8" Padding="18">
-          <VBox Spacing="14">
+          <Border Name="live.badge" CornerRadius="18" Padding="14,7" Slot.VAlign="Center">
             <HBox Spacing="10">
-              <Border Name="live.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
-              <Label Name="live.state" Text="" TextSize="15" Class="accent" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
-              <Label Name="live.time" Text="" TextSize="15" Slot.VAlign="Center"/>
+              <Border Name="live.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
+              <Label Name="live.state" Text="" TextSize="14" {bold}/>
+              <Label Name="live.time" Text="" TextSize="14" {bold}/>
             </HBox>
-            <HBox Spacing="16">
-              {cover}
-              <VBox Spacing="2" Slot.Fill="1">
-                <Label Name="live.game" Text="" TextSize="22" {bold}/>
-                <Label Name="live.place" Text="" TextSize="13" Class="muted"/>
-                <Spacer Height="6" Slot.Fill="1"/>
-                <HBox Spacing="10">{fps}{low}{ping}{loss}</HBox>
-              </VBox>
-            </HBox>
-          </VBox>
-        </Border>
-        <Border Name="chart.card" Class="card" CornerRadius="8" Padding="16,12">
+          </Border>
+        </HBox>
+        <HBox Spacing="10" Slot.Padding="0,6,0,0">{fps}{low}{ping}{loss}</HBox>
+        <Border Name="chart.card" Class="card" CornerRadius="12" Padding="16,12">
           <VBox Spacing="6">
-            <HBox><Label Text="Frame rate" TextSize="14" Slot.Fill="1" {bold}/><Label Text="Last 2 minutes" TextSize="12" Class="muted"/></HBox>
-            <Plot Name="chart" Height="130" Legend="Hidden"/>
-            <Label Name="chart.none" Text="The frame rate shows here once the game's frames are counted." TextSize="12" Class="muted" Visibility="Collapsed"/>
+            <HBox><Label Text="Frame rate" TextSize="15" Slot.Fill="1" {bold}/><Label Text="Last 2 minutes" TextSize="13" Class="muted"/></HBox>
+            <Plot Name="chart" Height="144" Legend="Hidden"/>
+            <Label Name="chart.none" Text="Waiting for the first frame samples…" TextSize="13" Class="muted" Visibility="Collapsed"/>
           </VBox>
         </Border>
-        <HBox Spacing="12">{gpu}{cpu}{spikes}</HBox>
-        <Label Name="event" Text="" TextSize="12" Class="muted"/>
+        <HBox Spacing="20">
+          <VBox Name="spikes.card" Slot.Fill="2" Spacing="4" Slot.VAlign="Center">
+            <Label Name="spikes" Text="" TextSize="17" {bold}/>
+            <Label Name="event" Text="" TextSize="13" Wrap="true" Class="muted"/>
+          </VBox>
+          {gpu}{cpu}
+        </HBox>
       </VBox>
       {notices}
-      <Border Name="setup.card" CornerRadius="8" Class="card" Padding="18" Visibility="Collapsed">
+      <Border Name="setup.card" CornerRadius="12" Class="card" Padding="20" Visibility="Collapsed">
         <VBox Spacing="10">
-          <Label Text="Connect your dashboard" TextSize="16" {bold}/>
-          <Label Text="It keeps every match, and compares drivers, tuning and PCs. This PC only keeps the last 7 days." TextSize="13" Wrap="true"/>
-          <Label Text="Already have one? Open it in a browser on this PC, go to PCs and choose Connect this PC." TextSize="13" Class="muted" Wrap="true"/>
+          <Label Text="Where should your history go?" TextSize="18" {bold}/>
+          <Label Text="This PC keeps 7 days. A dashboard keeps your full history across PCs." TextSize="14" Wrap="true"/>
+          <Label Text="To connect an existing dashboard, open it on this PC and choose PCs → Connect this PC." TextSize="13" Class="muted" Wrap="true"/>
           <HBox Spacing="8">
-            <Button Text="Set up a dashboard" Style="Primary" OnClicked="dashboard.open"/>
-            <Button Text="Use without one" OnClicked="setup.skip"/>
+            <Button Text="Open setup guide" OnClicked="dashboard.open"/>
+            <Button Text="Use this PC only" OnClicked="setup.skip"/>
           </HBox>
         </VBox>
       </Border>
-      <VBox Name="last" Spacing="10">
-        <HBox><Label Text="Last session" TextSize="16" Slot.Fill="1" {bold}/><Label Name="last.when" Text="" TextSize="13" Class="muted" Slot.VAlign="Center"/></HBox>
-        <HBox Spacing="12">{last_fps}{last_spikes}{last_count}</HBox>
-      </VBox>
-      <VBox Name="played" Spacing="10">
-        <HBox>
-          <Label Text="Recently played" TextSize="16" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
+      <Border Name="last" Class="card" CornerRadius="12" Padding="22,18">
+        <VBox Spacing="16">
+          <HBox Spacing="14">
+            {cover}
+            <VBox Spacing="1" Slot.Fill="1" Slot.VAlign="Center">
+              <Label Text="Last session" TextSize="13" Class="muted"/>
+              <Label Name="last.game" Text="" TextSize="21" Wrap="true" {bold}/>
+            </VBox>
+            <Label Name="last.when" Text="" TextSize="14" Class="muted" Slot.VAlign="Center"/>
+          </HBox>
+          <Border Class="line"><Spacer Height="1"/></Border>
+          <HBox Spacing="18">
+            {last_fps}
+            <Border Name="last.spikes.line" Class="line"><Spacer Width="1"/></Border>
+            {last_spikes}
+            <Border Class="line"><Spacer Width="1"/></Border>
+            {last_count}
+          </HBox>
+        </VBox>
+      </Border>
+      <VBox Name="played" Spacing="0">
+        <HBox Slot.Padding="0,0,0,8">
+          <Label Text="Recent activity" TextSize="18" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
           <Button Style="Flat" OnClicked="nav.activity">
-            <HBox Spacing="6"><Label Text="View activity" TextSize="13" Class="accent" Slot.VAlign="Center"/>{arrow}</HBox>
+            <HBox Spacing="6"><Label Text="View all" TextSize="14" Class="accent" Slot.VAlign="Center"/>{arrow}</HBox>
           </Button>
         </HBox>
-        {played}
+        {rows}
       </VBox>
-      <Border Name="overview.empty" Class="card" CornerRadius="8" Padding="20" Visibility="Collapsed">
-        <VBox Spacing="6">
-          <Label Text="Nothing recorded yet" TextSize="16" {bold}/>
-          <Label Text="Your matches and play sessions appear here with their frame rate and lag spikes. Online matches and Steam games are found by themselves." TextSize="13" Class="muted" Wrap="true"/>
-          <HBox Slot.Padding="0,6,0,0"><Button Text="Choose games" OnClicked="nav.settings"/></HBox>
+      <Border Name="overview.empty" Class="card" CornerRadius="12" Padding="20" Visibility="Collapsed">
+        <VBox Spacing="8">
+          <Label Text="Waiting for your first game" TextSize="17" {bold}/>
+          <Label Text="Start a game to see live readings. Your results will appear here when you finish." TextSize="14" Class="muted" Wrap="true"/>
+          <HBox><Button Text="Choose games" OnClicked="settings.games"/></HBox>
         </VBox>
       </Border>
      </VBox>
     </ScrollBox>"##,
-        heading = heading("Overview", "What PlayScope is recording on this PC, and your latest games.", bold),
-        cover = cover("live", 84, 126, 26), notices = notices(),
+        cover = cover("last", 44, 44, 17), notices = notices(), rows = history_rows("recent", RECENT, bold),
         fps = metric("fps", "FPS", bold), low = metric("low", "1% low", bold), ping = metric("ping", "Ping", bold), loss = metric("loss", "Packet loss", bold),
-        gpu = stat("gpu", "gpu", "GPU temperature", bold), cpu = stat("cpu", "cpu", "CPU temperature", bold), spikes = stat("spikes", "bolt", "Lag spikes", bold),
-        last_fps = stat("last.fps", "fps", "Average FPS", bold), last_spikes = stat("last.spikes", "warning", "Lag spikes", bold), last_count = stat("last.count", "gamepad", "Matches", bold),
-        arrow = icon("arrow", 16, r#"Name="activity.arrow""#))
+        gpu = metric("gpu", "GPU", bold), cpu = metric("cpu", "CPU", bold),
+        last_fps = summary_metric("fps", "Average FPS", bold), last_spikes = summary_metric("spikes", "Lag spikes", bold),
+        last_count = summary_metric("count", "Matches", bold), arrow = icon("arrow", 16, r#"Name="activity.arrow""#))
 }
 
 fn activity_xml(bold: &str) -> String {
-    let games: String = (0..GAMES).map(|i| game_card(&format!("game{i}"), SQUARES, (48, 72), bold)).collect();
-    let rows: String = (0..ROWS).map(|i| format!(r##"
-        <VBox Name="row{i}" Spacing="0" Visibility="Collapsed">
-          <Label Name="row{i}.day" Text="" TextSize="13" Class="muted" Slot.Padding="2,14,0,8" Visibility="Collapsed" {bold}/>
-          <Border Name="row{i}.box" Class="card" Padding="14,10">
-            <HBox Spacing="12">
-              {cover}
-              <VBox Spacing="1" Slot.Fill="1" Slot.VAlign="Center"><Label Name="row{i}.game" Text="" TextSize="14"/><Label Name="row{i}.when" Text="" TextSize="12" Class="muted"/></VBox>
-              <VBox Spacing="1" Slot.VAlign="Center"><Label Name="row{i}.fps" Text="" TextSize="14" Slot.HAlign="Right"/><Label Name="row{i}.network" Text="" TextSize="12" Slot.HAlign="Right"/></VBox>
-            </HBox>
-          </Border>
-          <Border Name="row{i}.line" Class="line" Visibility="Collapsed"><Spacer Height="1"/></Border>
-        </VBox>"##, cover = cover(&format!("row{i}"), 28, 42, 11))).collect();
+    let games: String = (0..GAMES).map(|i| game_card(&format!("game{i}"), bold)).collect();
     format!(r##"
     <ScrollBox Name="page.activity">
-     <VBox Spacing="20" Slot.Padding="28,24,28,28">
-      {heading}
+     <VBox Spacing="18" Slot.Padding="28,22,28,24">
+      <HBox>
+        <Label Text="Activity" TextSize="28" {bold} Slot.Fill="1"/>
+        <Button Name="activity.live" Text="View live" OnClicked="nav.overview" Slot.VAlign="Center" Visibility="Collapsed"/>
+      </HBox>
+      <Label Text="Last 7 days on this PC" Class="muted" TextSize="14"/>
       <HBox Name="totals" Spacing="12">{count}{time}{fps}</HBox>
-      <VBox Name="games" Spacing="10">
-        <Label Text="Games" TextSize="16" {bold}/>
-        {games}
-      </VBox>
+      <Expander Name="games" Title="Games and network history" Expanded="false">
+        <VBox Spacing="10" Slot.Padding="8">
+          <Label Name="games.key" Text="" TextSize="13" Class="muted" Wrap="true"/>
+          {games}
+        </VBox>
+      </Expander>
       <VBox Name="history" Spacing="0">
-        <Label Text="Recent matches" TextSize="16" {bold}/>
+        <HBox Spacing="8" Slot.Padding="0,0,0,10">
+          <Label Name="history.title" Text="" TextSize="17" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
+          <ComboBox Name="history.filter" Width="206" Tooltip="Filter recent activity by game"/>
+        </HBox>
         {rows}
       </VBox>
-      <Border Name="activity.empty" Class="card" CornerRadius="8" Padding="20" Visibility="Collapsed">
+      <Border Name="activity.empty" Class="card" CornerRadius="12" Padding="20" Visibility="Collapsed">
         <VBox Spacing="6">
-          <Label Text="No matches in the last 7 days" TextSize="16" {bold}/>
-          <Label Text="Each match and play session is listed here once it ends, with its frame rate and lag spikes." TextSize="13" Class="muted" Wrap="true"/>
+          <Label Text="No activity in the last 7 days" TextSize="17" {bold}/>
+          <Label Text="Matches and play sessions appear here once they end." TextSize="14" Class="muted" Wrap="true"/>
         </VBox>
       </Border>
      </VBox>
-    </ScrollBox>"##,
-        heading = heading("Activity", "The last 7 days on this PC. Your dashboard keeps every match.", bold),
+    </ScrollBox>"##, rows = history_rows("row", ROWS, bold),
         count = stat("total.count", "gamepad", "Matches", bold), time = stat("total.time", "time", "Play time", bold), fps = stat("total.fps", "fps", "Average FPS", bold))
 }
 
@@ -420,9 +478,9 @@ fn activity_xml(bold: &str) -> String {
 fn setting(title: &str, text: &str, control: &str) -> String {
     let text = if text.is_empty() { String::new() } else { format!(r#"<Label Text="{text}" TextSize="12" Class="muted" Wrap="true"/>"#) };
     format!(r##"
-        <Border Class="card" CornerRadius="6" Padding="16,12">
+        <Border Class="card plain" Padding="16,12">
           <HBox Spacing="16">
-            <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center"><Label Text="{title}" TextSize="14"/>{text}</VBox>
+            <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center"><Label Text="{title}" TextSize="14" Wrap="true"/>{text}</VBox>
             {control}
           </HBox>
         </Border>"##)
@@ -430,9 +488,11 @@ fn setting(title: &str, text: &str, control: &str) -> String {
 
 fn group(title: &str, rows: &str, bold: &str) -> String {
     format!(r##"
-      <VBox Spacing="3">
-        <Label Text="{title}" TextSize="15" Slot.Padding="2,8,0,6" {bold}/>
-        {rows}
+      <VBox Spacing="8">
+        <Label Text="{title}" TextSize="17" Slot.Padding="0,6,0,0" {bold}/>
+        <Border Class="line" CornerRadius="4" Padding="1">
+          <VBox Spacing="1">{rows}</VBox>
+        </Border>
       </VBox>"##)
 }
 
@@ -448,13 +508,13 @@ fn recordings_xml(bold: &str) -> String {
           <HBox Spacing="18">
             {icon}
             <VBox Spacing="3" Slot.Fill="1" Slot.VAlign="Center">
-              <Label Name="rec.title" Text="" TextSize="20" {bold}/>
+              <Label Name="rec.title" Text="" TextSize="20" Wrap="true" {bold}/>
               <Label Name="rec.detail" Text="" TextSize="13" Class="muted" Wrap="true"/>
             </VBox>
             <Border Name="rec.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
           </HBox>
           <VBox Name="rec.transfer" Spacing="6" Visibility="Collapsed">
-            <HBox Spacing="12"><Label Name="rec.current" Text="" TextSize="13" Slot.Fill="1"/><Label Name="rec.speed" Text="" TextSize="13" Class="muted"/></HBox>
+            <HBox Spacing="12"><Label Name="rec.current" Text="" TextSize="13" Wrap="true" Slot.Fill="1"/><Label Name="rec.speed" Text="" TextSize="13" Class="muted"/></HBox>
             <ProgressBar Name="rec.bar" Value="0"/>
           </VBox>
         </VBox>
@@ -468,24 +528,25 @@ fn recordings_xml(bold: &str) -> String {
       </Border>
       <VBox Name="rec.history.box" Spacing="8">
         <HBox Spacing="8">
-          <Label Text="Recent transfers" TextSize="16" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
-          <Button Name="rec.retry" Text="Retry failed" OnClicked="rec.retry" Slot.VAlign="Center"/>
+          <Label Text="Recent transfers" TextSize="17" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
+          <Button Name="rec.retry" Text="Retry transfers" OnClicked="rec.retry" Slot.VAlign="Center"/>
           <Button Text="Open share" OnClicked="rec.open" Slot.VAlign="Center"/>
         </HBox>
-        <ListView Name="rec.history" Height="150"/>
+        <ListView Name="rec.history" Height="128"/>
+        <Label Name="rec.selected" Text="" Wrap="true" TextSize="13" Class="muted" Selectable="true" Visibility="Collapsed"/>
         <Label Name="rec.history.none" Text="Nothing has been archived yet." TextSize="12" Class="muted"/>
       </VBox>"##,
         icon = icon("recordings", 44, r#"Name="rec.icon""#),
         pending = stat("rec.pending", "time", "Waiting", bold), archived = stat("rec.archived", "recordings", "Archived", bold),
-        reclaimed = stat("rec.reclaimed", "bolt", "Space freed on this PC", bold));
+        reclaimed = stat("rec.reclaimed", "bolt", "Space freed", bold));
     let manager = setting("Archive recordings to a network share",
-        "Off until you turn it on. Recordings go straight from this PC to the share, never to the dashboard, and are copied, not moved, unless you choose otherwise below.",
+        "Uses your saved settings. Turning this off pauses transfers immediately.",
         r#"<Checkbox Name="rec.enabled" Style="Switch" OnChanged="rec.enabled" Slot.VAlign="Center"/>"#);
     let setup = format!(r##"
-        <Border Class="card" CornerRadius="6" Padding="16,12">
+        <Border Class="card plain" Padding="16,12">
           <VBox Spacing="8">
             <Label Text="Network share" TextSize="14"/>
-            <Label Text="Its network address, such as \\NAS\Gameplay, or a folder on a mapped drive. PlayScope opens it as you do in File Explorer, with the passwords you saved there." TextSize="12" Class="muted" Wrap="true"/>
+            <Label Text="Enter a network path or a folder on a mapped drive. PlayScope uses your File Explorer credentials." TextSize="12" Class="muted" Wrap="true"/>
             <HBox Spacing="8">
               <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1" OnChanged="rec.preview"/>
               <Button Text="Browse…" OnClicked="rec.dest.browse"/>
@@ -493,7 +554,7 @@ fn recordings_xml(bold: &str) -> String {
             </HBox>
           </VBox>
         </Border>
-        <Border Class="card" CornerRadius="6" Padding="16,12">
+        <Border Class="card plain" Padding="16,12">
           <VBox Spacing="8">
             <Label Text="Recording folders" TextSize="14"/>
             <Label Text="Where Radeon ReLive, NVIDIA, OBS and Discord save recordings on this PC are added for you. Folders inside them are included, and a recording is copied once its program has finished writing it." TextSize="12" Class="muted" Wrap="true"/>
@@ -509,12 +570,12 @@ fn recordings_xml(bold: &str) -> String {
             </HBox>
           </VBox>
         </Border>
-        <Border Class="card" CornerRadius="6" Padding="16,12">
+        <Border Class="card plain" Padding="16,12">
           <VBox Spacing="8">
             <HBox Spacing="16">
               <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center">
                 <Label Text="Names on the share" TextSize="14"/>
-                <Label Text="From what PlayScope recorded while the recording was made. Anything not known is left out." TextSize="12" Class="muted" Wrap="true"/>
+                <Label Text="Uses the game and match details available for each video." TextSize="12" Class="muted" Wrap="true"/>
               </VBox>
               <ComboBox Name="rec.naming" Items="By game and season|By game|By game, with their original names|Custom" Selected="0" OnChanged="rec.naming" Width="260" Slot.VAlign="Center"/>
             </HBox>
@@ -544,14 +605,14 @@ fn recordings_xml(bold: &str) -> String {
         <Expander Name="rec.more" Title="More settings" Expanded="false">
           <VBox Spacing="3" Slot.Padding="0,8,0,0">
             {when}
-            <Border Class="card" CornerRadius="6" Padding="16,12">
+            <Border Class="card plain" Padding="16,12">
               <VBox Spacing="8">
                 <Label Text="When the game isn't known" TextSize="14"/>
                 <Label Text="Folders and name for recordings PlayScope can't match to a game, as for those made before it was installed. Names in braces work as in Custom." TextSize="12" Class="muted" Wrap="true"/>
                 <TextInput Name="rec.fallback" MaxLength="200" Height="34" OnChanged="rec.preview"/>
               </VBox>
             </Border>
-            <Border Class="card" CornerRadius="6" Padding="16,12">
+            <Border Class="card plain" Padding="16,12">
               <VBox Spacing="8">
                 <Label Text="Seasons and versions" TextSize="14"/>
                 <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="12" Class="muted" Wrap="true"/>
@@ -578,8 +639,6 @@ fn recordings_xml(bold: &str) -> String {
         lkind = field("Kind", r#"<ComboBox Name="rec.label.kind" Items="Season|Version" Selected="0" Width="110"/>"#),
         lfrom = field("From", r#"<TextInput Name="rec.label.from" Placeholder="2026-09-10" MaxLength="10" Height="34" Width="120"/>"#),
         lname = field("Name", r#"<TextInput Name="rec.label.name" Placeholder="Season 12" MaxLength="64" Height="34"/>"#));
-    let save = setting("Save these settings", "The share, folders, names and choices are used once saved. The switch at the top applies at once.",
-        r#"<Button Text="Save" Style="Primary" OnClicked="rec.save" Slot.VAlign="Center"/>"#);
     format!(r##"
     <VBox Name="page.recordings" Spacing="0">
      <ScrollBox Slot.Fill="1">
@@ -588,23 +647,29 @@ fn recordings_xml(bold: &str) -> String {
        {status}
        {manager}{setup}
        {more}
-       {save}
       </VBox>
      </ScrollBox>
+     <Border Name="rec.draft" Class="raised" Padding="24,10" Visibility="Collapsed">
+       <HBox Spacing="10">
+         <Label Text="Unsaved archive settings" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
+         <Button Text="Discard" OnClicked="rec.discard"/>
+         <Button Text="Save" Style="Primary" OnClicked="rec.save"/>
+       </HBox>
+     </Border>
      <Border Name="rec.message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
        <Label Name="rec.message" Text="" Wrap="true" TextSize="13"/>
      </Border>
     </VBox>"##,
-        heading = heading("Recordings", "Archives your gameplay recordings to a network share, sorted by game, and only outside online matches.", bold),
+        heading = heading("Video archive", "Copy gameplay videos to a network share between online matches.", bold),
         manager = group("Recording Manager", &manager, bold), setup = group("Set up", &setup, bold))
 }
 
 fn settings_xml(bold: &str) -> String {
     let dashboard = [
-        setting("Send matches to my dashboard", "It keeps every match, and compares drivers, tuning and PCs.",
-            r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="setup" Text="Set up a dashboard" OnClicked="dashboard.open" Slot.VAlign="Center"/><Checkbox Name="enabled" Style="Switch" Slot.VAlign="Center"/></HBox>"#),
+        setting("Send matches to my dashboard", "Applies when you save the connection.",
+            r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="setup" Text="Open setup guide" OnClicked="dashboard.open" Slot.VAlign="Center"/><Checkbox Name="enabled" Style="Switch" Slot.VAlign="Center"/></HBox>"#),
         format!(r##"
-        <Border Class="card" CornerRadius="6" Padding="16,12">
+        <Border Class="card plain" Padding="16,12">
           <HBox Spacing="16">
             <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center">
               <Label Text="Connection" TextSize="14"/>
@@ -613,7 +678,7 @@ fn settings_xml(bold: &str) -> String {
             <Button Name="test" Text="Test connection" OnClicked="settings.test" Slot.VAlign="Center"/>
           </HBox>
         </Border>"##),
-        setting("Name of this PC", "How the dashboard names it.", r#"<TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Width="240" Height="34" Slot.VAlign="Center"/>"#),
+        setting("Name of this PC", "", r#"<TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Width="240" Height="34" Slot.VAlign="Center"/>"#),
         r##"
           <Expander Name="details" Title="Connection details" Expanded="false">
             <VBox Spacing="8" Slot.Padding="8,8,8,8">
@@ -629,16 +694,14 @@ fn settings_xml(bold: &str) -> String {
               <Label Text="Test connection adds one test point to the bucket." TextSize="12" Class="muted"/>
             </VBox>
           </Expander>"##.to_string(),
-        setting("Save the connection", "The switch, the name of this PC and the connection details are used once saved.",
-            r#"<Button Text="Save" Style="Primary" OnClicked="settings.save" Slot.VAlign="Center"/>"#),
     ].concat();
     let games = [
-        setting("Record single-player Steam games", "Games Steam lists as single-player are recorded as play sessions. Games with both get a play session after 3 minutes in the game without an online match. Online matches are always found by themselves.",
+        setting("Record single-player Steam games", "For games with both modes, a play session starts after 3 minutes without an online match.",
             r#"<Checkbox Name="auto_play" Style="Switch" OnChanged="settings.auto_play" Slot.VAlign="Center"/>"#),
         r##"
         <Expander Name="steam" Title="Change how a Steam game is recorded" Expanded="false">
           <VBox Spacing="8" Slot.Padding="8,8,8,8">
-            <Label Text="Every Steam game is recorded by itself, the way Steam describes it. Choose one only to see how, or if Steam has it wrong." TextSize="12" Class="muted" Wrap="true"/>
+            <Label Text="Choose a game to check or change how PlayScope records it." TextSize="12" Class="muted" Wrap="true"/>
             <HBox Spacing="8">
               <ComboBox Name="steam.game" Searchable="true" Selected="-1" OnChanged="steam.pick" Slot.Fill="1"/>
               <ComboBox Name="steam.mode" Items="Automatic|Play sessions|Online matches only|Don't record" Selected="0" OnChanged="steam.mode" Width="190"/>
@@ -676,7 +739,7 @@ fn settings_xml(bold: &str) -> String {
         setting("Accent colour", "", r#"<ComboBox Name="accent" Items="Green|Blue|Purple|Rose" Selected="0" OnChanged="settings.accent" Width="200" Slot.VAlign="Center"/>"#),
     ].concat();
     let overlay = [
-        setting("Show CPU, GPU, FPS and ping over the game", "It shows while a game is running, also outside a match. While this page is open, an example shows where it goes. Anti-cheat software could flag it.",
+        setting("Show CPU, GPU, FPS and ping over the game", "Preview the overlay here. Anti-cheat software could flag it.",
             r#"<Checkbox Name="overlay" Style="Switch" Slot.VAlign="Center"/>"#),
         setting("Position", "",
             r#"<ComboBox Name="overlay.pos" Items="Top centre|Top left|Top right|Bottom left|Bottom right" Selected="0" OnChanged="settings.overlay_pos" Width="200" Slot.VAlign="Center"/>"#),
@@ -693,21 +756,37 @@ fn settings_xml(bold: &str) -> String {
     ].concat();
     format!(r##"
     <VBox Name="page.settings" Spacing="0">
-     <ScrollBox Slot.Fill="1">
+     <ScrollBox Name="settings.scroll" Slot.Fill="1">
       <VBox Spacing="14" Slot.Padding="28,24,28,28">
        {heading}
+       <HBox Spacing="6">
+         <Button Text="Connection" OnClicked="settings.connection"/>
+         <Button Text="Games" OnClicked="settings.games"/>
+         <Button Text="Appearance" OnClicked="settings.appearance"/>
+         <Button Text="Overlay" OnClicked="settings.overlay"/>
+         <Button Text="System" OnClicked="settings.system"/>
+       </HBox>
        {dashboard}{games}{appearance}{overlay}{application}{diagnostics}
       </VBox>
      </ScrollBox>
+     <Border Name="connection.draft" Class="raised" Padding="24,10" Visibility="Collapsed">
+       <HBox Spacing="10">
+         <Label Text="Unsaved connection settings" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
+         <Button Text="Discard" OnClicked="settings.discard"/>
+         <Button Text="Save" Style="Primary" OnClicked="settings.save"/>
+       </HBox>
+     </Border>
      <Border Name="message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
        <Label Name="message" Text="" Wrap="true" TextSize="13"/>
      </Border>
     </VBox>"##,
-        heading = heading("Settings", "Changes to the theme, the games and the overlay apply at once. The dashboard connection is used once saved.", bold),
+        heading = heading("Settings", "Save connection edits and apply shortcut changes. Other settings take effect immediately.", bold),
         dashboard = group("Dashboard", &dashboard, bold), games = group("Game detection", &games, bold), appearance = group("Appearance", &appearance, bold),
         overlay = group("In-game overlay", &overlay, bold), application = group("Starting and updating", &application, bold),
         diagnostics = group("Diagnostics", &diagnostics, bold))
 }
+
+include!("tuning_ui.rs");
 
 fn main_xml(size: (i32, i32)) -> String {
     let bold = semibold();
@@ -718,6 +797,7 @@ fn main_xml(size: (i32, i32)) -> String {
   <Shortcut Keys="Ctrl+2" Action="nav.activity"/>
   <Shortcut Keys="Ctrl+3" Action="nav.recordings"/>
   <Shortcut Keys="Ctrl+4" Action="nav.settings"/>
+  <Shortcut Keys="Ctrl+5" Action="nav.tuning"/>
   <HBox Name="root" Spacing="0">
     <Border Name="sidebar" Class="sidebar" Padding="10,16,10,14">
       <VBox Spacing="4">
@@ -725,10 +805,13 @@ fn main_xml(size: (i32, i32)) -> String {
           {logo}
           <Label Name="brand.name" Text="PlayScope" TextSize="17" Slot.VAlign="Center" {bold}/>
         </HBox>
-        {overview}{activity}{recordings}{settings}
+        {overview}{activity}{recordings}{tuning}{settings}
         <Spacer Slot.Fill="1"/>
         <HBox Name="this-pc" Spacing="12" Slot.Padding="10,0,8,0">
-          {monitor}
+          <Overlay Slot.VAlign="Center">
+            {monitor}
+            <Border Name="pc.dot" CornerRadius="4" Slot.HAlign="Right" Slot.VAlign="Bottom"><Spacer Width="8" Height="8"/></Border>
+          </Overlay>
           <VBox Name="this-pc.text" Spacing="0" Slot.VAlign="Center">
             <Label Name="pc.name" Text="" TextSize="13"/>
             <Label Text="This PC" TextSize="12" Class="muted"/>
@@ -743,6 +826,7 @@ fn main_xml(size: (i32, i32)) -> String {
         {overview_page}
         {activity_page}
         {recordings_page}
+        {tuning_page}
         {settings_page}
       </Switcher>
       <Separator/>
@@ -753,7 +837,8 @@ fn main_xml(size: (i32, i32)) -> String {
         {cloud}
         <Label Name="link.detail" Text="" TextSize="13" Class="muted" Slot.VAlign="Center"/>
         <Spacer Slot.Fill="1"/>
-        <Button Name="dashboard" Style="Primary" OnClicked="dashboard.open" Slot.VAlign="Center">
+        <Button Name="connection.fix" Text="Check connection" OnClicked="settings.connection" Visibility="Collapsed" Slot.VAlign="Center"/>
+        <Button Name="dashboard" OnClicked="dashboard.open" Slot.VAlign="Center">
           <HBox Spacing="8"><Label Text="Open dashboard" Slot.VAlign="Center"/>{open}</HBox>
         </Button>
       </HBox>
@@ -762,7 +847,8 @@ fn main_xml(size: (i32, i32)) -> String {
 </Window>"##, width = size.0, height = size.1, min_w = MIN_SIZE.0, min_h = MIN_SIZE.1,
         logo = icon("logo", 26, r#"Name="brand.logo""#), monitor = icon("monitor", 20, r#"Name="this-pc.icon""#),
         cloud = icon("cloud", 18, r#"Name="link.icon""#), open = icon("open", 16, ""),
-        overview = nav(Page::Overview, "Overview"), activity = nav(Page::Activity, "Activity"), recordings = nav(Page::Recordings, "Recordings"),
+        overview = nav(Page::Overview, "Overview"), activity = nav(Page::Activity, "Activity"), recordings = nav(Page::Recordings, "Video archive"),
+        tuning = nav(Page::Tuning, "Tuning"), tuning_page = assistant_xml(bold),
         settings = nav(Page::Settings, "Settings"),
         overview_page = overview_xml(bold), activity_page = activity_xml(bold), recordings_page = recordings_xml(bold), settings_page = settings_xml(bold))
 }
@@ -771,7 +857,7 @@ fn main_xml(size: (i32, i32)) -> String {
 
 pub fn set_label(w: Rid, s: &str) { unsafe { Rlabel_set_text(w, cstr(s).as_ptr()) } }
 
-unsafe fn show(widget: Rid, shown: bool) { Rwidget_set_visibility(widget, if shown { R_VISIBLE } else { R_COLLAPSED }) }
+pub unsafe fn show(widget: Rid, shown: bool) { Rwidget_set_visibility(widget, if shown { R_VISIBLE } else { R_COLLAPSED }) }
 
 fn shorten(text: &str, most: usize) -> String {
     if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).collect::<String>().trim_end().to_string() + "…" }
@@ -782,7 +868,15 @@ pub fn clock(seconds: u64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-/// Changes nothing that isn't shown, so a busy page doesn't cost a match anything.
+/// Preserve the filename extension and the end of a timestamp when space is tight.
+fn compact_path(text: &str, most: usize) -> String {
+    let len = text.chars().count();
+    if len <= most { return text.into() }
+    let tail = 18;
+    let start: String = text.chars().take(most - tail - 1).collect();
+    format!("{start}…{}", text.chars().skip(len - tail).collect::<String>())
+}
+
 fn number(value: Option<f64>, unit: &str) -> String { value.map_or("–".into(), |v| format!("{v:.0}{unit}")) }
 
 // ---------- settings ----------
@@ -793,6 +887,8 @@ fn overlay_switched(on: bool) { if let Some(f) = OVERLAY_SWITCHED.get() { f(on) 
 
 /// The settings page, in the window that has it, made ready once.
 fn wire_settings(window: Rid) {
+    action_bind("retention.accept", |sender, _| unsafe { Rdialog_close(sender, 1) });
+    action_bind("retention.cancel", |sender, _| unsafe { Rdialog_close(sender, 0) });
     action_bind("overlay.accept", |sender, _| unsafe { Rdialog_close(sender, 1) });
     action_bind("overlay.refuse", |sender, _| unsafe { Rdialog_close(sender, 0) });
     unsafe extern "C" fn overlay_changed(switch: Rid, on: i32, _: *mut std::ffi::c_void) {
@@ -824,6 +920,27 @@ pub fn warn_about_overlay(window: Rid) -> Rid {
     let warning = widget_from_xml(OVERLAY_WARNING);
     unsafe { Rdialog_open(window, warning, Some(closed), window as usize as *mut _) }
     warning
+}
+
+/// The delay is a number, never a user-supplied path or template.
+pub fn confirm_retention(window: Rid, days: u32, callback: RDialogClosedCallback) -> Rid {
+    let when = match days {
+        0 => "immediately after verification".into(),
+        1 => "one day after archiving".into(),
+        n => format!("{n} days after archiving"),
+    };
+    let dialog = widget_from_xml(&format!(r#"
+      <VBox Spacing="14" Width="400">
+        <Label Text="Delete local videos after archiving?" TextSize="18" Wrap="true"/>
+        <Label Text="PlayScope will delete original videos from this PC {when}. This also applies to previously archived videos. Those already due may be deleted as soon as the archive runs." TextSize="14" Wrap="true"/>
+        <Label Text="The verified copy stays on the network share." TextSize="13" Class="muted" Wrap="true"/>
+        <HBox Spacing="8" Slot.HAlign="Right">
+          <Button Text="Cancel" Style="Primary" OnClicked="retention.cancel"/>
+          <Button Text="Save deletion rule" OnClicked="retention.accept"/>
+        </HBox>
+      </VBox>"#));
+    unsafe { Rdialog_open(window, dialog, callback, std::ptr::null_mut()) }
+    dialog
 }
 
 /// None if this copy can't start by itself.
@@ -931,7 +1048,19 @@ pub fn set_message(window: Rid, message: &str) {
 
 // ---------- the window ----------
 
-pub struct Main { pub window: Rid, look: Look, page: Page, compact: bool, shown: Option<View>, recordings: Option<Recordings>, art: std::collections::HashMap<PathBuf, Rid> }
+pub struct Main {
+    pub window: Rid,
+    look: Look,
+    page: Page,
+    compact: bool,
+    chart_height: f32,
+    shown: Option<View>,
+    recordings: Option<Recordings>,
+    transfer_selection: i32,
+    art: std::collections::HashMap<PathBuf, Rid>,
+    games: Vec<String>,
+    filter: i32,
+}
 
 impl Main {
     pub fn create(look: Look, version: &str, size: (i32, i32)) -> Self {
@@ -946,12 +1075,22 @@ impl Main {
         let window = window_from_xml(&main_xml(size));
         set_label(widget_find(window, "version"), &format!("Version {version}"));
         wire_settings(window);
+        for (prefix, count) in [("row", ROWS), ("recent", RECENT)] {
+            for i in 0..count {
+                let detail = widget_find(window, &format!("{prefix}{i}.detail"));
+                action_bind(&format!("{prefix}{i}.expand"), move |_, _| unsafe {
+                    let opening = Rwidget_get_visibility(detail) != R_VISIBLE;
+                    show(detail, opening);
+                    if opening { Rwidget_scroll_into_view(detail) }
+                });
+            }
+        }
         unsafe {
             let chart = widget_find(window, "chart");
             let line = Rplot_add_series(chart, cstr("").as_ptr()); // a name would be in front of "42 s ago, 187"
-            Rplot_set_series_line(chart, line, R_PLOT_LINE_SOLID, 1.5);
-            Rplot_set_series_fill(chart, line, 0.15);
-            Rplot_set_axis_visible(chart, R_PLOT_X, 0);
+            Rplot_set_series_line(chart, line, R_PLOT_LINE_SOLID, 2.0);
+            Rplot_set_series_fill(chart, line, 0.10);
+            Rplot_set_axis_visible(chart, R_PLOT_X, 1);
             Rplot_set_axis_grid(chart, R_PLOT_X, 0);
             Rplot_set_axis_format(chart, R_PLOT_Y, cstr("%.0f").as_ptr());
             // X is how long ago, so now is on the right.
@@ -962,7 +1101,7 @@ impl Main {
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
         }
-        let mut main = Main { window, look, page: Page::Overview, compact: false, shown: None, recordings: None, art: Default::default() };
+        let mut main = Main { window, look, page: Page::Overview, compact: false, chart_height: 0.0, shown: None, recordings: None, transfer_selection: -1, art: Default::default(), games: Vec::new(), filter: 0 };
         main.paint();
         main.go(Page::Overview);
         main.adapt();
@@ -973,6 +1112,9 @@ impl Main {
 
     /// Shows a page. The others keep what was typed in them.
     pub fn go(&mut self, page: Page) {
+        if self.page != page {
+            unsafe { Rwidget_play_transition(widget_find(self.window, &format!("page.{}", page.key())), R_TRANSITION_FADE, 0.0) }
+        }
         self.page = page;
         unsafe {
             Rswitcher_set_index(widget_find(self.window, "pages"), Page::ALL.iter().position(|p| *p == page).unwrap_or(0) as i32);
@@ -984,11 +1126,53 @@ impl Main {
         }
     }
 
+    /// The seven-day totals and game cards stay unfiltered. Only filter the listed entries.
+    fn filter_activity(&mut self) {
+        unsafe {
+            let selected = Rcombo_box_get_selected(widget_find(self.window, "history.filter"));
+            if self.filter == selected { return }
+            self.filter = selected;
+            let game = self.games.get((selected - 1) as usize);
+            if let Some(view) = &self.shown {
+                let total = view.totals.as_ref().map_or(view.recent.len(), |t| t.count);
+                let listed = view.recent.len();
+                let title = if let Some(g) = game {
+                    let matching = view.recent.iter().filter(|r| r.game == *g).count();
+                    format!("{matching} of the latest {listed}")
+                } else if total > listed { format!("Latest {listed} of {total}") } else { "Recent activity".into() };
+                set_label(widget_find(self.window, "history.title"), &title);
+                for (i, row) in view.recent.iter().enumerate() {
+                    show(widget_find(self.window, &format!("row{i}")), game.is_none_or(|g| *g == row.game));
+                }
+            }
+        }
+    }
+
     /// With little room, the sidebar shows only its icons. Cheap enough to ask each time the window wakes.
     pub fn adapt(&mut self) {
+        if self.page == Page::Activity { self.filter_activity() }
+        if self.page == Page::Recordings {
+            unsafe {
+                let selected = Rlist_view_get_selected(widget_find(self.window, "rec.history"));
+                if self.transfer_selection != selected {
+                    self.transfer_selection = selected;
+                    let label = widget_find(self.window, "rec.selected");
+                    let line = self.recordings.as_ref().and_then(|r| r.history.get(selected as usize));
+                    if let Some(text) = line { set_label(label, text) }
+                    show(label, line.is_some());
+                }
+            }
+        }
         let (mut x, mut y, mut width, mut height) = (0.0, 0.0, 0.0, 0.0);
         unsafe { Rwidget_get_rect(widget_find(self.window, "root"), &mut x, &mut y, &mut width, &mut height) }
         let compact = width > 0.0 && width < COMPACT_BELOW;
+        if height > 0.0 {
+            let chart_height = (height - 396.0).clamp(80.0, 300.0);
+            if self.chart_height != chart_height {
+                self.chart_height = chart_height;
+                unsafe { Rwidget_set_size(widget_find(self.window, "chart"), 0.0, chart_height) }
+            }
+        }
         if compact == self.compact { return }
         self.compact = compact;
         unsafe {
@@ -1006,14 +1190,16 @@ impl Main {
             let fill = |name: &str, color: u32| { let (r, g, b) = rgb(color); Rborder_set_background(widget_find(self.window, name), r, g, b, 1.0) };
             tint("brand.logo", look.accent());
             for p in Page::ALL { fill(&format!("nav.{}.bar", p.key()), look.accent()) }
-            for name in ["last.fps.icon", "total.fps.icon", "total.count.icon", "total.time.icon", "last.count.icon", "gpu.icon", "cpu.icon", "activity.arrow",
+            for name in ["total.fps.icon", "total.count.icon", "total.time.icon", "activity.arrow",
                 "rec.pending.icon", "rec.archived.icon", "rec.reclaimed.icon"] { tint(name, look.accent()) }
             for name in ["notice.icon", "outdated.icon", "rec.problem.icon"] { tint(name, look.tone(Tone::Warn)) }
             for name in ["this-pc.icon", "link.icon"] { tint(name, look.muted()) }
             // The quiet outline of every card. The theme can't give a Border one.
             fn outline(widget: Rid, (r, g, b): Rgb) {
                 unsafe {
-                    if Rwidget_has_class(widget, c"card".as_ptr()) != 0 { Rborder_set_outline(widget, 1.0, r, g, b, 1.0) }
+                    if Rwidget_has_class(widget, c"card".as_ptr()) != 0 && Rwidget_has_class(widget, c"plain".as_ptr()) == 0 {
+                        Rborder_set_outline(widget, 1.0, r, g, b, 1.0)
+                    }
                     for i in 0..Rwidget_get_child_count(widget) { outline(Rwidget_get_child(widget, i), (r, g, b)) }
                 }
             }
@@ -1032,6 +1218,19 @@ impl Main {
         if let Some(r) = self.recordings.take() { self.update_recordings(r) }
     }
 
+    /// Align the requested section close to the top of the settings viewport.
+    pub fn jump(&self, control: &str) {
+        unsafe {
+            let scroll = widget_find(self.window, "settings.scroll");
+            Rscroll_box_set_offset(scroll, 0.0, 0.0);
+            if control != "enabled" {
+                let mut top = 0.0;
+                Rwidget_get_rect(widget_find(self.window, control), std::ptr::null_mut(), &mut top, std::ptr::null_mut(), std::ptr::null_mut());
+                Rscroll_box_set_offset(scroll, 0.0, (top - 60.0).max(0.0));
+            }
+        }
+    }
+
     /// The Recordings page's status, numbers and history. Changes nothing that is already shown.
     pub fn update_recordings(&mut self, r: Recordings) {
         if self.recordings.as_ref() == Some(&r) { return }
@@ -1048,7 +1247,8 @@ impl Main {
             Rimage_set_tint_color(find("rec.icon"), ir, ig, ib, 1.0);
             show(find("rec.transfer"), r.transfer.is_some());
             if let Some((file, done, speed)) = &r.transfer {
-                set_label(find("rec.current"), &shorten(file, 70));
+                set_label(find("rec.current"), &compact_path(file, 46));
+                Rwidget_set_tooltip(find("rec.current"), cstr(file).as_ptr());
                 set_label(find("rec.speed"), speed);
                 Rprogress_bar_set_value(find("rec.bar"), done.clamp(0.0, 1.0));
             }
@@ -1061,20 +1261,23 @@ impl Main {
             if let Some(p) = &r.problem { set_label(find("rec.problem.text"), p) }
             show(find("rec.retry"), r.failed > 0);
             show(find("rec.history"), !r.history.is_empty());
+            show(find("rec.history.box"), r.on || !r.history.is_empty());
             show(find("rec.history.none"), r.history.is_empty());
             if old.as_ref().map_or(true, |o| o.history != r.history) {
                 let list = find("rec.history");
                 Rlist_view_clear_items(list);
-                for line in &r.history { Rlist_view_add_item(list, cstr(line).as_ptr()); }
+                self.transfer_selection = -1;
+                show(find("rec.selected"), false);
+                for line in &r.history { Rlist_view_add_item(list, cstr(&compact_path(line, 68)).as_ptr()); }
             }
         }
         self.recordings = Some(r);
     }
 
-    unsafe fn picture(&mut self, name: &str, game: &str, art: &Option<PathBuf>) {
+    unsafe fn picture(&mut self, name: &str, game: &str, art: Option<&PathBuf>) {
         let window = self.window;
         let find = |part: &str| widget_find(window, &format!("{name}{part}"));
-        let texture = art.as_ref().map_or(R_INVALID_ID, |path| *self.art.entry(path.clone())
+        let texture = art.map_or(R_INVALID_ID, |path| *self.art.entry(path.clone())
             .or_insert_with(|| Rtexture_create_from_file(cstr(&path.to_string_lossy()).as_ptr())));
         show(find(".art"), texture != R_INVALID_ID);
         if texture != R_INVALID_ID { Rimage_set_texture(find(".art"), texture) }
@@ -1092,7 +1295,7 @@ impl Main {
         set_label(part(".summary"), &game.summary);
         show(part(".fps.box"), game.fps.is_some());
         set_label(part(".fps"), &number(game.fps, ""));
-        self.picture(name, &game.name, &game.art);
+        self.picture(name, &game.name, game.art.as_ref());
         // The newest that fit.
         let shown = &game.matches[game.matches.len().saturating_sub(squares)..];
         for n in 0..squares {
@@ -1100,6 +1303,9 @@ impl Main {
             show(square, n < shown.len());
             if let Some((smooth, text)) = shown.get(n) {
                 let (r, g, b) = rgb(look.tone(match smooth { Some(true) => Tone::Good, Some(false) => Tone::Warn, None => Tone::Quiet }));
+                let radius = if *smooth == Some(true) { 6.0 } else { 1.0 };
+                Rborder_set_corner_radius(square, radius, radius, radius, radius);
+                Rwidget_set_size(square, 11.0, if smooth.is_none() { 4.0 } else { 11.0 });
                 Rborder_set_background(square, r, g, b, 1.0);
                 Rwidget_set_tooltip(square, cstr(text).as_ptr());
             }
@@ -1115,16 +1321,20 @@ impl Main {
         unsafe {
             let dot = |name: &str, tone: Tone| { let (r, g, b) = rgb(look.tone(tone)); Rborder_set_background(find(name), r, g, b, 1.0) };
             let color = |name: &str, tone: Tone| { let (r, g, b) = rgb(look.tone(tone)); Rlabel_set_color(find(name), r, g, b, 1.0) };
-            let tint = |name: &str, c: u32| { let (r, g, b) = rgb(c); Rimage_set_tint_color(find(name), r, g, b, 1.0) };
 
             // The sidebar and the status bar.
             set_label(find("pc.name"), &shorten(&view.pc, 20));
-            Rwidget_set_tooltip(find("this-pc"), cstr(&view.pc).as_ptr());
+            dot("pc.dot", if view.connected { Tone::Good } else { Tone::Quiet });
+            let status = if view.connected { "Dashboard connected" } else if view.link.tone == Tone::Bad { &view.link.text } else { "No recent dashboard reply" };
+            Rwidget_set_tooltip(find("this-pc"), cstr(&format!("{} · {status}", view.pc)).as_ptr());
             dot("link.dot", view.link.tone);
             set_label(find("link"), &view.link.text);
             set_label(find("link.detail"), &view.link.detail);
             for name in ["link.sep", "link.icon", "link.detail"] { show(find(name), !view.link.detail.is_empty()) }
-            show(find("dashboard"), view.dashboard);
+            let problem = view.link.tone == Tone::Bad;
+            show(find("dashboard"), view.dashboard && !problem);
+            show(find("connection.fix"), problem);
+            color("link", if problem { Tone::Bad } else { Tone::Text });
             dot("connection.dot", view.link.tone);
             let why = if view.link.error.is_empty() { &view.link.detail } else { &view.link.error };
             set_label(find("connection"), &if why.is_empty() { view.link.text.clone() } else { format!("{}. {why}", view.link.text.trim_end_matches('…')) });
@@ -1133,22 +1343,37 @@ impl Main {
             let live = view.live.as_ref();
             show(find("hero"), live.is_none());
             show(find("live"), live.is_some());
-            set_label(find("hero.title"), &shorten(&view.title, 34));
-            set_label(find("hero.text"), &view.subtitle);
-            dot("hero.dot", view.dot);
-            // A tick when ready, the radar while a game runs without a match, a warning when it can't record.
-            let hero = match view.dot { Tone::Warn => "hero.waiting", Tone::Bad => "hero.error", _ => "hero.ready" };
-            for name in ["hero.ready", "hero.waiting", "hero.error"] { show(find(name), name == hero) }
-            tint(hero, if hero == "hero.ready" { look.accent() } else { look.tone(view.dot) });
+            show(find("activity.live"), live.is_some());
+            let partial = view.idle && view.fps_notice.as_ref().is_some_and(|(_, fix)| *fix);
+            let tone = if partial { Tone::Warn } else { view.dot };
+            let title = match tone {
+                Tone::Warn if partial => "FPS unavailable",
+                Tone::Warn => "Waiting for match",
+                Tone::Bad => "Cannot record",
+                _ => "Ready to record",
+            };
+            set_label(find("hero.title"), title);
+            show(find("hero.text"), live.is_none() && !view.idle);
+            set_label(find("hero.text"), &if !view.idle && view.dot == Tone::Warn {
+                format!("{} · {}", view.title, view.subtitle)
+            } else { view.subtitle.clone() });
+            for (badge, state, tone) in [("hero", "hero.title", tone), ("live", "live.state", Tone::Good)] {
+                dot(&format!("{badge}.dot"), tone);
+                color(state, tone);
+                let (r, g, b) = rgb(look.tint(look.tone(tone)));
+                Rborder_set_background(find(&format!("{badge}.badge")), r, g, b, 1.0);
+            }
+            if old.as_ref().is_some_and(|o| o.live.is_some() != live.is_some()) {
+                Rscroll_box_set_offset(find("page.overview"), 0.0, 0.0);
+            }
             if let Some(l) = live {
-                dot("live.dot", Tone::Good);
-                set_label(find("live.state"), if l.play { "Recording play session" } else { "Recording match" });
+                set_label(find("live.state"), if l.play { "Play session" } else { "Recording match" });
                 set_label(find("live.time"), &clock(l.seconds));
-                set_label(find("live.game"), &shorten(&view.title, 30));
+                set_label(find("live.game"), &shorten(&view.title, 24));
+                Rwidget_set_tooltip(find("live.game"), cstr(&view.title).as_ptr());
                 set_label(find("live.place"), &view.place);
-                if old.as_ref().map_or(true, |o| o.title != view.title || o.art != view.art) { self.picture("live", &view.title, &view.art) }
                 set_label(find("fps"), &number(l.fps, ""));
-                color("fps", Tone::Good);
+                color("fps", Tone::Text);
                 set_label(find("low"), &number(l.low, ""));
                 // A single-player game has no network to measure, so there is nothing to show rather than a zero.
                 show(find("ping.tile"), !l.play);
@@ -1160,13 +1385,13 @@ impl Main {
                 set_label(find("gpu"), &number(l.gpu_temp, " °C"));
                 set_label(find("cpu"), &number(l.cpu_temp, " °C"));
                 show(find("spikes.card"), !l.play);
-                set_label(find("spikes"), &l.spikes.to_string());
+                set_label(find("spikes"), &format!("{} lag spike{}", l.spikes, if l.spikes == 1 { "" } else { "s" }));
                 color("spikes", if l.spikes > 0 { Tone::Warn } else { Tone::Text });
-                tint("spikes.icon", look.tone(if l.spikes > 0 { Tone::Warn } else { Tone::Good }));
                 set_label(find("event"), &l.event);
                 show(find("event"), !l.event.is_empty());
                 let chart = find("chart");
                 let drawn = l.chart.iter().flatten().count() > 1;
+                show(find("chart.card"), drawn || view.fps_notice.is_none());
                 show(chart, drawn);
                 show(find("chart.none"), !drawn);
                 let x: Vec<f64> = (0..l.chart.len()).map(|ago| ago as f64).collect();
@@ -1177,13 +1402,13 @@ impl Main {
             }
             let setup = view.setup && live.is_none();
             show(find("setup.card"), setup);
-            let notice = view.fps_notice.as_ref().filter(|_| !setup);
+            let notice = view.fps_notice.as_ref();
             show(find("notice"), notice.is_some());
             if let Some((text, fix)) = notice {
                 set_label(find("notice.text"), text);
                 show(find("notice.fix"), *fix);
             }
-            let outdated = view.dashboard_notice.as_ref().filter(|_| !setup && live.is_none());
+            let outdated = view.dashboard_notice.as_ref().filter(|_| !setup && live.is_none() && !problem);
             show(find("outdated"), outdated.is_some());
             if let Some(text) = outdated { set_label(find("outdated.text"), text) }
 
@@ -1191,24 +1416,28 @@ impl Main {
             let recap = view.recap.as_ref().filter(|_| live.is_none());
             show(find("last"), recap.is_some());
             if let Some(r) = recap {
+                let game = view.recent.first().filter(|_| r.games == 1);
+                let title = game.map_or_else(|| format!("{} games", r.games), |g| g.game.clone());
+                self.picture("last", &title, game.and_then(|g| g.thumbnail.as_ref()));
+                set_label(find("last.game"), &shorten(&title, 26));
+                Rwidget_set_tooltip(find("last.game"), cstr(&title).as_ptr());
                 set_label(find("last.when"), &r.when);
                 set_label(find("last.fps"), &number(r.fps, ""));
+                set_label(find("last.fps.note"), &r.best.map_or_else(|| "No FPS data".into(), |v| format!("Best average {v:.0} FPS")));
                 set_label(find("last.spikes"), &r.spikes.to_string());
+                set_label(find("last.spikes.note"), &format!("{} of {} affected", r.affected, r.online));
                 color("last.spikes", if r.spikes > 0 { Tone::Warn } else { Tone::Text });
-                tint("last.spikes.icon", look.tone(if r.spikes > 0 { Tone::Warn } else { Tone::Good }));
-                show(find("last.spikes.card"), r.network);
+                for name in ["last.spikes.card", "last.spikes.line"] { show(find(name), r.online > 0) }
                 set_label(find("last.count"), &r.count.to_string());
                 set_label(find("last.count.label"), &r.count_label);
+                set_label(find("last.count.note"), &r.started);
             }
-            let same_shelf = old.as_ref().is_some_and(|o| o.shelf == view.shelf); // as in each second of a match
-            show(find("played"), live.is_none() && !view.shelf.is_empty());
-            show(find("overview.empty"), live.is_none() && view.shelf.is_empty() && view.idle);
-            if !same_shelf {
-                for i in 0..PLAYED { self.game(&format!("played{i}"), view.shelf.get(i), PLAYED_SQUARES) }
+            show(find("played"), live.is_none() && !view.recent.is_empty());
+            show(find("overview.empty"), live.is_none() && view.recent.is_empty() && view.idle);
+            if old.as_ref().is_none_or(|o| o.shelf != view.shelf) {
                 for i in 0..GAMES { self.game(&format!("game{i}"), view.shelf.get(i), SQUARES) }
             }
 
-            // Activity.
             show(find("totals"), view.totals.is_some());
             if let Some(t) = &view.totals {
                 set_label(find("total.count"), &t.count.to_string());
@@ -1216,32 +1445,48 @@ impl Main {
                 set_label(find("total.time"), &t.time);
                 set_label(find("total.fps"), &number(t.fps, ""));
             }
+            set_label(find("games.key"), &format!("Up to {GAMES} recent games · latest {SQUARES} results per game, newest on the right. Green circle = no spikes, amber square = lag spikes, grey dash = play session."));
             show(find("games"), !view.shelf.is_empty());
             show(find("history"), !view.recent.is_empty());
             show(find("activity.empty"), view.recent.is_empty());
-            if old.as_ref().map_or(true, |o| o.recent != view.recent) {
-                for i in 0..ROWS {
-                    let row = view.recent.get(i);
-                    let part = |p: &str| find(&format!("row{i}{p}"));
-                    show(part(""), row.is_some());
-                    let Some(row) = row else { continue };
-                    // Each day is one card: rounded at its ends, a line between its rows.
-                    let first = i == 0 || view.recent[i - 1].day != row.day;
-                    let last = view.recent.get(i + 1).map_or(true, |next| next.day != row.day || i + 1 == ROWS);
-                    show(part(".day"), first);
-                    set_label(part(".day"), &row.day);
-                    show(part(".line"), !last);
-                    let (top, bottom) = (if first { 8.0 } else { 0.0 }, if last { 8.0 } else { 0.0 });
-                    Rborder_set_corner_radius(part(".box"), top, top, bottom, bottom);
-                    set_label(part(".game"), &shorten(&row.game, 40));
-                    set_label(part(".when"), &row.when);
-                    set_label(part(".fps"), &row.fps);
-                    set_label(part(".network"), &row.network);
-                    color(&format!("row{i}.network"), row.network_color);
-                    self.picture(&format!("row{i}"), &row.game, &row.art);
+            let changed = old.as_ref().is_none_or(|o| o.recent != view.recent || o.totals != view.totals);
+            if changed {
+                let combo = find("history.filter");
+                let selected = self.games.get((self.filter - 1) as usize).cloned();
+                self.games.clear();
+                Rcombo_box_clear_items(combo);
+                Rcombo_box_add_item(combo, c"All games".as_ptr());
+                for row in &view.recent {
+                    if !self.games.contains(&row.game) {
+                        self.games.push(row.game.clone());
+                        Rcombo_box_add_item(combo, cstr(&row.game).as_ptr());
+                    }
+                }
+                let index = self.games.iter().position(|g| Some(g) == selected.as_ref()).map_or(0, |i| i as i32 + 1);
+                Rcombo_box_set_selected(combo, index);
+                self.filter = -1;
+                for (prefix, count) in [("row", ROWS), ("recent", RECENT)] {
+                    for i in 0..count {
+                        let name = format!("{prefix}{i}");
+                        let part = |p: &str| find(&format!("{name}{p}"));
+                        let row = view.recent.get(i);
+                        show(part(""), row.is_some());
+                        show(part(".detail"), false);
+                        let Some(row) = row else { continue };
+                        set_label(part(".game"), &shorten(&row.game, 21));
+                        set_label(part(".when"), &row.when);
+                        set_label(part(".duration"), &row.duration);
+                        set_label(part(".fps"), &row.fps);
+                        set_label(part(".network"), &row.network);
+                        set_label(part(".detail"), &format!("{} · {} · {}", row.game, row.day, row.detail));
+                        Rwidget_set_tooltip(part(".button"), cstr(&format!("{} · Show or hide details", row.game)).as_ptr());
+                        color(&format!("{name}.network"), row.network_color);
+                        self.picture(&name, &row.game, row.thumbnail.as_ref());
+                    }
                 }
             }
         }
         self.shown = Some(view);
+        if self.filter == -1 { self.filter_activity() }
     }
 }

@@ -393,6 +393,12 @@ impl Pusher {
         Pusher { shared, data, state }
     }
     pub fn send(&self, line: Option<String>) { if let Some(l) = line { self.shared.rows.lock().unwrap().push(l) } }
+    /// For imports with their own checkpoint, acknowledge only a row saved to the destination's disk queue.
+    pub fn persist(&self, cfg: &Config, row: String) -> std::io::Result<()> {
+        let queue = queue_path(&self.shared, &self.data, cfg)?;
+        let _lock = self.shared.queue.lock().unwrap();
+        append_rows(&queue, &cfg.pc, &[row])
+    }
     /// Before quitting: rows still waiting for the next upload go to the queue on disk and are sent next time.
     pub fn park(&self) {
         match std::fs::read_to_string(self.data.join("push.ini")).ok().and_then(|t| parse_saved_config(&t)) {
@@ -431,26 +437,28 @@ fn queue_path(shared: &Shared, data: &Path, cfg: &Config) -> std::io::Result<Pat
 
 fn queue_len(p: &Path) -> u64 { std::fs::read_to_string(p).map(|t| t.lines().count() as u64).unwrap_or(0) }
 
+/// Called with the queue lock held.
+fn append_rows(queue: &Path, pc: &str, rows: &[String]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(queue)?;
+    let size = f.metadata()?.len();
+    if size >= QUEUE_CAP {
+        return Err(std::io::Error::other("Upload queue full. New rows will be dropped."))
+    }
+    let body = rows.iter().map(|l| with_pc(l, pc)).collect::<Vec<_>>().join("\n") + "\n";
+    if let Err(e) = f.write_all(body.as_bytes()) {
+        f.set_len(size)?; // don't leave a partial line in front of the retry
+        return Err(e)
+    }
+    Ok(())
+}
+
 /// Moves the waiting rows, tagged with the PC, to the end of the queue on disk, unless it is full.
 /// Under the queue lock from taking to writing, so park() can't return while the uploader holds rows not yet written.
 fn park_rows(shared: &Shared, queue: &Path, pc: &str) -> std::io::Result<()> {
     let _lock = shared.queue.lock().unwrap();
     let mut rows = std::mem::take(&mut *shared.rows.lock().unwrap());
     if rows.is_empty() { return Ok(()) }
-    let append = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(queue)?;
-        let size = f.metadata()?.len();
-        if size >= QUEUE_CAP {
-            return Err(std::io::Error::other("Upload queue full. New rows will be dropped."))
-        }
-        let body = rows.iter().map(|l| with_pc(l, pc)).collect::<Vec<_>>().join("\n") + "\n";
-        if let Err(e) = f.write_all(body.as_bytes()) {
-            f.set_len(size)?; // don't leave a partial line in front of the retry
-            return Err(e)
-        }
-        Ok(())
-    };
-    if let Err(e) = append() {
+    if let Err(e) = append_rows(queue, pc, &rows) {
         // Keep a bounded buffer during a temporary disk failure. Never wait
         // on the filesystem while holding the sampler's lock.
         let mut waiting = shared.rows.lock().unwrap();
@@ -704,6 +712,17 @@ mod tests {
         let expected: Vec<String> = (0..BATCH as i64 + 30).map(|n| format!("s,pc=Den n={n}i {n}")).collect();
         assert_eq!(queued.lines().collect::<Vec<_>>(), expected);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imported_rows_are_saved_before_acknowledgement() {
+        let dir = temp_dir("import");
+        let p = Pusher { shared: Default::default(), data: dir.clone(), state: Default::default() };
+        let cfg = parse_config("url=https://example.com/api/ingest\ntoken=t\npc=Desk").unwrap();
+        p.persist(&cfg, "m score=42 1".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("push-queue.lp")).unwrap(), "m,pc=Desk score=42 1\n");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(p.persist(&cfg, "m score=43 2".into()).is_err());
     }
 
     #[test]

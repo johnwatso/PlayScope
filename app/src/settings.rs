@@ -167,6 +167,17 @@ impl Default for Form {
 }
 
 impl Form {
+    /// Only these fields belong to the connection form. Other controls have independent actions.
+    pub fn copy_connection(&mut self, source: &Self) {
+        self.enabled = source.enabled;
+        self.url.clone_from(&source.url);
+        self.org.clone_from(&source.org);
+        self.bucket.clone_from(&source.bucket);
+        self.token.clone_from(&source.token);
+        self.pc.clone_from(&source.pc);
+        self.dashboard.clone_from(&source.dashboard);
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut f = Self { enabled: true, ..Default::default() };
         let protected_token = text
@@ -369,6 +380,17 @@ fn unescape(s: &str) -> Option<String> {
 mod tests {
     use super::*;
     fn valid() -> Form { Form { enabled: true, url: "https://192.168.1.10:8086/".into(), token: "test=token".into(), ..Default::default() } }
+    #[test]
+    fn connection_edits_do_not_change_unrelated_settings() {
+        let mut saved = Form { hotkey: "Alt+F5".into(), overlay: true, ..Form::default() };
+        let edit = Form { hotkey: "unfinished shortcut".into(), pc: "Desk".into(), ..valid() };
+        saved.copy_connection(&edit);
+        assert_eq!(saved.pc, "Desk");
+        assert_eq!(saved.hotkey, "Alt+F5");
+        assert!(saved.overlay && saved.enabled);
+        assert!(saved.config().is_ok());
+    }
+
     #[test]
     fn loads_legacy_settings_but_rejects_remote_http() {
         let f = Form::parse("# old file\nurl=http://server:8086\norg=home\nbucket=hopwatch\ntoken=abc==\nprofile=undervolt\n");

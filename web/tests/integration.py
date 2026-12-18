@@ -193,6 +193,23 @@ assert get(f"/api/match/{first}~Desk")["series"]["fps"] == [70, 75]
 assert delete_recording(f"{first}~Desk") == 200
 assert get(f"/api/match/{second_start}~Desk")["series"]["fps"] == [70, 75]
 print("ok: adjacent recordings keep their own samples")
+# Attributed scores, stability evidence and game summaries must stay scoped to the same PC.
+t0 = now - 27000
+for pc in ("Desk","Office"):
+    base = 'gpu="Radeon",gpu_driver="25.03",tuning_status="available",tuning_device_id="0075",tuning_voltage_mv="-50",tuning_default_voltage_mv="0"'
+    write([f'hopwatch_match,game=Game,pc={pc} {base},minutes=10,server="offline",session_kind="play",fps_avg=123.0,end_unix={t0+600}i,tuning_checks="8" {t0}',
+           f'hopwatch_benchmark,test=Nomad,pc={pc} {base},score=7500,attribution="Observed",benchmark_version="2.4" {t0-120}',
+           f'playscope_stability,pc={pc} last_unix={t0+600}i,covered=1i,recovered=0i,events="{t0+120},display,12|{t0+121},live141,15" {t0}',
+           f'hopwatch_second,game=Game,pc={pc},server=offline session_start_unix={t0}i,fps=91 {t0+119}'])
+    report=get(f"/api/tuning?pc={pc}")
+    assert len(report["configs"])==1 and len(report["incidents"])==1, report
+    c=report["configs"][report["current"]]
+    assert c["gpu"]["device_id"]=="0075" and c["counts"]["benchmark"]==1 and c["timeouts"]==1, c
+    assert get("/api/tuning?"+urllib.parse.urlencode(dict(pc=pc,incident=report["incidents"][0]["id"])))["samples"][0]["fps"]==91
+assert delete_recording(f"{t0}~Desk")==200
+assert not get("/api/tuning?pc=Desk")["incidents"]
+assert len(get("/api/tuning?pc=Office")["incidents"])==1
+print("ok: tuning, benchmark attribution, event correlation and deletion stay scoped to one PC")
 http.shutdown()
 http.server_close()
 server.get_store().close()

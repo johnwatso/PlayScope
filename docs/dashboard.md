@@ -1,5 +1,7 @@
 # Dashboard
 
+Use **Tuning** to select a PC and GPU, compare settings within one workload, follow a guided session or review an incident. The dashboard can only change its own records. See [Tuning Assistant](tuning.md#use-the-dashboard) for examples and upgrade notes.
+
 ## Installing
 
 In a terminal on an always-on Linux computer or Mac with Docker, such as a home server, run this. It doesn't work in Windows PowerShell, and running the dashboard on Windows hasn't been tested.
@@ -42,9 +44,11 @@ The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from ther
 
 Use the search icon or **Ctrl+K** (**⌘K** on Mac) to find games, PCs, servers and visible recordings across all dates. Collapse the desktop sidebar with the button at its foot. Phones have shortcuts along the bottom. Use the expand button on a chart to fill the window and **Esc** to return.
 
+The green light next to the PC name means the Windows app checked in within the last 30 seconds, even if it’s idle. **All PCs** shows green when any PC has checked in. For the last successful upload and pending rows, see **System health**.
+
 On **Overview**, choose **Edit cards** to hide or move metrics by dragging or using the arrows. **Play activity** groups the selected recordings by their start date in your browser’s time zone, up to 12 weeks. Select a day for play time and games. For longer ranges, the weekly comparison covers today and the previous six days against the seven days before that. Average FPS is weighted by recorded time. Each **Personal best** opens the recording with the highest average FPS for that game in the selection.
 
-On **Servers**, choose a pin to filter by hosting region, or a card for one game in a region. Locations are approximate. The map uses a local copy of [Natural Earth land outlines](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/). Regions without a known location stay in the list. Connection history separates measured and estimated ping. Select a point to open the recording. Open an address to add a favourite, name or note for that game. **Connection preferences** controls which repeated readings the filter includes. [Server advice](measurements.md#server-advice) uses its own rules.
+On **Servers**, choose a pin to filter by hosting region, or a card for one game in a region. Locations are approximate. The ring in the centre marks a city in your browser’s time zone, such as Auckland for mainland New Zealand. The browser does this locally without GPS or an external lookup. If it can’t place the time zone, you’ll see the standard world view. The map uses a local copy of [Natural Earth land outlines](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/). Regions without a known location stay in the list. Connection history separates measured and estimated ping. Select a point to open the recording. Open an address to add a favourite, name or note for that game. **Connection preferences** controls which repeated readings the filter includes. [Server advice](measurements.md#server-advice) uses its own rules.
 
 Card layouts, server favourites, names, notes and saved comparison selections live in the current browser. Clearing its site data removes them.
 
@@ -172,6 +176,8 @@ The Windows app also shows a notice when the dashboard reports an available upda
 **Matches** lists online matches and **Play sessions** lists everything played without one, such as single-player games. Overview, Games, GPU, CPU and Compare include both, and their recording-type filter can narrow them to one. Performance charts and driver, tuning and PC comparisons work for both. Play sessions have no connection rating, ping, packet loss or server advice; their time is excluded from network averages.
 
 ## Benchmarks
+
+Use **Sessions → Play sessions** for time spent in 3DMark. To see a newly completed score while the page is open, choose **Refresh** on **Benchmarks**.
 
 **Benchmarks** shows the 3DMark results the [Windows app](windows-app.md#3dmark-results) sends. Each test has its latest and best score, the frame rate of each graphics test, the score of every run over time and a table of runs by graphics driver and tuning, so a new driver or an undervolt can be checked against a test that runs the same way every time. With several PCs, each has its own line on the chart, and a change in score is against the same PC's run before. Runs from before the Windows app looked for them say **Not recorded** for driver and tuning.
 

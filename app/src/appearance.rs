@@ -57,16 +57,23 @@ impl Look {
         }
     }
 
+    /// Lightly tinted selection or status surface.
+    pub fn tint(self, color: u32) -> u32 {
+        let weight = if self.dark { 13 } else { 8 };
+        let channel = |shift: u32| (((self.window() >> shift & 255) * (100 - weight) + (color >> shift & 255) * weight) / 100) << shift;
+        channel(16) | channel(8) | channel(0)
+    }
+
     /// On a button of the accent colour.
     pub fn on_accent(self) -> u32 { if self.dark { 0x000000 } else { 0xFFFFFF } }
 
     /// Behind everything: the window, the sidebar beside the pages, a card, and something raised on a card.
-    pub fn window(self) -> u32 { if self.dark { 0x17191C } else { 0xF3F4F6 } }
-    pub fn sidebar(self) -> u32 { if self.dark { 0x1C1E22 } else { 0xEBEDF0 } }
-    pub fn card(self) -> u32 { if self.dark { 0x22252A } else { 0xFFFFFF } }
+    pub fn window(self) -> u32 { if self.dark { 0x121518 } else { 0xF3F4F6 } }
+    pub fn sidebar(self) -> u32 { if self.dark { 0x191D21 } else { 0xEBEDF0 } }
+    pub fn card(self) -> u32 { if self.dark { 0x1D2227 } else { 0xFFFFFF } }
     pub fn raised(self) -> u32 { if self.dark { 0x2B3033 } else { 0xF4F5F7 } }
     /// The quiet outline of cards, and the lines between rows.
-    pub fn line(self) -> u32 { if self.dark { 0x343B40 } else { 0xDCE0E5 } }
+    pub fn line(self) -> u32 { if self.dark { 0x30383F } else { 0xDCE0E5 } }
     /// A warning card: amber, mostly see-through, over a card.
     pub fn notice(self) -> (u32, u8) { (0xE8B23B, if self.dark { 0x24 } else { 0x2E }) }
 }
@@ -126,6 +133,11 @@ mod tests {
                     let c = contrast(channels(color), behind);
                     assert!(c >= 4.5, "{what} on {name}, {look:?}: {c:.2}");
                 }
+            }
+            for tone in [Tone::Good, Tone::Warn, Tone::Bad] {
+                let color = look.tone(tone);
+                let ratio = contrast(channels(color), channels(look.tint(color)));
+                assert!(ratio >= 4.5, "{tone:?} badge, {look:?}: {ratio:.2}");
             }
             assert!(contrast(channels(look.on_accent()), channels(look.accent())) >= 4.5, "button, {look:?}");
         }

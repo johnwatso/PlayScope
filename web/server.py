@@ -30,6 +30,8 @@ from urllib.parse import urlparse, parse_qs, unquote, urlencode
 sys.path.insert(0, str(Path(__file__).parent))
 import regions
 import stutters
+import tuning
+import stability
 import recordings
 import artwork
 import display
@@ -848,6 +850,8 @@ def delete_match(mid: str) -> tuple[int, dict]:
         # Keep the summary available for a retry until all seconds are gone.
         for first, stop in spans:
             _influx_delete(first, stop, seconds)
+        if tag and "tuning_checks" in m:
+            _influx_delete(start, start + 1, f'_measurement="playscope_stability" AND pc="{_pred_escape(tag)}"')
         _influx_delete(start, start + 1, '_measurement="hopwatch_match"' + scope)
     except (OSError, RuntimeError) as e:
         return 502, {"error": f"Could not finish deleting this recording. Check the database and retry. {e}"}
@@ -1172,7 +1176,7 @@ BENCHMARK_FIELDS = ("id", "start", "end", "pc", "test", "score", "graphics_score
                     "graphics_test_3_fps", "graphics_test_4_fps", "cpu_test_fps", "gpu", "gpu_driver", "profile", "benchmark_version")
 
 
-def benchmark_runs(days: float | None = None) -> list[dict]:
+def benchmark_runs(days: float | None = None, *, include_settings=False) -> list[dict]:
     """3DMark results the Windows app found on each PC (hopwatch_benchmark: one row per run), oldest first."""
     rng = f"-{int(days * 86400)}s" if days else "0"
     rows = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {rng})
@@ -1192,9 +1196,35 @@ def benchmark_runs(days: float | None = None) -> list[dict]:
         has_details = bool(r.get("gpu_driver")) or any(k.startswith("tuning_") for k in r)
         r["gpu_driver"] = str(r.get("gpu_driver") or NO_DETAILS)
         r["profile"] = profile_of(r) if has_details else NO_DETAILS
-        out.append({k: r[k] for k in BENCHMARK_FIELDS if r.get(k) not in (None, "")})
+        out.append(r if include_settings else {k: r[k] for k in BENCHMARK_FIELDS if r.get(k) not in (None, "")})
     return out
 
+
+
+def tuning_report(params):
+    rows = recorded()
+    snapshots = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: 0)
+      |> filter(fn: (r) => r._measurement == "playscope_stability")
+      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")''')
+    for r in snapshots:
+        r.update(start=to_unix(r["_time"]), tag=r.get("pc"), pc=pc_name(r.get("pc")))
+    stability.merge(rows, snapshots, match_id)
+    data = tuning.report(get_store(), rows + benchmark_runs(include_settings=True), params)
+    incident = next((i for i in data["incidents"] if i["id"] == params.get("incident")), None)
+    if incident:
+        end = min(incident["time"], incident["end"])
+        start, tag = parse_match_id(incident["recording"].split("/", 1)[1])
+        match = next((r for r in rows if r["pc"] == data["pc"] and r["start"] == start), None)
+        if match and match.get("recovered"):
+            data["samples"] = [s for s in match["samples"] if end-90 < s["t"] <= end]
+        elif match:
+            seconds = flux(f'''from(bucket: {q(BUCKET)}) |> range(start: {max(start,end-89)}, stop: {end+1})
+              |> filter(fn: (r) => r._measurement == "hopwatch_second" and {pc_filter(tag)})
+              |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+              |> group() |> sort(columns: ["_time"])''')
+            data["samples"] = [dict(t=to_unix(r["_time"]), **{k: tuning.number(r.get(k)) for k in stability.SENSORS})
+                               for r in seconds if r.get("session_start_unix") == start][-90:]
+    return data
 
 
 def benchmark_summary(runs: list[dict]) -> list[dict]:
@@ -1290,6 +1320,13 @@ def remember_agent(pc, params):
         HEARTBEATS[pc] = report
         if len(HEARTBEATS) > 256:
             del HEARTBEATS[next(iter(HEARTBEATS))]
+
+
+def connected_pcs():
+    """Recent check-ins, including idle collectors. Use the server clock for both times."""
+    with watch_lock:
+        now = time.time()
+        return sorted(pc for pc, report in HEARTBEATS.items() if 0 <= now - report["seen"] < 30)
 
 
 def size_report(name):
@@ -1473,8 +1510,9 @@ MAX_SCOPED_LINE_BYTES = 64 << 10
 MAX_SCOPED_FIELDS = 128
 MAX_SCOPED_PAST_SECONDS = 366 * 86400
 MAX_SCOPED_FUTURE_SECONDS = 10 * 60
-ALLOWED_MEASUREMENTS = ("hopwatch_match", "hopwatch_second", "hopwatch_benchmark", "playscope_connection_check")
+ALLOWED_MEASUREMENTS = ("playscope_stability", "hopwatch_match", "hopwatch_second", "hopwatch_benchmark", "playscope_connection_check")
 INGEST_TAGS = {
+    "playscope_stability": {"pc"},
     "hopwatch_match": {"pc", "game", "region"},
     "hopwatch_second": {"pc", "game", "server", "region"},
     "hopwatch_benchmark": {"pc", "test"},
@@ -1508,6 +1546,9 @@ _DIAGNOSTIC_FIELDS = {
     "tuning_preset", "tuning_voltage_mv", "tuning_default_voltage_mv", "tuning_max_frequency_mhz",
     "tuning_default_max_frequency_mhz", "tuning_min_frequency_mhz", "tuning_vram_max_mhz",
     "tuning_default_vram_max_mhz", "tuning_memory_timing", "tuning_power_limit_pct", "tuning_default_power_limit_pct",
+    "tuning_device_id", "tuning_subsystem_id", "tuning_default_min_frequency_mhz", "tuning_zero_rpm", "tuning_fan_curve",
+    "tuning_target_fan", "tuning_min_fan", "tuning_acoustic_limit", "tuning_power_limit_mw", "tuning_default_power_limit_mw",
+    "tuning_mixed", "tuning_incomplete", "tuning_checks",
     "diagnostics_status", "sensors_status", "sensors_error", "nvml_status", "fan_1_name", "fan_2_name", "fan_3_name",
     "fan_4_name", "fan_5_name", "fan_6_name", "fan_7_name", "fan_8_name",
 }
@@ -1517,6 +1558,7 @@ _SECOND_FIELDS = {
     "pm_dropped",
 } | _SENSOR_FIELDS | _STUTTER_FIELDS | _DISPLAY_FIELDS
 _MATCH_FIELDS = {
+    "aligned_seconds", "aligned_fps_sum", "aligned_watts_sum", "frame_sd_ms",
     "server", "minutes", "session_kind", "steam_appid", "game_version", "steam_build", "fps_avg", "fps_1pct_low",
     "fps_01pct_low", "cpu_temp_max", "gpu_temp_max", "gpu_hotspot_max", "profile", "profile_source", "gpu_power_avg",
     "gpu_driver", "gpu", "fps_displayed_avg", "pm_frames", "pm_dropped", "dropped_pct", "end_unix", "collector_version",
@@ -1525,7 +1567,11 @@ _MATCH_FIELDS = {
 } | _STUTTER_FIELDS | _DISPLAY_FIELDS | _DIAGNOSTIC_FIELDS | {
     f"{name}_{suffix}" for name in _SENSOR_FIELDS for suffix in ("avg", "max")
 }
+_STABILITY_FIELDS = {
+    "last_unix", "recovered", "covered", "events", "samples", "game", "gpu", "gpu_driver",
+} | {name for name in _DIAGNOSTIC_FIELDS if name.startswith("tuning_")}
 _BENCHMARK_FIELDS = {
+    "attribution", "gpu_power_avg", "gpu_power_max", "gpu_temp_avg", "gpu_hotspot_max", "gpu_clock_avg", "gpu_load_avg",
     "score", "graphics_score", "cpu_score", "gpu", "benchmark_version", "run_id", "end_unix", "gpu_driver", "profile",
     "profile_source", "collector_version", "cpu_test_fps",
 } | _DIAGNOSTIC_FIELDS
@@ -1676,6 +1722,8 @@ def _valid_field_value(value: str) -> bool:
 def _allowed_field(measurement: str, name: str) -> bool:
     if _FIELD_NAME.fullmatch(name) is None:
         return False
+    if measurement == "playscope_stability":
+        return name in _STABILITY_FIELDS
     if measurement == "hopwatch_second":
         return name in _SECOND_FIELDS or _PM_FIELD.fullmatch(name) is not None
     if measurement == "hopwatch_match":
@@ -1683,6 +1731,17 @@ def _allowed_field(measurement: str, name: str) -> bool:
     if measurement == "hopwatch_benchmark":
         return name in _BENCHMARK_FIELDS or _GRAPHICS_TEST_FIELD.fullmatch(name) is not None
     return measurement == "playscope_connection_check" and name == "value"
+
+
+def _valid_scoped_value(measurement: str, name: str, value: str) -> bool:
+    # A recovered window can exceed the generic string limit. Only permit the
+    # bounded numeric sample format, never arbitrary longer text.
+    if measurement == "playscope_stability" and name == "samples":
+        return (len(value) <= 32770 and re.fullmatch(r'"[0-9.,|\-]*"', value) is not None
+                and value.count("|") < 90 and all(row.count(",") == len(stability.SENSORS) for row in value.split("|")))
+    if measurement == "playscope_stability" and name == "events":
+        return len(value) <= 8194 and re.fullmatch(r'"[a-z0-9,|]*"', value) is not None and value.count("|") < 128
+    return _valid_field_value(value)
 
 
 def _validate_scoped_line(line: str, precision: str, now: int) -> tuple[str, set[str]]:
@@ -1702,7 +1761,7 @@ def _validate_scoped_line(line: str, precision: str, now: int) -> tuple[str, set
     names = set()
     for part in fields:
         name, separator, value = part.partition("=")
-        if not separator or name in names or not _allowed_field(measurement, name) or not _valid_field_value(value):
+        if not separator or name in names or not _allowed_field(measurement, name) or not _valid_scoped_value(measurement, name, value):
             raise BadRequest(f"Unsupported field schema for {measurement}")
         names.add(name)
     if precision != "s" or re.fullmatch(r"-?\d+", timestamp) is None:
@@ -2004,7 +2063,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_stranger(self.client_address[0]):
             return self.json({"error": "This dashboard only answers its own network."}, 403)
         is_meta = path.startswith("/api/match/") and path.endswith("/meta")
-        allowed = ("/api/updates", "/api/artwork", "/api/live/watch", "/api/finals", "/api/auth/login", "/api/auth/logout", "/api/tokens")
+        allowed = ("/api/tuning", "/api/updates", "/api/artwork", "/api/live/watch", "/api/finals", "/api/auth/login", "/api/auth/logout", "/api/tokens")
         if path not in allowed and not is_meta:
             return self.json({"error": "The dashboard is read-only."}, 405)
         if path not in ("/api/auth/login", "/api/auth/logout") and not self._require_auth(api=True):
@@ -2030,6 +2089,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/logout":
             secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
             return self.json({"enabled": AUTH.enabled, "authenticated": not AUTH.enabled}, extra_headers={"Set-Cookie": AUTH.clear_cookie_header(secure=secure)})
+        if path == "/api/tuning":
+            try:
+                params = {k: tuning.clean(wanted.get(k)) for k in ("pc", "gpu", "selected", "workload")}
+                if not params["pc"] or not params["gpu"]:
+                    raise ValueError("Choose a PC and GPU")
+                tuning.change(get_store(), tuning_report(params), wanted)
+                return self.json({"saved": True})
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
+            except urllib.error.URLError as e:
+                return self.json({"error": influx_error(e)}, 503)
         if path == "/api/tokens":
             try:
                 created = get_store().create_token(wanted.get("label", ""), wanted.get("pc", ""))
@@ -2146,7 +2216,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/health":
                 self.json(health_info())
             elif u.path == "/api/pcs":
-                self.json({"pcs": pcs()})
+                self.json({"pcs": pcs(), "connected": connected_pcs()})
             elif u.path == "/api/tokens":
                 self.json({"tokens": get_store().list_tokens()})
             elif u.path == "/api/version":
@@ -2221,6 +2291,8 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path.startswith("/api/match/"):
                 d = match_detail(unquote(u.path.rsplit("/", 1)[1]))
                 self.json(d if d else {"error": "Match not found"}, 200 if d else 404)
+            elif u.path == "/api/tuning":
+                self.json(tuning_report({k: v[0] for k, v in p.items()}))
             elif u.path == "/api/benchmarks":
                 self.json(benchmarks(p))
             elif u.path == "/api/games":
@@ -2233,7 +2305,7 @@ class Handler(BaseHTTPRequestHandler):
                 ms, _ = selection({**p, "pc": [""]} if by == "pc" else p)
                 self.json(comparison_data(ms, by, p))
             elif u.path == "/api/live":
-                self.json(live())
+                self.json({**live(), "connected": connected_pcs()})
             elif u.path == "/api/live/series":
                 minutes = number(p, "minutes", "10", 1, 30)
                 self.json(live_series(p.get("pc", [DEFAULT_PC])[0], minutes, number(p, "since", "0", 0, 10**12)))

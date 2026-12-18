@@ -4,7 +4,9 @@ PlayScope records how your games and connection perform, and shows it on a dashb
 
 <img src="docs/dashboard.png" alt="The dashboard's Overview page with example data: 30-day averages, the latest session's FPS by match, the games played with their Steam icons, and recent sessions">
 
-You need an always-on Linux computer or Mac with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
+[Tuning Assistant](docs/tuning.md) works locally on Windows. It records 3DMark scores and helps you compare GPU settings through gameplay. You make changes in your tuning utility. Assisted and Automatic are simulation-only. The dashboard adds matched comparisons, incident timelines and shareable PNGs.
+
+For the full dashboard setup you need an always-on Linux computer or Mac with Docker, such as a home server, and a gaming PC with 64-bit Windows and a graphics driver that supports Vulkan.
 
 ## 1. Set up the dashboard
 
@@ -29,9 +31,9 @@ It starts the dashboard and prints its local address. For a gaming PC on another
 
 Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
 
-<img src="docs/window.png" width="640" alt="The PlayScope window on Windows, ready to record: the last session's average FPS, lag spikes and matches, and the most recent game with its Steam artwork">
+<img src="docs/preview-overview.png" width="640" alt="Windows app preview with a session summary and three recent matches">
 
-The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity**, **Recordings** and **Settings** in the sidebar. **Recordings** can copy your gameplay videos to a network share outside online matches; it is off until you turn it on ([details](docs/windows-app.md#recording-manager)).
+The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity**, **Tuning**, **Video archive** and **Settings** in the sidebar. **Video archive** can copy your gameplay videos to a network share outside online matches; it is off until you turn it on ([details](docs/windows-app.md#recording-manager)).
 
 The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
 
@@ -54,6 +56,8 @@ Open **Overview** to see your latest recording. Choose **Explore key moments** t
 [Customise Overview](docs/dashboard.md#finding-your-way-around), explore hosting regions under **Servers**, or use **Compare → Before and after** to check a driver or hardware change. [System health](docs/dashboard.md#system-health) shows PC check-ins, sensor coverage, database access and backup reports.
 
 The dashboard’s **GPU** and **CPU** pages show component metrics as cards and line graphs. Choose an overview card to open its graph, then inspect a recording or watch live readings.
+
+A green light beside the PC name shows a recent dashboard check-in, even between recordings. For [3DMark](docs/windows-app.md#3dmark-results), look under **Benchmarks** for scores and **Sessions → Play sessions** for time in the app.
 
 Opening **Live** makes the selected PC upload more often. When nobody is watching, uploads use larger batches while keeping every recorded second. The Windows app also lets you know when the dashboard has an update available.
 

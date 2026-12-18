@@ -111,13 +111,14 @@ fn base_view(engine: &Engine, on: bool) -> ui::Recordings {
     let mut history: Vec<String> = failed.iter().map(|i| format!("Not archived · {} · {}", file_name(&i.source), i.error)).collect();
     history.extend(done.iter().take(40).map(|i| {
         let at = chrono::DateTime::from_timestamp(i.archived_at, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-        let note = if i.stage == Stage::Deleted { " · deleted from this PC".to_string() } else if !i.error.is_empty() { format!(" · {}", i.error) } else { String::new() };
-        format!("{} · {} · {}{note}", crate::when(&at), i.name.display(), recordings::size_text(i.size))
+        let state = if i.stage == Stage::Deleted { "Local copy deleted" } else if !i.error.is_empty() { "Check local copy" } else { "Archived" };
+        let note = if i.error.is_empty() { String::new() } else { format!(" · {}", i.error) };
+        format!("{state} · {} · {} · {}{note}", crate::when(&at), recordings::size_text(i.size), i.name.display())
     }));
     let problem = match failed.len() {
         0 => q.items.iter().find(|i| i.stage == Stage::Archived && !i.error.is_empty()).map(|i| format!("{}: {}", file_name(&i.source), i.error)),
-        1 => Some(format!("1 recording couldn't be archived. {} Retry failed tries it again.", failed[0].error)),
-        n => Some(format!("{n} recordings couldn't be archived. The last said: {} Retry failed tries them again.", failed[failed.len() - 1].error)),
+        1 => Some(format!("1 recording couldn't be archived. {} Choose Retry transfers to try again.", failed[0].error)),
+        n => Some(format!("{n} recordings couldn't be archived. The last said: {} Choose Retry transfers to try again.", failed[failed.len() - 1].error)),
     };
     ui::Recordings {
         on, history, failed: failed.len(), problem: problem.filter(|_| on),
@@ -371,8 +372,8 @@ fn worker() {
         }
         let mut view = base_view(&engine, settings.enabled);
         if !settings.enabled {
-            view.title = "Recording Manager is off".into();
-            view.detail = "Turn it on below to archive your recordings to a network share. Until then nothing is copied or deleted.".into();
+            view.title = "Video archive is off".into();
+            view.detail = "Set up the destination and save your settings before turning it on. No files are being copied or deleted.".into();
             publish(view);
             std::thread::sleep(Duration::from_secs(1));
             continue
@@ -441,6 +442,9 @@ fn worker() {
 static SOURCES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LABELS: Mutex<Vec<recordings::Label>> = Mutex::new(Vec::new());
 static FOUND: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+// Compare against the initial controls, including any detected folders we filled in for the user.
+static BASELINE: Mutex<Option<Settings>> = Mutex::new(None);
+static CONFIRMING: Mutex<Option<Settings>> = Mutex::new(None);
 static FILLING: AtomicBool = AtomicBool::new(false);
 static TEST: Mutex<Option<std::sync::mpsc::Receiver<String>>> = Mutex::new(None);
 
@@ -485,9 +489,8 @@ fn form() -> Settings {
 
 /// Something on the page waits for Save.
 pub fn draft() -> bool {
-    let saved = read_settings();
     let f = form();
-    Settings { enabled: saved.enabled, ..f } != saved
+    BASELINE.lock().unwrap().as_ref().is_some_and(|saved| Settings { enabled: saved.enabled, ..f } != *saved)
 }
 
 /// The folder AMD Software saves ReLive recordings to, if it has been changed or set.
@@ -547,6 +550,7 @@ pub fn fill_page() {
     lists();
     preview();
     ui::show_recording_days(w, s.delete_after.is_some());
+    *BASELINE.lock().unwrap() = Some(form());
     FILLING.store(false, Ordering::Relaxed);
 }
 
@@ -562,22 +566,53 @@ fn preview() {
     }
 }
 
-fn save() {
-    let f = Settings { enabled: read_settings().enabled, ..form() };
+fn commit(f: Settings) {
     match save_settings(&f) {
-        Ok(()) => message(if f.delete_after.is_some() { "Saved. Archived recordings will be deleted from this PC once their copy has been checked." } else { "Saved." }),
+        Ok(()) => {
+            let status = match f.delete_after {
+                None => "Saved. Original videos stay on this PC.".into(),
+                Some(0) => "Saved. Local originals will be deleted after verification.".into(),
+                Some(1) => "Saved. Local originals will be deleted one day after archiving.".into(),
+                Some(days) => format!("Saved. Local originals will be deleted {days} days after archiving."),
+            };
+            *BASELINE.lock().unwrap() = Some(f);
+            message(&status);
+        }
         Err(e) => message(&e),
     }
 }
 
+fn save() {
+    unsafe extern "C" fn confirmed(_: Rid, accepted: i32, _: *mut std::ffi::c_void) {
+        let Some(f) = CONFIRMING.lock().unwrap().take() else { return };
+        if accepted == 1 { commit(f) } else { message("Cancelled. The deletion rule has not changed.") }
+    }
+    let saved = read_settings();
+    let f = Settings { enabled: saved.enabled, ..form() };
+    if let Err(e) = f.check() { message(&e); return }
+    if let Some(days) = f.earlier_deletion(&saved) {
+        *CONFIRMING.lock().unwrap() = Some(f);
+        ui::confirm_retention(window(), days, Some(confirmed));
+    } else { commit(f) }
+}
+
+/// Pause immediately, even with invalid edits in the form. Never apply pending retention rules.
 fn switch() {
     if FILLING.load(Ordering::Relaxed) { return }
-    let f = form();
-    match save_settings(&f) {
-        Ok(()) => message(if f.enabled { "Recording Manager is on. It looks for recordings within a minute." } else { "Recording Manager is off. Copies under way stop and carry on when it is turned on again." }),
+    let toggle = widget_find(window(), "rec.enabled");
+    let enabled = unsafe { Rcheckbox_is_checked(toggle) != 0 };
+    let saved = read_settings();
+    let result = if enabled && draft() {
+        Err("Save or discard your archive changes before turning it on.".to_string())
+    } else {
+        save_settings(&Settings { enabled, ..saved })
+    };
+    match result {
+        Ok(()) if enabled => message("Video archive is on. It checks for recordings within a minute."),
+        Ok(()) => message("Video archive is off. Transfers will resume when you turn it on."),
         Err(e) => {
             FILLING.store(true, Ordering::Relaxed);
-            unsafe { Rcheckbox_set_checked(widget_find(window(), "rec.enabled"), (!f.enabled) as i32) }
+            unsafe { Rcheckbox_set_checked(toggle, (!enabled) as i32) }
             FILLING.store(false, Ordering::Relaxed);
             message(&e)
         }
@@ -687,6 +722,7 @@ fn open_share() {
 
 pub fn bind_actions() {
     action_bind("rec.enabled", |_, _| switch());
+    action_bind("rec.discard", |_, _| { fill_page(); message("Archive changes discarded.") });
     action_bind("rec.save", |_, _| save());
     action_bind("rec.test", |_, _| test_share());
     action_bind("rec.preview", |_, _| if !FILLING.load(Ordering::Relaxed) { preview() });
@@ -711,6 +747,9 @@ pub fn bind_actions() {
 
 /// Each frame: the share test's answer, and what the worker is doing.
 pub fn poll(main: &mut ui::Main) {
+    if main.page() == ui::Page::Recordings {
+        unsafe { ui::show(widget_find(window(), "rec.draft"), draft()) }
+    }
     let mut test = TEST.lock().unwrap();
     if let Some(rx) = test.as_ref() {
         let answer = match rx.try_recv() {

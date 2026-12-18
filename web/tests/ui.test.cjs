@@ -672,6 +672,16 @@ test('compact PC status updates without replacing the open PC selector', () => {
   assert.equal(barDot.className,'pc-dot down');
   exec('state.live=[]; drawHeader()');
   assert.equal(els.status.innerHTML,'Not recording');
+  exec('state.connected=["Desk"]; drawHeader()');
+  assert.equal(els.status.innerHTML,'Connected · Idle');
+  assert.equal(dot.className,'pc-dot live');
+  assert.equal(barDot.className,'pc-dot live');
+  exec('state.pc="Laptop"; drawHeader()');
+  assert.equal(dot.className.trim(),'pc-dot');
+  exec('state.pc="Desk"; state.connected=[]; drawHeader()');
+  assert.equal(els.status.innerHTML,'No recent check-in');
+  assert.equal(barDot.className.trim(),'pc-dot');
+  assert.deepEqual(json('mergePcs([{name:"Desk"}], [], ["Laptop","Desk"]).map(p=>[p.name,p.matches])'), [['Desk',null],['Laptop',0]]);
 });
 
 test('Live distinguishes unavailable telemetry from measured zero and does not reuse stale current readings', () => {
@@ -869,4 +879,57 @@ test('unrated and unmapped locations remain visible without implying a rating', 
   assert.match(card,/Unrated/);
   assert.doesNotMatch(card,/0\/0|<test>/);
   assert.equal(run('fileSize(null)'),'Not reported');
+});
+
+test('the region map centres on the viewer and wraps markers across the date line', () => {
+  const home = 'mapCentre("Pacific/Auckland").point';
+  assert.deepEqual(json(home), [175,-37]);
+  assert.deepEqual(json(`mapPoint(regionLocation("Auckland, NZ"),${home})`), [50,50]);
+  assert.ok(run(`mapPoint(regionLocation("Sydney, AU"),${home})[0] < 50`));
+  assert.ok(run(`mapPoint(regionLocation("Honolulu, US"),${home})[0] > 50`));
+  assert.deepEqual(json('mapPoint([0,52], mapCentre("Europe/London").point)'),[50,50]);
+  assert.deepEqual(json('mapCentre("Asia/Calcutta")'), json('mapCentre("Asia/Kolkata")'));
+  assert.deepEqual(json('mapCentre("UTC")'), {point:[0,12.5],city:""});
+  assert.ok(run('Object.values(ZONE_CENTRES).every(home => Object.values(REGION_CENTRES).every(p => mapPoint(p,home).every(n => n>=0 && n<=100)))'));
+});
+
+test('idle check-ins change the PC light without reporting a live recording', async () => {
+  const sandbox = vm.createContext({ localStorage:{getItem:()=>null}, Intl, URLSearchParams });
+  vm.runInContext(appSource(),sandbox);
+  const exec = code => vm.runInContext(code,sandbox);
+  exec('state.pcs=[{name:"Desk",matches:1}]; let connected=["Desk"]; api=async path=>{if(path!=="/api/live") throw Error(path);return {pcs:[],connected}}');
+  assert.equal(await exec('loadLive()'),false);
+  assert.equal(exec('state.connected[0]'),'Desk');
+  assert.equal(exec('livePcs().length'),0);
+  assert.equal(await exec('connected=[]; loadLive()'),false);
+  assert.equal(exec('state.connected.length'),0);
+});
+
+test('switching PCs clears a missing 3DMark test and displays the available results immediately', async () => {
+  const sandbox = vm.createContext({localStorage:{getItem:()=>null}, Intl, URLSearchParams});
+  vm.runInContext(appSource(),sandbox);
+  const exec = code => vm.runInContext(code,sandbox);
+  exec(`state.benchTest="Time Spy"; state.pc="Desk"; api=async path=>({
+    tests:["Steel Nomad"],summary:[],runs:path.includes("test=")?[]:[{test:"Steel Nomad"}]
+  })`);
+  const view = await exec('viewBenchmarks()');
+  assert.equal(exec('state.benchTest'),'');
+  assert.match(view.html,/id="b-runs"/);
+  assert.match(view.html,/#\/sessions\/play/);
+});
+
+test('tuning advice escapes settings and stays reviewed when acknowledged', () => {
+  const advice = {title:'<tag>',action:'Repeat',changes:['<driver>'],limitations:['Unknown'],signature:'x',quality:'Limited'};
+  const markup = (reviewed) => run(`tuneAdvice(${JSON.stringify({...advice,acknowledged:reviewed})})`);
+  assert.match(markup(false), /data-tune="ack"/);
+  assert.doesNotMatch(markup(true), /data-tune="ack"|<tag>|<driver>/);
+  assert.match(markup(true), /&lt;driver&gt;/);
+});
+
+test('tuning renders empty and unsupported GPU states without suggesting writes', async () => {
+  const local = vm.createContext({PlayScopeLocations:require('../static/locations.js'),localStorage:{getItem:()=>null},URLSearchParams,Intl});
+  vm.runInContext(appSource(),local);
+  const page = (gpu) => vm.runInContext(`api=async()=>({gpu:"${gpu}",devices:{id:"Intel Arc"},configs:{},groups:{},records:[],sessions:[],incidents:[]});viewTuning([])`,local);
+  assert.match((await page("")).html,/No GPU recordings/);
+  assert.match((await page("id")).html,/No readable tuning settings/);
 });

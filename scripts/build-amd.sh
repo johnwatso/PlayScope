@@ -13,6 +13,7 @@ while read -r sha file; do
   [ -f "$sdk/$file" ] || curl -fsSL --retry 3 -o "$sdk/$file" "$raw/SDK/Include/$file"
   echo "$sha  $sdk/$file" | shasum -a 256 -c - >/dev/null || { rm -f "$sdk/$file"; echo "Wrong checksum: $file" >&2; exit 1; }
 done <<'EOF'
+018ffded29423302e5f489b8c8df62481c7c278bfbbfc87c8329d8513e80b740 IGPUManualFanTuning.h
 a7fd218b772f7955d5e88fbb14ceae5f3a281be5bdc7bdb6ae0372fc36dbbd36 ADLX.h
 ceddbbf3b1a2fe92c1614cc1fcef4d37a2d9d02668bfcef07f3596dde8e3b17f ADLXDefines.h
 e19a1384ed226b9da29848e625dd122fb3cf29bbc208df62dd244947087ef63e ADLXStructures.h

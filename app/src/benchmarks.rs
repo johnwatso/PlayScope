@@ -5,8 +5,27 @@
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/benchmarks.rs -o /tmp/benchmarks && /tmp/benchmarks
 #![allow(dead_code)]
 
-/// 3DMark's Steam app. Its runs are benchmarks, never recorded as a play session.
+/// Used for both automatic play sessions and explicit Steam recording preferences.
 pub const STEAM_APP: u32 = 223850;
+
+/// Standalone installations may not have a Steam manifest. Avoid matching installers and helpers.
+pub fn is_app(exe: &str) -> bool {
+    exe.eq_ignore_ascii_case("3DMark.exe") || exe.eq_ignore_ascii_case("3DMarkCmd.exe")
+}
+
+/// A test can take the foreground from the launcher and then hand it back.
+pub fn is_test(exe: &str) -> bool {
+    let lower = exe.to_ascii_lowercase();
+    let Some(test) = lower.strip_prefix("3dmark").and_then(|s| s.strip_suffix(".exe")) else { return false };
+    ["steelnomad", "timespy", "speedway", "portroyal", "firestrike", "nightraid", "wildlife",
+     "solarbay", "cpuprofile", "cloudgate", "icestorm", "skydiver"].iter().any(|name| test.starts_with(name))
+}
+
+/// Keep the session tied to the main window while PresentMon follows each foreground test.
+pub fn session_pid(front: u32, processes: &std::collections::HashMap<u32, String>) -> u32 {
+    if processes.get(&front).is_some_and(|exe| is_app(exe)) { return front }
+    processes.iter().filter_map(|(&pid, exe)| is_app(exe).then_some(pid)).min().unwrap_or(front)
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Run {
@@ -24,12 +43,19 @@ pub struct Run {
     pub run_id: String,
 }
 
+pub fn unscored(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase().replace([' ', '_', '-'], "");
+    lower.contains("stresstest") || lower.contains("featuretest")
+}
+
 /// The test named in a result's file name, or None for a stress test, feature test or another file.
 pub fn test_of(file_name: &str) -> Option<String> {
-    let rest = file_name.strip_prefix("3DMark-")?.strip_suffix(".3dmark-result")?;
-    let test = rest.split('-').next()?;
-    if test.is_empty() || !test.chars().all(|c| c.is_ascii_alphanumeric()) || test.ends_with("StressTest") || test.ends_with("FeatureTest") { return None }
-    Some(spaced(test))
+    let (stem, ext) = file_name.rsplit_once('.')?;
+    let (brand, rest) = stem.split_once('-')?;
+    if !ext.eq_ignore_ascii_case("3dmark-result") || !brand.eq_ignore_ascii_case("3dmark") { return None }
+    let test = rest.split('-').next()?.replace([' ', '_'], "");
+    if test.is_empty() || !test.chars().all(|c| c.is_ascii_alphanumeric()) || unscored(file_name) || !test.chars().any(|c| c.is_ascii_alphabetic()) { return None }
+    Some(spaced(&test))
 }
 
 /// "TimeSpyExtreme" as "Time Spy Extreme".
@@ -66,13 +92,15 @@ fn elements(block: &str) -> Vec<(&str, &str)> {
 /// The scores in Result.xml: the run's own block has passIndex -1, the first pass has each test's frame rate.
 fn scores(result_xml: &str, run: &mut Run) -> bool {
     let mut found = false;
-    for block in result_xml.split("<result>").skip(1) {
-        let block = block.split("</result>").next().unwrap_or_default();
+    for tag in result_xml.split("<result").skip(1) {
+        if !tag.starts_with('>') && !tag.starts_with(char::is_whitespace) { continue }
+        let Some((_, body)) = tag.split_once('>') else { continue };
+        let Some((block, _)) = body.split_once("</result>") else { continue };
         let els = elements(block);
         let pass = els.iter().find(|e| e.0 == "passIndex").map(|e| e.1);
         for (name, value) in els.iter().copied() {
             let Ok(v) = value.parse::<f64>() else { continue };
-            if !v.is_finite() { continue }
+            if !v.is_finite() || v <= 0.0 || v > 10_000_000.0 { continue }
             if name.contains("Vulkan") && !run.test.ends_with("(Vulkan)") { run.test += " (Vulkan)" }
             match pass {
                 Some("-1") if name.ends_with("3DMarkScore") => { run.score = v; found = true }
@@ -114,9 +142,16 @@ pub fn unix_time(t: &str) -> Option<i64> {
     let offset_secs = if offset.is_empty() { 0 } else {
         let sign = if offset.starts_with('-') { -1 } else { 1 };
         let (oh, om) = offset[1..].split_once(':')?;
-        sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
+        let (oh, om) = (oh.parse::<i64>().ok()?, om.parse::<i64>().ok()?);
+        if !(0..=14).contains(&oh) || !(0..=59).contains(&om) { return None }
+        sign * (oh * 3600 + om * 60)
     };
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || mi > 59 || s > 60 { return None }
+    let last = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31,
+    };
+    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=last).contains(&day)
+        || !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=60).contains(&s) || c.next().is_some() || d.next().is_some() { return None }
     // Days since 1970-01-01, from Howard Hinnant's days_from_civil.
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
@@ -129,7 +164,17 @@ pub fn unix_time(t: &str) -> Option<i64> {
 
 /// One finished run, or None when it has no score, failed, or its file isn't a 3DMark result.
 pub fn parse(file_name: &str, result_xml: &str, arielle_xml: &str) -> Option<Run> {
-    let mut run = Run { test: test_of(file_name)?, ..Default::default() };
+    // Manually saved or older results can be called simply result.3dmark-result.
+    // Only infer a name from known score keys, never send arbitrary file names.
+    let test = test_of(file_name).or_else(|| {
+        let (_, ext) = file_name.rsplit_once('.')?;
+        if !ext.eq_ignore_ascii_case("3dmark-result") || unscored(file_name) { return None }
+        let prefix = result_xml.split_once("3DMarkScore>")?.0.rsplit('<').next()?;
+        ["SteelNomadLight", "SteelNomad", "TimeSpyExtreme", "TimeSpy", "SpeedWay", "PortRoyal",
+         "FireStrikeUltra", "FireStrikeExtreme", "FireStrike", "NightRaid", "WildLifeExtreme", "WildLife", "SolarBay"]
+            .into_iter().find(|name| prefix.starts_with(name)).map(spaced)
+    })?;
+    let mut run = Run { test, ..Default::default() };
     // A failed or cancelled test has a non-zero status.
     if arielle_xml.split("<status code=\"").skip(1).any(|s| !s.starts_with("0\"")) { return None }
     if !scores(result_xml, &mut run) { return None }
@@ -142,13 +187,21 @@ pub fn parse(file_name: &str, result_xml: &str, arielle_xml: &str) -> Option<Run
     Some(run)
 }
 
-/// The list of result files already sent, one file name a line, without the ones that are gone.
+/// Keep checkpoints only for unchanged files still present. Each key includes modification time, size and name.
 pub fn sent_list(text: &str, present: &[String]) -> Vec<String> {
-    text.lines().map(str::trim).filter(|l| present.iter().any(|p| p == l)).map(String::from).collect()
+    // Older versions listed files before opening them. Re-import once using the original
+    // measurement, tags and start time so existing points are updated in place.
+    text.lines().filter_map(|l| l.strip_prefix("queued\t")).filter(|l| present.iter().any(|p| p == l)).map(String::from).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_timestamps() {
+        for raw in ["2025-02-29T00:00:00Z","2026-12-10T18:20:25+999999999999999:00","99999999999999-01-01T01:02:03Z"] {
+            assert_eq!(super::unix_time(raw), None);
+        }
+    }
     use super::*;
 
     const RESULT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -250,7 +303,37 @@ mod tests {
 
     #[test]
     fn forgets_files_that_are_gone() {
-        let present = vec!["a.3dmark-result".to_string()];
-        assert_eq!(sent_list("a.3dmark-result\nb.3dmark-result\n", &present), present);
+        let present = vec!["123\t500\ta.3dmark-result".to_string()];
+        assert!(sent_list("a.3dmark-result\n", &present).is_empty());
+        assert!(sent_list("queued\t100\t400\ta.3dmark-result\n", &present).is_empty());
+        assert_eq!(sent_list("queued\t123\t500\ta.3dmark-result\nqueued\t123\t400\tb.3dmark-result\n", &present), present);
+    }
+
+    #[test]
+    fn recognises_apps_and_workloads_but_not_helpers() {
+        assert!(is_app("3DMARK.EXE") && is_app("3DMarkCmd.exe"));
+        assert!(is_test("3DMarkSteelNomad.exe") && is_test("3DMarkTimeSpy.exe"));
+        for exe in ["3DMarkSetup.exe", "3DMarkLauncher.exe", "SystemInfoHelper.exe", "3dmark.exe.bak"] {
+            assert!(!is_app(exe) && !is_test(exe));
+        }
+    }
+
+    #[test]
+    fn tests_share_the_main_windows_session() {
+        let mut processes = [(12, "3DMark.exe".into()), (21, "3DMarkSteelNomad.exe".into())].into();
+        assert_eq!(session_pid(12, &processes), 12);
+        assert_eq!(session_pid(21, &processes), 12);
+        processes.remove(&12);
+        assert_eq!(session_pid(21, &processes), 21);
+    }
+
+    #[test]
+    fn reads_manual_saves_and_variants_without_uploading_file_names() {
+        let xml = RESULT.replace("<result>", r#"<result id="1">"#);
+        for name in ["3DMark-Steel Nomad-7093.3DMARK-RESULT", "my personal file.3dmark-result"] {
+            assert_eq!(parse(name, &xml, ARIELLE).unwrap().test, "Steel Nomad");
+        }
+        assert!(parse("3DMark-SteelNomadStressTest-98.3dmark-result", RESULT, ARIELLE).is_none());
+        assert!(parse("result.txt", RESULT, ARIELLE).is_none());
     }
 }

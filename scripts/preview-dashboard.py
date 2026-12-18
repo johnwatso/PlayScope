@@ -135,17 +135,43 @@ for days, pc, test, score, gt, cpu, details in [
     BENCHMARKS.append(row)
 
 
+STABILITY = []
+if os.environ.get("TUNING_PREVIEW"):
+    import tuning_fixture
+    SECONDS.clear()
+    tuning_fixture.seed(MATCHES, BENCHMARKS, iso, int(datetime.datetime.now().timestamp()) - 26 * 3600, play)
+    for m in MATCHES:
+        start = int(datetime.datetime.fromisoformat(m["_time"].replace("Z","+00:00")).timestamp())
+        last = m["end_unix"]
+        events = ""
+        if m.get("tuning_voltage_mv") == -80 and not any(r["events"] for r in STABILITY):
+            events = f"{last-30},display,121|{last-29},live141,174"
+        STABILITY.append(dict(_time=m["_time"],pc=m["pc"],last_unix=last,covered=1,recovered=0,events=events))
+        if m.get("tuning_vram_max_mhz") == 2750:
+            STABILITY.append(dict({k:v for k,v in m.items() if k.startswith("tuning_") or k in ("gpu","gpu_driver","pc","game")},
+                                  _time=iso(last+300),last_unix=last+500,covered=0,recovered=1,events=f"{last+550},power,520|{last+560},shutdown,524"))
+    for row in SECONDS:
+        row["session_start_unix"] = next((int(datetime.datetime.fromisoformat(m["_time"].replace("Z","+00:00")).timestamp())
+                                          for m in MATCHES if m["pc"]==row["pc"] and m["_time"]<=row["_time"]<iso(m["end_unix"])),0)
+
+
 def flux(query: str) -> list[dict]:
     """Stands in for InfluxDB: only the kind of row and the time range are read from the query."""
     if "last()" in query:
         return []
-    rows = MATCHES if '"hopwatch_match"' in query else BENCHMARKS if '"hopwatch_benchmark"' in query else SECONDS
+    rows = STABILITY if '"playscope_stability"' in query else MATCHES if '"hopwatch_match"' in query else BENCHMARKS if '"hopwatch_benchmark"' in query else SECONDS
     if found := re.search(r"range\(start: (\d{6,}), stop: (\d+)\)", query):
         rows = [r for r in rows if iso(int(found[1])) <= r["_time"] < iso(int(found[2]))]
     return [dict(r) for r in rows]
 
 
 server.flux = flux
+if os.environ.get("TUNING_PREVIEW"):
+    preview = server.tuning_report({"pc": "Desk"})
+    stock = next(c for c in preview["configs"].values() if c["name"] == "Stock")
+    server.tuning.change(server.get_store(), preview, dict(action="baseline", id=stock["id"]))
+    if not preview["sessions"]:
+        server.tuning.change(server.get_store(), preview, dict(action="start", id=stock["id"], objective="efficiency", name="Daily gaming"))
 http = server.ThreadingHTTPServer(("127.0.0.1", 0 if sys.argv[1:] else int(os.environ.get("PREVIEW_PORT", "3070"))), server.Handler)
 address = f"http://127.0.0.1:{http.server_port}"
 if not sys.argv[1:]:

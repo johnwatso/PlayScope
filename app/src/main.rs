@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 mod agent;
+mod assistant;
 mod appearance;
 mod benchmarks;
 mod autostart;
@@ -24,6 +25,7 @@ mod fancontrol;
 mod manager;
 mod overlay;
 mod perf;
+mod stability;
 mod push;
 mod recordings;
 mod week;
@@ -83,6 +85,9 @@ static PARENTS: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
 /// it is running, when Steam or that game's own folder started the process. That covers a game moved to another
 /// drive behind a link, and a program a game's launcher starts from outside its folder.
 fn steam_game<'a>(pid: u32, processes: &HashMap<u32, String>, steam: &'a steam::Catalog) -> Option<(&'a str, Option<u32>)> {
+    if processes.get(&pid).is_some_and(|exe| benchmarks::is_app(exe) || benchmarks::is_test(exe)) {
+        return Some(("3DMark", Some(benchmarks::STEAM_APP)))
+    }
     if let Some(found) = steam::process_path(pid).and_then(|path| steam.app_for_path(&path)) { return Some(found) }
     let (name, app) = steam.running()?;
     let exe = processes.get(&pid)?.to_lowercase();
@@ -351,7 +356,10 @@ fn finish_match(m: week::Match, p: Option<perf::Session>, start_unix: i64) {
 
 fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, interrupted: bool) {
     manager::set_live(None);
-    if m.secs == 0 || (m.secs < 60 && !interrupted) { return }
+    let benchmark = m.play && m.steam_app == Some(benchmarks::STEAM_APP);
+    let keep = m.secs > 0 && (m.secs >= 60 || interrupted || benchmark);
+    stability::finish(start_unix, keep);
+    if !keep { return }
     let p = p.as_ref();
     // What the graphics driver was set to. The dashboard works out what it means.
     let diagnostics = p.map(|p| perf::diagnostic_fields(&p.info())).unwrap_or_default();
@@ -380,8 +388,14 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
     manager::note_session(&recordings::Session { start: start_unix, end: start_unix + m.secs as i64, game: m.game.clone(), play: m.play, steam_app: m.steam_app,
         version: m.game_version.clone().unwrap_or_default(), build: m.steam_build.map(|b| b.to_string()).unwrap_or_default(), driver: driver.clone(), gpu: gpu.clone(), fps });
     let profile = p.and_then(|p| perf::tuning_label(&p.info()));
+    if !benchmark {
+        assistant::game(playscope_tuning::Game { time:start_unix, config:p.and_then(|p|playscope_tuning::fingerprint(&p.info())),
+            game:m.game.clone(),seconds:m.secs as u64,driver:driver.clone(),fps,power:gpu_power,low:low1 });
+    }
     let sensor_avgs: Vec<(String, f64)> = perf::all_sensors()
         .flat_map(|k| [(format!("{k}_avg"), p.and_then(|p| p.avg(k))), (format!("{k}_max"), peak(k))])
+        // These fields already appear explicitly below. Scoped uploads reject duplicate keys.
+        .filter(|(k, _)| !matches!(k.as_str(), "gpu_power_avg" | "cpu_temp_max" | "gpu_temp_max" | "gpu_hotspot_max"))
         .filter_map(|(k, v)| Some((k, v?))).collect();
     let modes: Vec<(String, String)> = p.map(|p| p.pm_text_keys().into_iter().filter_map(|k| Some((format!("{k}_mode"), p.pm_mode(&k)?))).collect())
         .unwrap_or_default();
@@ -396,10 +410,14 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
         ("network_healthy_samples", Some(I(m.healthy_samples as i64))),
         ("network_health_version", Some(I(1))),
     ] };
-    pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region)], &[
+    let fields = [
         ("server", Some(S(&m.server))), ("minutes", Some(N(m.secs as f64 / 60.0))),
         ("session_kind", m.play.then_some(S("play"))), ("steam_appid", m.steam_app.map(|a| I(a as i64))),
         ("game_version", m.game_version.as_deref().map(S)), ("steam_build", m.steam_build.map(|b| I(b as i64))),
+        ("aligned_seconds", p.map(|p| I(p.intervals.aligned_seconds as i64))),
+        ("aligned_fps_sum", p.map(|p| N(p.intervals.fps_sum))),
+        ("aligned_watts_sum", p.map(|p| N(p.intervals.watts_sum))),
+        ("frame_sd_ms", p.and_then(|p| p.intervals.deviation()).map(N)),
         ("fps_avg", fps.map(N)), ("fps_1pct_low", low1.map(N)), ("fps_01pct_low", low01.map(N)),
         ("cpu_temp_max", peak("cpu_temp").map(N)), ("gpu_temp_max", peak("gpu_temp").map(N)), ("gpu_hotspot_max", peak("gpu_hotspot").map(N)),
         ("profile", profile.as_deref().map(S)), ("profile_source", profile.is_some().then_some(S("app"))),
@@ -414,7 +432,11 @@ fn finish_recording(m: week::Match, p: Option<perf::Session>, start_unix: i64, i
      .chain(stutters.fields().into_iter().map(|(k, n)| (k, Some(I(n as i64)))))
      .chain(modes.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
      .chain(display.iter().map(display_field))
-     .collect::<Vec<_>>(), start_unix));
+     .filter(|(_, value)| value.is_some()).collect::<Vec<_>>();
+    // Influx merges fields at the same series and timestamp. Respect the scoped upload field cap.
+    for chunk in fields.chunks(128) {
+        pusher().send(push::line("hopwatch_match", &[("game", m.game.as_str()), ("region", &region)], chunk, start_unix));
+    }
 }
 
 // ---------- 3DMark results ----------
@@ -424,6 +446,16 @@ fn benchmark_folders() -> Vec<std::path::PathBuf> {
     let mut folders: Vec<std::path::PathBuf> = ["USERPROFILE", "OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter()
         .filter_map(|v| std::env::var(v).ok()).filter(|d| !d.is_empty())
         .map(|d| std::path::PathBuf::from(d).join("Documents").join("3DMark")).collect();
+    // Ask Windows for redirected and localised Documents folders as well.
+    use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, CSIDL_PERSONAL};
+    let mut path = [0u16; 260];
+    if unsafe { SHGetFolderPathW(std::ptr::null_mut(), CSIDL_PERSONAL as i32, std::ptr::null_mut(), 0, path.as_mut_ptr()) } == 0 {
+        if let Some(end) = path.iter().position(|&c| c == 0).filter(|&n| n > 0) {
+            folders.push(std::path::PathBuf::from(String::from_utf16_lossy(&path[..end])).join("3DMark"));
+        }
+    }
+    folders.push(data_dir().join("enterprise").join("validated"));
+    folders.sort();
     folders.dedup();
     folders
 }
@@ -431,54 +463,110 @@ fn benchmark_folders() -> Vec<std::path::PathBuf> {
 /// One file from inside a zip file, using the tar that comes with Windows.
 fn zip_entry(file: &std::path::Path, entry: &str) -> Option<String> {
     let tar = system::system32_file("tar.exe")?;
-    let out = perf::hidden(std::process::Command::new(tar).arg("-xOf").arg(file).arg(entry)).output().ok()?;
-    (out.status.success() && !out.stdout.is_empty()).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    // Result archives can be synchronised into Documents. Limit expansion and never extract to disk.
+    use std::{io::Read, process::Stdio};
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut child = perf::hidden(std::process::Command::new(tar).arg("-xOf").arg(file).arg(entry))
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty() && bytes.len() as u64 <= LIMIT).then_some(bytes)
+    });
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    if !child.wait().ok()?.success() { return None }
+    Some(String::from_utf8_lossy(&reader.join().ok()??).into_owned())
 }
 
 /// Looks for new 3DMark results every 30 s and sends them to the dashboard. The first look sends the ones saved before.
 fn watch_benchmarks() {
-    std::thread::spawn(|| loop {
-        send_new_benchmarks();
-        std::thread::sleep(Duration::from_secs(30));
+    std::thread::spawn(|| {
+        let mut skipped = HashMap::new();
+        loop {
+            send_new_benchmarks(&mut skipped);
+            std::thread::sleep(Duration::from_secs(30));
+        }
     });
 }
 
-fn send_new_benchmarks() {
+fn send_new_benchmarks(skipped: &mut HashMap<std::path::PathBuf, (std::time::SystemTime, Instant)>) {
     // Results are only marked as sent once there is somewhere to send them.
-    if std::fs::read_to_string(data_dir().join("push.ini")).ok().and_then(|t| push::parse_saved_config(&t)).is_none() { return }
-    let files: Vec<(std::path::PathBuf, String)> = benchmark_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
-        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "3dmark-result"))
-        .filter_map(|p| { let name = p.file_name()?.to_string_lossy().into_owned(); Some((p, name)) }).collect();
+    let cfg = std::fs::read_to_string(data_dir().join("push.ini")).ok().and_then(|t| push::parse_saved_config(&t));
+    let files: Vec<_> = benchmark_folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.extension()?.eq_ignore_ascii_case("3dmark-result") { return None }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() { return None }
+            let modified = meta.modified().ok()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // A manual save can overwrite result.3dmark-result with a new run.
+            let stamp = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let key = format!("{stamp}\t{}\t{name}", meta.len());
+            Some((path, name, modified, key))
+        }).collect();
+    skipped.retain(|path, _| files.iter().any(|(p, ..)| p == path));
     if files.is_empty() { return }
-    let list = data_dir().join("benchmarks-sent.txt");
-    let names: Vec<String> = files.iter().map(|f| f.1.clone()).collect();
+    let list = data_dir().join(if cfg.is_some() { "benchmarks-sent.txt" } else { "benchmarks-local.txt" });
+    let keys: Vec<String> = files.iter().map(|f| f.3.clone()).collect();
     let saved = std::fs::read_to_string(&list).unwrap_or_default();
-    let mut sent = benchmarks::sent_list(&saved, &names);
+    let mut sent = benchmarks::sent_list(&saved, &keys);
     let pruned = sent.len() != saved.lines().filter(|l| !l.trim().is_empty()).count();
-    let mut now_info: Option<std::collections::HashMap<String, String>> = None;
     let mut added = 0;
-    for (path, name) in &files {
-        if sent.contains(name) { continue }
+    for (path, name, modified, key) in &files {
+        if sent.contains(key) || benchmarks::unscored(name) { continue }
         // 3DMark may still be writing it.
-        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if age.is_none_or(|a| a < Duration::from_secs(10)) { continue }
-        sent.push(name.clone());
+        let modified = *modified;
+        if modified.elapsed().is_ok_and(|age| age < Duration::from_secs(10)) { continue }
+        if skipped.get(path).is_some_and(|&(stamp, retry)| stamp == modified && Instant::now() < retry) { continue }
+        let (Some(result), Some(arielle)) = (zip_entry(path, "[Rr]esult.[Xx][Mm][Ll]"), zip_entry(path, "[Aa]rielle.[Xx][Mm][Ll]")) else {
+            if !skipped.contains_key(path) { log_line("3DMark: could not read a result archive. Will retry.") }
+            skipped.insert(path.clone(), (modified, Instant::now() + Duration::from_secs(60)));
+            continue
+        };
+        let Some(run) = benchmarks::parse(name, &result, &arielle) else {
+            // Unscored tests need no repeated extraction. Recheck changed files immediately.
+            if !skipped.contains_key(path) { log_line("3DMark: no supported completed score found in a result.") }
+            skipped.insert(path.clone(), (modified, Instant::now() + Duration::from_secs(3600)));
+            continue
+        };
+        let evidence = match assistant::import(&run) {
+            Ok(result) => result,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    skipped.insert(path.clone(), (modified, Instant::now() + Duration::from_secs(3600)));
+                    log_line("3DMark: conflicting result identity. No tuning attribution.");
+                }
+                continue
+            }
+        };
+        if let Some(cfg) = cfg.as_ref() {
+            let Some(row) = benchmark_row(&run, &evidence) else { continue };
+            if let Err(e) = pusher().persist(cfg, row) {
+                log_line(&format!("3DMark: could not queue result. Will retry. {e}"));
+                break
+            }
+        }
+        skipped.remove(path);
+        sent.push(key.clone());
         added += 1;
-        if benchmarks::test_of(name).is_none() { continue }
-        let (Some(result), Some(arielle)) = (zip_entry(path, "Result.xml"), zip_entry(path, "Arielle.xml")) else { continue };
-        let Some(run) = benchmarks::parse(name, &result, &arielle) else { continue };
-        // A run that just finished gets the driver and tuning it ran with. Older ones are sent without.
-        let fresh = run.end_unix.unwrap_or(run.start_unix) > chrono::Utc::now().timestamp() - 15 * 60;
-        let info = if fresh { Some(now_info.get_or_insert_with(|| perf::inventory(&exe_dir(), &data_dir())).clone()) } else { None };
-        send_benchmark(&run, info.as_ref());
-        log_line(&format!("3DMark {} result sent: {}", run.test, run.score));
+        log_line(&format!("3DMark {} result queued: {}", run.test, run.score));
     }
-    if added > 0 || pruned { let _ = std::fs::write(&list, sent.join("\n") + "\n"); }
+    if added > 0 || pruned {
+        let entries: String = sent.iter().map(|key| format!("queued\t{key}\n")).collect();
+        if let Err(e) = std::fs::write(&list, entries) { log_line(&format!("3DMark: could not save import history. {e}")) }
+    }
 }
 
 fn text_field(s: &str) -> Option<push::F<'_>> { (!s.is_empty()).then_some(push::F::S(s)) }
 
-fn send_benchmark(run: &benchmarks::Run, info: Option<&std::collections::HashMap<String, String>>) {
+fn benchmark_row(run: &benchmarks::Run, evidence: &playscope_tuning::Run) -> Option<String> {
+    let info = evidence.snapshot.as_ref().map(|s| &s.info);
     use push::F::*;
     let driver = info.map(perf::driver_version).unwrap_or_default().replace(',', " ");
     let diagnostics = info.map(perf::diagnostic_fields).unwrap_or_default();
@@ -486,6 +574,9 @@ fn send_benchmark(run: &benchmarks::Run, info: Option<&std::collections::HashMap
     // The card's name as matches have it, so the dashboard can tell the tuning was read from the same card.
     let gpu = info.and_then(|i| i.get("gpu")).filter(|g| !g.is_empty()).unwrap_or(&run.gpu);
     let fields: Vec<(&str, Option<push::F>)> = [
+        ("attribution", Some(S(&evidence.outcome))), ("gpu_power_avg",evidence.power.map(N)), ("gpu_power_max",evidence.peak.map(N)),
+        ("gpu_temp_avg",evidence.temp.map(N)), ("gpu_hotspot_max",evidence.hotspot.map(N)),
+        ("gpu_clock_avg",evidence.clock.map(N)), ("gpu_load_avg",evidence.load.map(N)),
         ("score", Some(N(run.score))), ("graphics_score", run.graphics_score.map(N)), ("cpu_score", run.cpu_score.map(N)),
         ("gpu", text_field(gpu)), ("benchmark_version", text_field(&run.version)), ("run_id", text_field(&run.run_id)),
         ("end_unix", run.end_unix.map(I)), ("gpu_driver", text_field(&driver)),
@@ -494,7 +585,7 @@ fn send_benchmark(run: &benchmarks::Run, info: Option<&std::collections::HashMap
         .chain(run.test_fps.iter().map(|(k, v)| (k.as_str(), Some(N(*v)))))
         .chain(diagnostics.iter().map(|(k, v)| (k.as_str(), Some(S(v.as_str())))))
         .collect();
-    pusher().send(push::line("hopwatch_benchmark", &[("test", run.test.as_str())], &fields, run.start_unix));
+    push::line("hopwatch_benchmark", &[("test", run.test.as_str())], &fields, run.start_unix)
 }
 
 // Keeps every file to the last 7 days. Runs on the sampler thread, which is the only writer.
@@ -627,8 +718,8 @@ fn auto_for(pid: u32, processes: &HashMap<u32, String>, steam: &steam::Catalog, 
     let (name, app) = steam_game(pid, processes, steam)?;
     if steam_mode(app, choices).is_some() { return None }
     let app = app?;
-    if app == benchmarks::STEAM_APP { return None } // its runs come in as benchmark results instead
-    let kind = steam.kind(app).filter(|k| *k != steam::Kind::Online)?;
+    let kind = if app == benchmarks::STEAM_APP { steam::Kind::Solo }
+        else { steam.kind(app).filter(|k| *k != steam::Kind::Online)? };
     // The name its matches have, so both are the same game on the dashboard.
     let game = game_for(exe).unwrap_or(name).to_string();
     Some((week::Playing { pid, exe: exe.clone(), game, steam_app: Some(app), choice: format!("auto:{app}") }, kind))
@@ -670,6 +761,7 @@ fn prepare_update() -> bool {
 fn cancel_prepared_update() { UPDATE_GATE.cancel() }
 fn update_prepared() -> bool { UPDATE_GATE.requested() }
 fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
+    stability::start();
     let mut probe = ping::Probe::new();
     let mut steam = steam::Catalog::default();
     let mut last_logged: Option<(String, IpAddr, u16)> = None;
@@ -695,6 +787,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         if UPDATE_GATE.requested() {
             if let Some(m) = current.take() { finish_recording(m, perf_s.take(), start_unix, true) }
             fc.clear();
+            stability::flush();
             perf_s = None;
             screen.session = None;
             play = Default::default();
@@ -714,6 +807,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         let snap: Vec<_> = counts.lock().unwrap().drain().collect();
         steam.refresh();
         let processes = process_names();
+        assistant::processes(&processes);
         let choices = PLAY_CHOICES.lock().unwrap().clone();
         screen.find(&processes, &steam, &choices);
         let front_pid = overlay::front_process();
@@ -725,6 +819,12 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                 if kind == steam::Kind::Solo || mixed_quiet.is_some_and(|(_, t)| t.elapsed() >= MIXED_QUIET) { front = Some(p) }
             }
         }
+        let benchmark_pid = front.as_mut().filter(|p| p.steam_app == Some(benchmarks::STEAM_APP)).map(|p| {
+            let capture = p.pid;
+            p.pid = benchmarks::session_pid(capture, &processes);
+            p.exe = processes[&p.pid].clone();
+            capture
+        });
         let auto_on = AUTO_PLAY.load(Ordering::Relaxed);
         let changes = play.step(front, |pid, exe| processes.get(&pid).is_some_and(|e| e == exe),
             // A game whose choice is no longer play sessions ends its session, as does an automatic one the settings now cover.
@@ -768,7 +868,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     let mut m = week::Match::play(now_str(), &p.game);
                     m.steam_app = p.steam_app;
                     note_version(&mut m, p.pid, &steam);
-                    perf_s = Some(start_recording(&m, p.pid, &mut fps_reported, &mut screen));
+                    perf_s = Some(start_recording(&m, benchmark_pid.unwrap_or(p.pid), &mut fps_reported, &mut screen));
                     start_unix = chrono::Utc::now().timestamp();
                     note_live(&m, start_unix);
                     current = Some(m);
@@ -786,15 +886,20 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
         if play_online >= 3 {
             play_online = 0;
             if let Some(p) = play.now.take() { log_line(&format!("{:<17} play session ended for an online match", p.game)) }
-            if let Some(m) = current.take() { if m.secs >= MIXED_SHORTEST { finish_match(m, perf_s.take(), start_unix) } }
+            if let Some(m) = current.take() { if m.secs >= MIXED_SHORTEST { finish_match(m, perf_s.take(), start_unix) } else { stability::finish(start_unix, false) } }
             manager::set_live(None);
             perf_s = None;
             mixed_quiet = None;
             reset_status(&mut s);
         }
         if let Some(m) = current.as_mut().filter(|m| m.play) {
+            if let (Some(pid), Some(p)) = (benchmark_pid, perf_s.as_mut()) {
+                if p.follow_process(pid) { fps_reported = None }
+            }
             let ps = perf_s.as_mut().map(|p| p.second()).unwrap_or_else(perf::Second::empty);
             if let Some(p) = perf_s.as_mut() { watch_fps(p, &mut fps_reported) }
+            if let Some(p) = &perf_s { stability::tick(start_unix, &m.game, p, &ps); }
+            if m.steam_app == Some(benchmarks::STEAM_APP) { assistant::sample(&ps); }
             pps_row(week::OFFLINE, None, m.kind(), &ps);
             push_second(&m.game, week::OFFLINE, None, m.steam_app, start_unix, &ps);
             m.add_play();
@@ -846,6 +951,7 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
                     for r in &probe_results { m.add_probe(r.ms, r.estimated); }
                     // ponytail: the loss check judges the second from 2 s ago, so lost_packets lands 2 s late in Grafana.
                     let net = Net { rx, tx, gap, tx_gap, stall: week::is_stall(rx, gap), lost: m.lost - lost, ping: probe_results.last().copied() };
+                    if let Some(p) = &perf_s { stability::tick(start_unix, &m.game, p, &ps); }
                     pps_row(&ip, Some(net), m.kind(), &ps);
                     push_second(&g, &ip, Some(net), m.steam_app, start_unix, &ps);
                     let t = chrono::Local::now().format("%H:%M:%S");
@@ -953,7 +1059,7 @@ fn sessions<'a>(list: impl IntoIterator<Item = &'a week::Recent>) -> String {
 /// What a count of these is called, under the number.
 fn count_label<'a>(list: impl IntoIterator<Item = &'a week::Recent>) -> String {
     let (plays, online) = list.into_iter().fold((0, 0), |(p, o), m| if m.play { (p + 1, o) } else { (p, o + 1) });
-    match (online, plays) { (_, 0) => "Matches", (0, _) => "Play sessions", _ => "Matches and play sessions" }.into()
+    match (online, plays) { (_, 0) => "Matches", (0, _) => "Play sessions", _ => "Matches + plays" }.into()
 }
 
 /// Everything the window shows about the last 7 days. Reads Steam's files for the pictures, so only when a match is added.
@@ -971,31 +1077,36 @@ fn history_view(recent: &[week::Recent]) -> History {
         spikes: session.iter().filter(|m| !m.play).map(|m| m.stalls).sum(),
         count: session.len(),
         count_label: count_label(session),
-        network: session.iter().any(|m| !m.play),
+        games: week::by_game(session).len(),
+        best: session.iter().filter_map(|m| m.fps).reduce(f64::max),
+        affected: session.iter().filter(|m| !m.play && m.stalls > 0).count(),
+        online: session.iter().filter(|m| !m.play).count(),
+        started: time(&first.start).map_or(String::new(), |t| t.format("Started at %H:%M").to_string()),
     });
     let mut steam = steam::Catalog::default();
     steam.refresh();
-    let mut art: HashMap<String, Option<std::path::PathBuf>> = HashMap::new();
-    let mut art_for = |game: &str| art.entry(game.to_string()).or_insert_with(|| steam.artwork(game)).clone();
     let shelf = week::by_game(recent).into_iter().take(ui::GAMES).map(|(game, list)| ui::Game {
         name: game.into(),
         summary: format!("{} · {}", sessions(list.iter().copied()), total(&mut list.iter().copied())),
         fps: week::average_fps(list.iter().copied()),
-        art: art_for(game),
+        art: steam.artwork(game),
         matches: list.iter().take(ui::SQUARES).rev().map(|m| ((!m.play).then_some(m.stalls == 0),
             format!("{} · {}{} · {}", when(&m.start), minutes(m.minutes), m.fps.map_or(String::new(), |f| format!(" · {f:.0} fps")), network_text(m)))).collect(),
     }).collect();
     let totals = (!recent.is_empty()).then(|| ui::Totals {
         count: recent.len(), count_label: count_label(recent), time: total(&mut recent.iter()), fps: week::average_fps(recent),
     });
+    let mut thumbnails = HashMap::new();
     let rows = recent.iter().take(ui::ROWS).map(|m| ui::Row {
         day: day(&m.start),
         game: m.game.clone(),
-        when: format!("{} · {}", time(&m.start).map_or(String::new(), |t| t.format("%H:%M").to_string()), minutes(m.minutes)),
-        fps: m.fps.map_or("–".into(), |f| format!("{f:.0} fps")),
+        when: time(&m.start).map_or(String::new(), |t| format!("{} {}", short_day(t), t.format("%H:%M"))),
+        duration: minutes(m.minutes),
+        detail: if m.play { "Single-player session".into() } else { format!("Online match · {} lost packet{}", m.lost, if m.lost == 1 { "" } else { "s" }) },
+        fps: m.fps.map_or("–".into(), |f| format!("{f:.0}")),
         network: network_text(m),
         network_color: if m.stalls > 0 && !m.play { Tone::Warn } else { Tone::Quiet },
-        art: art_for(&m.game),
+        thumbnail: thumbnails.entry(&m.game).or_insert_with(|| steam.thumbnail(&m.game)).clone(),
     }).collect();
     History { recap, shelf, totals, rows }
 }
@@ -1047,13 +1158,14 @@ fn fix_fps() {
 }
 
 /// How things are with the dashboard, for the status bar and Settings. `wanted`: uploads are turned on in the saved settings.
-fn link(wanted: bool, push: &push::State) -> ui::Link {
+fn link(wanted: bool, push: &push::State, heartbeat: bool) -> ui::Link {
     let (tone, text, detail) = match (wanted || push.enabled, push.enabled, push.error.is_empty()) {
         (false, ..) => (Tone::Quiet, "Saved on this PC only", ""),
         // Turned on, and the uploader hasn't tried yet.
         (true, false, _) => (Tone::Warn, "Connecting to the dashboard…", ""),
         _ if push.nearly_full => (Tone::Bad, "Upload queue almost full", "See Settings"),
         _ if push.error.starts_with("Cannot ") => (Tone::Bad, "Check upload storage", "See Settings"),
+        (_, _, true) if !heartbeat => (Tone::Warn, "No dashboard reply", "Uploads configured"),
         (_, _, true) => (Tone::Good, "Dashboard connected", ""),
         _ if push.refused() => (Tone::Bad, "Dashboard refused uploads", "See Settings"),
         _ => (Tone::Bad, "Can't reach the dashboard", ""),
@@ -1066,26 +1178,28 @@ fn link(wanted: bool, push: &push::State) -> ui::Link {
     ui::Link { tone, text: text.into(), detail, error: push.error.clone() }
 }
 
-/// What the window shows. `art` is the picture of the game being played.
-fn view(s: &Status, saved: &settings::Form, setup: bool, history: &History, fps: &FpsNotice, dashboard_update: &Option<String>, art: Option<std::path::PathBuf>) -> ui::View {
+/// What the window shows.
+fn view(s: &Status, saved: &settings::Form, setup: bool, history: &History, fps: &FpsNotice, dashboard: &(Option<String>, bool)) -> ui::View {
     let idle = !s.error && s.game.is_none();
     let (dot, title, subtitle) = match (s.error, &s.game) {
         (true, _) => (Tone::Bad, "PlayScope can't record".into(), "Close it, then start it again as administrator.".into()),
         (_, Some(g)) => (Tone::Warn, g.clone(), "The game is running. Recording starts with the next match.".into()),
-        (_, None) => (Tone::Good, "Ready to record".into(), "Waiting for your next game. Online matches are recorded by themselves, and the single-player games chosen in Settings.".into()),
+        (_, None) => (Tone::Good, "Ready to record".into(), String::new()),
     };
     let place = match (&s.game, &s.live) {
+        (Some(g), Some(l)) if l.play && g == "3DMark" => "Benchmark session".into(),
         (_, Some(l)) if l.play => "Single-player session".into(),
         (Some(g), Some(_)) => s.server.and_then(|(ip, ..)| region(g, ip)).map_or("Online match".into(), |r| format!("Online match · {r}")),
         _ => String::new(),
     };
     let pc = if saved.pc.trim().is_empty() { push::computer_name() } else { saved.pc.trim().to_string() };
     ui::View {
-        dot, title, subtitle, place, art: art.filter(|_| s.live.is_some()), live: s.live.clone(),
+        dot, title, subtitle, place, live: s.live.clone(),
         recap: history.recap.clone(), shelf: history.shelf.clone(), totals: history.totals.clone(), recent: history.rows.clone(),
-        link: link(saved.enabled, &s.push), dashboard: saved.dashboard_url().is_some(),
+        link: link(saved.enabled, &s.push, dashboard.1), dashboard: saved.dashboard_url().is_some(),
         fps_notice: (!fps.text.is_empty()).then(|| (fps.text.clone(), !fps.fixing && !fps.text.starts_with("PresentMon is in place"))),
-        dashboard_notice: dashboard_update.as_ref().map(|v| format!("Your dashboard is out of date. Version {v} is available.")),
+        connected: saved.enabled && dashboard.1 && s.push.error.is_empty(),
+        dashboard_notice: dashboard.0.as_ref().map(|v| format!("Your dashboard is out of date. Version {v} is available.")),
         setup, idle, pc,
     }
 }
@@ -1141,11 +1255,13 @@ fn set_baseline() { *BASELINE.lock().unwrap() = Some(settings_form()) }
 
 /// Something typed into the settings page that waits for Save or Apply: the connection, the name of this PC, the shortcut.
 /// Compared with what the page showed, not with the file, so a change saved elsewhere isn't taken for one.
-fn settings_draft() -> bool {
+fn settings_draft() -> bool { has_edits(true) }
+
+fn has_edits(include_shortcut: bool) -> bool {
     let Some(base) = BASELINE.lock().unwrap().clone() else { return false };
     let form = settings_form();
     form.enabled != base.enabled || form.url != base.url || form.org != base.org || form.bucket != base.bucket
-        || form.token != base.token || form.pc != base.pc || form.hotkey != base.hotkey || form.dashboard != base.dashboard
+        || form.token != base.token || form.pc != base.pc || (include_shortcut && form.hotkey != base.hotkey) || form.dashboard != base.dashboard
 }
 
 fn settings_message(message: &str) {
@@ -1154,20 +1270,14 @@ fn settings_message(message: &str) {
 }
 
 fn save_settings() {
-    let form = settings_form();
-    if form.overlay && settings::hotkey(&form.hotkey).is_some_and(|k| settings::hotkey(&saved_settings().hotkey) != Some(k) && !overlay::hotkey_is_free(k)) {
-        settings_message(&format!("Nothing was saved. Another program uses {}, so choose another overlay shortcut.", form.hotkey.trim()));
-        return
-    }
+    let edited = settings_form();
     // Finish the current batch under the old destination before switching.
     pusher().park();
-    match form.save(&data_dir().join("push.ini")) {
-        Ok(()) => {
-            REREAD.store(true, Ordering::Relaxed);
-            set_baseline();
+    match change_saved(|form| { form.copy_connection(&edited); Ok(()) }) {
+        Ok(form) => {
+            if let Some(base) = BASELINE.lock().unwrap().as_mut() { base.copy_connection(&edited) }
             ui::show_setup(settings_window(), !form.enabled);
-            if let Err(error) = save_autostart() { log_line(&error); settings_message(&format!("Everything else was saved. {error}")); return }
-            settings_message("Saved.");
+            settings_message("Connection saved.");
             if form.enabled { test_settings(true) }
         }
         Err(error) => {
@@ -1175,6 +1285,12 @@ fn save_settings() {
             settings_message(&error)
         }
     }
+}
+
+fn discard_connection() {
+    let shortcut = input_text("hotkey");
+    load_settings_page();
+    unsafe { Rtext_input_set_text(widget_find(settings_window(), "hotkey"), cstr(&shortcut).as_ptr()) }
 }
 
 /// Changes one setting in the saved file, leaving the rest as they were saved: what is typed into the connection details
@@ -1292,6 +1408,7 @@ fn show_steam_game(play: &[settings::PlayGame]) {
     };
     let mode = steam_mode(Some(*app), play);
     let about = match mode {
+        None if *app == benchmarks::STEAM_APP => "With automatic play sessions on, PlayScope records 3DMark while it is open. Scores are imported separately.".into(),
         None => steam_about(*kind, AUTO_PLAY.load(Ordering::Relaxed)).to_string(),
         Some(_) => format!("{} Your choice is used instead.", steam_said(*kind)),
     };
@@ -1408,7 +1525,8 @@ fn save_autostart() -> Result<(), String> {
 fn test_settings(saved: bool) {
     let receiver = SETTINGS_TEST.get_or_init(Default::default);
     if receiver.lock().unwrap().is_some() { return }
-    let form = settings_form();
+    let mut form = saved_settings();
+    form.copy_connection(&settings_form());
     let config = match form.config() {
         Ok(config) => config,
         Err(error) => { settings_message(&error); return }
@@ -1420,7 +1538,7 @@ fn test_settings(saved: bool) {
     std::thread::spawn(move || {
         let result = match push::test_connection(&config) {
             Ok(()) if saved => "Saved. This PC is connected. Play a match and it appears on your dashboard.".into(),
-            Ok(()) => format!("{} works. Choose Save to use it.", form.url.trim()),
+            Ok(()) => format!("Connection to {} works.", form.url.trim()),
             Err(error) if saved => format!("Saved, but not connected. {error}"),
             Err(error) => error,
         };
@@ -1573,6 +1691,8 @@ fn load_settings_page() {
     FILLING.store(false, Ordering::Relaxed);
 }
 
+/// Destination of a section shortcut, after Settings is laid out.
+static SETTINGS_TARGET: Mutex<Option<&'static str>> = Mutex::new(None);
 /// The page asked for, by the sidebar, a shortcut, the tray or a notice. Shown by the main loop. 0: none.
 static PAGE_WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The page shown, as an index of ui::Page::ALL.
@@ -1586,7 +1706,7 @@ fn page_shown() -> ui::Page { ui::Page::ALL[PAGE_SHOWN.load(Ordering::Relaxed).m
 /// From the tray, or a link from the dashboard: Settings as saved, in front.
 fn show_settings() {
     if !SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_some() { settings_message("") }
-    load_settings_page();
+    if !settings_draft() { load_settings_page() }
     open_page(ui::Page::Settings);
     unsafe { Rwindow_focus(settings_window()) }
 }
@@ -1645,11 +1765,20 @@ fn poll_request() {
     let _ = std::fs::remove_file(request_path());
     if link.is_empty() { unsafe { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) } return }
     show_settings();
+    *SETTINGS_TARGET.lock().unwrap() = Some("enabled");
+    if settings_draft() {
+        settings_message("You have unsaved changes. Finish them, then choose Connect this PC again.");
+        return;
+    }
     match saved_settings().with_link(&link) {
         Some(form) => {
             fill_settings(&form);
             // Filled in, not saved: it waits for Save like anything typed.
             *BASELINE.lock().unwrap() = Some(saved_settings());
+            if !has_edits(false) {
+                settings_message("This dashboard is already configured. Choose Test connection to check it.");
+                return;
+            }
             settings_message(&format!("Filled in from your dashboard. If {} is your server, check the name of this PC and choose Save.", form.url.trim()));
         }
         None => settings_message("That link was incomplete, so nothing was filled in. Open the dashboard and choose Connect this PC again."),
@@ -1739,7 +1868,12 @@ fn open_dashboard_settings() {
 
 /// Every 5 s, whether the dashboard has this PC's Live page open, and whether it has an update waiting.
 static AGENT: OnceLock<Arc<Mutex<agent::State>>> = OnceLock::new();
-fn dashboard_update() -> Option<String> { AGENT.get().and_then(|a| a.lock().unwrap().dashboard_update.clone()) }
+fn dashboard_status() -> (Option<String>, bool) {
+    AGENT.get().map(|a| {
+        let agent = a.lock().unwrap();
+        (agent.dashboard_update.clone(), agent.connected())
+    }).unwrap_or_default()
+}
 fn start_heartbeat() {
     let _ = AGENT.set(agent::start(|| {
         let form = read_settings()?;
@@ -1820,6 +1954,7 @@ fn main() {
     if !first_copy() { leave_request(&link); return }
     let _ = std::fs::remove_file(request_path());
     if !link.is_empty() { leave_request(&link) }
+    assistant::init();
     regions::start_refresh(&data_dir());
     let counts: Counts = Default::default();
     let status = STATUS.get_or_init(Default::default).clone();
@@ -1871,9 +2006,17 @@ fn main() {
         Rtray_set_clicked_callback(tray, Some(on_tray), std::ptr::null_mut());
 
         let _ = ui::OVERLAY_SWITCHED.set(switch_overlay);
+        assistant::bind(window);
         for page in ui::Page::ALL { action_bind(&page.action(), move |_, _| open_page(page)) }
         action_bind("dashboard.open", |_, _| open_dashboard());
         action_bind("dashboard.settings", |_, _| open_dashboard_settings());
+        for (section, control) in [("connection", "enabled"), ("games", "auto_play"), ("appearance", "theme"), ("overlay", "overlay"), ("system", "diagnostics.export")] {
+            action_bind(&format!("settings.{section}"), move |_, _| {
+                *SETTINGS_TARGET.lock().unwrap() = Some(control);
+                open_page(ui::Page::Settings);
+            });
+        }
+        action_bind("settings.discard", |_, _| { settings_message(""); discard_connection() });
         action_bind("settings.save", |_, _| save_settings());
         action_bind("settings.test", |_, _| test_settings(false));
         // Switches and lists that apply at once.
@@ -1914,25 +2057,29 @@ fn main() {
         manager::fill_page();
         if needs_setup() { Rwindow_show(window) }
 
-        let mut shown: Option<(Status, bool, FpsNotice, Option<String>, settings::Form)> = None;
+        let mut shown: Option<(Status, bool, FpsNotice, (Option<String>, bool), settings::Form)> = None;
         let mut overlay = overlay::Overlay::new();
         let mut overlay_read: Option<Instant> = None;
         let mut saved = saved_settings();
         let mut hotkey_refused = String::new();
-        let mut was_running = (false, false);
         let mut history: Option<(Vec<week::Recent>, History)> = None;
-        let mut art: Option<(String, Option<std::path::PathBuf>)> = None; // of the game being played
+        let mut tray_text = String::new();
         while Rwait_frame(0.5) != 0 {
             poll_settings_test();
             poll_diagnostics_export();
             poll_request();
             manager::poll(&mut main_window);
             main_window.adapt();
+            if main_window.page() == ui::Page::Settings {
+                ui::show(widget_find(window, "connection.draft"), has_edits(false));
+                if let Some(control) = SETTINGS_TARGET.lock().unwrap().take() { main_window.jump(control) }
+            }
             let wanted = PAGE_WANTED.swap(0, Ordering::Relaxed);
             if wanted > 0 {
                 // Settings as saved, unless something typed there still waits for Save.
                 if ui::Page::ALL[wanted - 1] == ui::Page::Settings && main_window.page() != ui::Page::Settings && !settings_draft() { load_settings_page() }
                 if ui::Page::ALL[wanted - 1] == ui::Page::Recordings && main_window.page() != ui::Page::Recordings && !manager::draft() { manager::fill_page() }
+                if ui::Page::ALL[wanted - 1] == ui::Page::Tuning { assistant::opened(); }
                 main_window.go(ui::Page::ALL[wanted - 1]);
                 PAGE_SHOWN.store(wanted - 1, Ordering::Relaxed);
             }
@@ -1955,6 +2102,7 @@ fn main() {
             update_overlay(&mut overlay, &status);
             let playing = { let s = status.lock().unwrap(); s.game.is_some() || s.on_screen.is_some() };
             updates::PLAYING.store(playing, Ordering::Relaxed);
+            assistant::poll(window, playing && status.lock().unwrap().game.as_deref()!=Some("3DMark"));
             if updates::QUIT.load(Ordering::Relaxed) { break }
             if let Some(updater) = &updater {
                 if CHECK_FOR_UPDATES.swap(false, Ordering::Relaxed) { updater.check() }
@@ -1963,29 +2111,35 @@ fn main() {
                     if saved_settings().updates { updates::look_for_update() }
                 }
                 // Not while someone is filling in the settings, which would be lost.
-                if !playing && !updater.manual_active() && !settings_open() && !settings_draft() && updates::FOUND.swap(false, Ordering::Relaxed) {
+                if !playing && !updater.manual_active() && !settings_open() && updates::FOUND.load(Ordering::Relaxed) && !settings_draft() && !manager::draft() && updates::FOUND.swap(false, Ordering::Relaxed) {
                     log_line("Installing an update");
                     updater.install()
                 }
             }
-            // A game or match that starts is shown once, unless Settings is being filled in. After that Activity can be opened while it runs.
-            let running = { let s = status.lock().unwrap(); (s.game.is_some(), s.live.is_some()) };
-            if ((running.0 && !was_running.0) || (running.1 && !was_running.1)) && main_window.page() == ui::Page::Activity { open_page(ui::Page::Overview) }
-            was_running = running;
-            let now = (status.lock().unwrap().clone(), needs_setup(), FPS_NOTICE.lock().unwrap().clone(), dashboard_update(), saved.clone());
+            let now = (status.lock().unwrap().clone(), needs_setup(), FPS_NOTICE.lock().unwrap().clone(), dashboard_status(), saved.clone());
             if shown.as_ref() == Some(&now) { continue }
             // Reads Steam's files, so not again each second of a match.
             if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
-            if art.as_ref().map(|a| &a.0) != now.0.game.as_ref() {
-                art = now.0.game.clone().map(|game| { let mut steam = steam::Catalog::default(); steam.refresh(); let path = steam.artwork(&game); (game, path) });
+            let history_now = history.as_ref().map(|h| &h.1).unwrap();
+            let view = view(&now.0, &now.4, now.1, history_now, &now.2, &now.3);
+            let state = match &view.live {
+                Some(l) => format!("Recording {} · {}", if l.play { "play session" } else { "match" }, view.title),
+                None if view.idle && view.fps_notice.as_ref().is_some_and(|(_, fix)| *fix) => "FPS unavailable".into(),
+                None if view.dot == Tone::Warn => format!("Waiting for match · {}", view.title),
+                None => view.title.clone(),
+            };
+            let tooltip = format!("PlayScope · {state}\n{}", view.link.text);
+            if tooltip != tray_text {
+                Rtray_set_tooltip(tray, cstr(&tooltip).as_ptr());
+                tray_text = tooltip;
             }
-            let history_now = history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
-            main_window.update(view(&now.0, &now.4, now.1, &history_now, &now.2, &now.3, art.as_ref().and_then(|a| a.1.clone())));
+            main_window.update(view);
             shown = Some(now);
         }
         STOP_SAMPLER.store(true, Ordering::Relaxed);
         UPDATE_GATE.cancel();
         let _ = sampler_thread.join(); // finish the active recording before an update or normal quit
+        stability::flush();
         perf::stop_pm_session();
         pusher().park(); // rows still waiting for the next upload are sent next time
         drop(updater);
