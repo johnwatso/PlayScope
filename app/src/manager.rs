@@ -101,29 +101,31 @@ pub fn start() {
 fn activity() -> Activity { ACTIVITY.lock().unwrap().clone() }
 
 /// What the page shows of the queue: how many wait and how big, how many are archived, what was freed, the history.
-fn base_view(engine: &Engine, on: bool) -> ui::Recordings {
-    let q = &engine.queue;
+fn base_view(engine: &Engine, settings: &Settings) -> ui::Recordings {
+    let (q, on) = (&engine.queue, settings.enabled);
+    // One that only waits to be checked before it is deleted is no problem once deleting is turned off.
+    let kept: Vec<&Item> = q.kept().filter(|i| i.retry_at == 0 || settings.delete_after.is_some()).collect();
     let (n, bytes) = q.pending();
-    let archived = q.items.iter().filter(|i| matches!(i.stage, Stage::Archived | Stage::Deleted)).count();
     let failed: Vec<&Item> = q.items.iter().filter(|i| i.stage == Stage::Failed).collect();
     let mut done: Vec<&Item> = q.items.iter().filter(|i| matches!(i.stage, Stage::Archived | Stage::Deleted)).collect();
-    done.sort_by_key(|i| -i.archived_at);
+    done.sort_by_key(|i| -i.done_at());
     let mut history: Vec<String> = failed.iter().map(|i| format!("Not archived · {} · {}", file_name(&i.source), i.error)).collect();
     history.extend(done.iter().take(40).map(|i| {
-        let at = chrono::DateTime::from_timestamp(i.archived_at, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+        let at = chrono::DateTime::from_timestamp(i.done_at(), 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
         let state = if i.stage == Stage::Deleted { "Local copy deleted" } else if !i.error.is_empty() { "Check local copy" } else { "Archived" };
         let note = if i.error.is_empty() { String::new() } else { format!(" · {}", i.error) };
         format!("{state} · {} · {} · {}{note}", crate::when(&at), recordings::size_text(i.size), i.name.display())
     }));
     let problem = match failed.len() {
-        0 => q.items.iter().find(|i| i.stage == Stage::Archived && !i.error.is_empty()).map(|i| format!("{}: {}", file_name(&i.source), i.error)),
+        0 => kept.first().map(|i| format!("{}: {} {}", file_name(&i.source), i.error,
+            if i.retry_at > 0 { "PlayScope will check it again later." } else { "Choose Retry transfers to archive it again." })),
         1 => Some(format!("1 recording couldn't be archived. {} Choose Retry transfers to try again.", failed[0].error)),
         n => Some(format!("{n} recordings couldn't be archived. The last said: {} Choose Retry transfers to try again.", failed[failed.len() - 1].error)),
     };
     ui::Recordings {
-        on, history, failed: failed.len(), problem: problem.filter(|_| on),
+        on, history, failed: failed.len() + kept.len(), problem: problem.filter(|_| on),
         pending: n.to_string(), pending_label: if n == 0 { "Waiting".into() } else { format!("Waiting · {}", recordings::size_text(bytes)) },
-        archived: archived.to_string(), reclaimed: recordings::size_text(q.reclaimed()), ..Default::default()
+        archived: q.archived().to_string(), reclaimed: recordings::size_text(q.reclaimed()), ..Default::default()
     }
 }
 
@@ -159,12 +161,16 @@ impl AppHost {
         self.shown = now;
         let name = if item.name.as_os_str().is_empty() { file_name(&item.source) } else { item.name.display().to_string() };
         let speed = if self.speed > 0.0 { format!(" · {}/s", recordings::size_text(self.speed as u64)) } else { String::new() };
-        let (title, how) = if verifying { ("Verifying recording", "checked") } else { ("Transferring recordings", "") };
+        // An archived recording is only checked again just before its original is deleted.
+        let deleting = item.stage == Stage::Archived;
+        let (title, how) = if deleting { ("Checking before deleting", "checked") } else if verifying { ("Verifying recording", "checked") } else { ("Transferring recordings", "") };
         self.view.title = title.into();
         self.view.tone = Tone::Good;
-        self.view.detail = if verifying { "Its copy on the share is compared with it byte for byte before it counts as archived.".into() }
+        self.view.detail = if deleting { "Its copy on the share is compared with it once more, then it is deleted from this PC.".into() }
+            else if verifying { "Its copy on the share is compared with it byte for byte before it counts as archived.".into() }
             else { format!("To {}. Transfers pause as soon as an online match starts.", self.settings.destination.trim()) };
-        let amount = format!("{} of {}{}{speed}", recordings::size_text(done), recordings::size_text(item.size), if how.is_empty() { String::new() } else { format!(" {how}") });
+        let left = recordings::time_left(item.size.saturating_sub(done), self.speed).map(|t| format!(" · {t}")).unwrap_or_default();
+        let amount = format!("{} of {}{}{speed}{left}", recordings::size_text(done), recordings::size_text(item.size), if how.is_empty() { String::new() } else { format!(" {how}") });
         self.view.transfer = Some((name, if item.size == 0 { 1.0 } else { done as f32 / item.size as f32 }, amount));
         publish(self.view.clone());
     }
@@ -232,9 +238,13 @@ impl recordings::Host for AppHost {
     }
 
     fn sent(&mut self, item: &Item, done: u64, bytes: u64) {
+        self.throttle(bytes);
+        self.show(item, done, false);
+    }
+
+    fn throttle(&mut self, bytes: u64) {
         let wait = self.limiter.after(bytes, Instant::now());
         if !wait.is_zero() { std::thread::sleep(wait) }
-        self.show(item, done, false);
     }
 
     fn checking(&mut self, item: &Item, done: u64) { self.show(item, done, true) }
@@ -356,7 +366,7 @@ fn worker() {
         measured: None, shown: Instant::now(), asked: HashMap::new() };
     let mut scanned: Option<Instant> = None;
     let mut pruned: Option<Instant> = None;
-    let mut share: Option<(Instant, String)> = None; // can't be reached: when to try again, and why
+    let mut share: Option<(Instant, &str, String)> = None; // can't be used: when to try again, what to say and why
     let mut logged = String::new();
     let mut log = |line: String| if line != logged { log_line(&format!("Recording Manager: {line}")); logged = line };
     loop {
@@ -368,9 +378,9 @@ fn worker() {
             let n = engine.queue.retry_failed();
             let _ = engine.queue.save();
             share = None;
-            if n > 0 { log(format!("trying {n} failed recordings again")) }
+            if n > 0 { log(format!("trying {n} recordings again")) }
         }
-        let mut view = base_view(&engine, settings.enabled);
+        let mut view = base_view(&engine, &settings);
         if !settings.enabled {
             view.title = "Video archive is off".into();
             view.detail = "Set up the destination and save your settings before turning it on. No files are being copied or deleted.".into();
@@ -389,7 +399,7 @@ fn worker() {
         if !matches!(wait, Some(Wait::Match)) && scanned.map_or(true, |t| t.elapsed() >= Duration::from_secs(30)) {
             if let Err(why) = user::run(|| engine.scan(&settings, now_unix())) { log(why) }
             scanned = Some(Instant::now());
-            view = base_view(&engine, true);
+            view = base_view(&engine, &settings);
         }
         if pruned.map_or(true, |t| t.elapsed() >= Duration::from_secs(3600)) {
             if let Err(why) = user::run(|| engine.queue.prune(now_unix(), |p| p.exists())) { log(why) }
@@ -403,8 +413,8 @@ fn worker() {
             std::thread::sleep(Duration::from_secs(1));
             continue
         }
-        if let Some((_, why)) = share.as_ref().filter(|(at, _)| *at > Instant::now()) {
-            (view.title, view.detail, view.tone) = ("Waiting for network share".into(), format!("{why} PlayScope tries again every minute. Nothing is lost meanwhile."), Tone::Bad);
+        if let Some((_, title, why)) = share.as_ref().filter(|(at, ..)| *at > Instant::now()) {
+            (view.title, view.detail, view.tone) = (title.to_string(), format!("{why} PlayScope tries again every minute. Nothing is lost meanwhile."), Tone::Bad);
             publish(view);
             std::thread::sleep(Duration::from_secs(1));
             continue
@@ -416,11 +426,15 @@ fn worker() {
             Ok(Outcome::Paused) => {}
             Ok(Outcome::NoShare(why)) | Err(why) => {
                 log(format!("can't reach the share: {why}"));
-                share = Some((Instant::now() + Duration::from_secs(60), why));
+                share = Some((Instant::now() + Duration::from_secs(60), "Waiting for network share", why));
+            }
+            Ok(Outcome::Full(why)) => {
+                log(why.clone());
+                share = Some((Instant::now() + Duration::from_secs(60), "Network share is full", why));
             }
             Ok(Outcome::Later) | Ok(Outcome::Idle) => {
                 share = None;
-                let view = base_view(&engine, true);
+                let view = base_view(&engine, &settings);
                 let (n, _) = engine.queue.pending();
                 let soon = engine.queue.items.iter().filter(|i| i.stage.pending()).min_by_key(|i| i.retry_at);
                 let (title, detail, tone) = match soon {
