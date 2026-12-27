@@ -258,7 +258,7 @@ impl Form {
     pub fn dashboard_url(&self) -> Option<String> {
         if !self.enabled { return None }
         if is_origin(&self.dashboard) { return Some(self.dashboard.clone()) }
-        let host = self.saved_config().ok()?.host;
+        let host = self.config().ok()?.host;
         Some(format!("http://{host}:3060"))
     }
 
@@ -272,13 +272,7 @@ impl Form {
         Ok(())
     }
 
-    /// Where to upload to.
-    pub fn config(&self) -> Result<push::Config, String> { self.destination(false) }
-
-    /// The same for settings already saved, whose address may be from before HTTPS was needed: its rows wait on this PC.
-    pub fn saved_config(&self) -> Result<push::Config, String> { self.destination(true) }
-
-    fn destination(&self, remote_http: bool) -> Result<push::Config, String> {
+    pub fn config(&self) -> Result<push::Config, String> {
         self.validate_fields()?;
         let trimmed = self.url.trim();
         let (secure, rest) = if let Some(r) = trimmed.strip_prefix("https://") { (true, r) }
@@ -294,14 +288,10 @@ impl Form {
         if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
             return Err("Use an HTTP(S) hostname or IPv4 address, e.g. https://playscope.example.com/api/ingest.".into())
         }
-        if !remote_http && !secure && !push::is_loopback_host(host) {
-            return Err(push::REMOTE_HTTP_ERROR.into())
-        }
         if path.is_empty() && self.org.trim().is_empty() { return Err("Enter your InfluxDB organization.".into()) }
         if path.is_empty() && self.bucket.trim().is_empty() { return Err("Enter your InfluxDB bucket.".into()) }
         if self.token.trim().is_empty() { return Err("Enter an upload token.".into()) }
-        let text = self.serialize(true);
-        if remote_http { push::parse_destination(&text) } else { push::parse_config(&text) }.ok_or("Check the server settings.".into())
+        push::parse_config(&self.serialize(true)).ok_or("Check the server settings.".into())
     }
 
     fn serialize(&self, enabled: bool) -> String {
@@ -312,9 +302,7 @@ impl Form {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.validate_fields()?;
-        // An HTTP address saved before HTTPS was needed doesn't stop other settings from being changed.
-        let kept = || std::fs::read_to_string(path).is_ok_and(|text| Self::parse_saved(&text).url == self.url);
-        if self.enabled && self.saved_config()?.remote_http() && !kept() { return Err(push::REMOTE_HTTP_ERROR.into()) }
+        if self.enabled { self.config()?; }
         let temp = path.with_extension("ini.tmp");
         let plain = self.serialize(self.enabled);
         let saved = push::protect_legacy_token(&plain)?.unwrap_or(plain);
@@ -401,11 +389,13 @@ mod tests {
     }
 
     #[test]
-    fn loads_legacy_settings_but_rejects_remote_http() {
+    fn loads_legacy_settings_and_keeps_uploading_over_http() {
         let f = Form::parse("# old file\nurl=http://server:8086\norg=home\nbucket=hopwatch\ntoken=abc==\nprofile=undervolt\n");
         assert!(f.enabled);
         assert_eq!(f.token, "abc==");
-        assert_eq!(f.config().unwrap_err(), push::REMOTE_HTTP_ERROR);
+        assert_eq!(f.config().unwrap().host, "server");
+        assert_eq!(f.dashboard_url().unwrap(), "http://server:3060");
+        assert_eq!(Form::parse(&f.serialize(true)).config().unwrap(), f.config().unwrap());
     }
     #[test]
     fn pc_name_survives_a_save_and_must_be_a_single_line() {
@@ -472,6 +462,9 @@ mod tests {
             assert_eq!((f.url.as_str(), f.org.as_str(), f.token.as_str()), ("https://192.168.1.20:8086", "my home", "a+b/c=="));
             assert_eq!((f.pc.as_str(), f.dashboard.as_str(), f.enabled), ("Living room", "", true));
         }
+        // From a dashboard opened over HTTP.
+        let f = before.with_link("playscope://connect?url=http%3A%2F%2F192.168.1.20%3A3060%2Fapi%2Fingest&org=home&bucket=hopwatch&token=t&dashboard=http%3A%2F%2F192.168.1.20%3A3060").unwrap();
+        assert_eq!((f.url.as_str(), f.dashboard.as_str()), ("http://192.168.1.20:3060/api/ingest", "http://192.168.1.20:3060"));
     }
     #[test]
     fn the_dashboard_address_comes_from_the_link_or_is_guessed_and_is_only_ever_a_web_address() {
@@ -488,7 +481,6 @@ mod tests {
     fn a_bad_connect_link_is_refused() {
         for link in ["", "playscope://other?url=x", "playscope://connect", "playscope://connect?",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch", // no token: never reuse the saved one
-            "playscope://connect?url=http%3A%2F%2F192.168.1.20%3A8086&org=home&bucket=hopwatch&token=t",
             "playscope://connect?url=ftp%3A%2F%2Fhost&org=home&bucket=hopwatch&token=t",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%0D%0Aenabled=true",
             "playscope://connect?url=http%3A%2F%2Fhost%3A8086&org=home&bucket=hopwatch&token=t%2"] {
@@ -523,30 +515,6 @@ mod tests {
         let saved=Form::parse(&text);
         assert_eq!(saved.config().unwrap().token, "test=token");
         assert_eq!(saved.url, "https://192.168.1.10:8086");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn an_address_from_before_https_was_needed_keeps_working_settings_but_cant_be_entered() {
-        let dir=std::env::temp_dir().join(format!("playscope-settings-http-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path=dir.join("push.ini");
-        std::fs::write(&path, "enabled=true\nurl=http://192.168.1.10:8086\norg=home\nbucket=hopwatch\ntoken=t\npc=Den\n").unwrap();
-        protect_saved_token(&path).unwrap();
-        let read=|| Form::parse_saved(&std::fs::read_to_string(&path).unwrap());
-        // The theme and everything else can still be changed, and the dashboard opened.
-        Form { theme: Theme::Light, updates: false, ..read() }.save(&path).unwrap();
-        let saved=read();
-        assert_eq!((saved.enabled, saved.theme, saved.updates, saved.token.as_str()), (true, Theme::Light, false, "t"));
-        assert_eq!(saved.dashboard_url().unwrap(), "http://192.168.1.10:3060");
-        assert_eq!(saved.saved_config().unwrap().pc, "Den");
-        // It is no address to upload to, and neither is another one like it.
-        assert_eq!(saved.config().unwrap_err(), push::REMOTE_HTTP_ERROR);
-        let other=Form { url: "http://192.168.1.11:8086".into(), ..saved.clone() };
-        assert_eq!(other.save(&path).unwrap_err(), push::REMOTE_HTTP_ERROR);
-        assert!(read() == saved);
-        Form { url: "https://playscope.example.com/api/ingest".into(), ..saved }.save(&path).unwrap();
-        assert!(read().config().is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -168,6 +168,26 @@ test('the Connect link carries scoped proxy settings', () => {
   assert.equal(run(`connectLink(${c})`), 'playscope://connect?url=http%3A%2F%2Fnas%3A3060%2Fapi%2Fingest&org=my%20home&bucket=hopwatch&token=a%2Bb%2Fc%3D%3D');
   assert.ok(run(`connectLink(${c}, "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
 });
+
+test('copying works when the dashboard is opened over HTTP, where browsers have no clipboard API', async () => {
+  const log = [], button = { focus: () => log.push('focus') };
+  const box = { style: {}, setAttribute() {}, select: () => log.push(`select ${box.value}`), remove: () => log.push('remove') };
+  let works = true;
+  const sandbox = vm.createContext({ PlayScopeLocations: require("../static/locations.js"), localStorage: { getItem: () => null }, URLSearchParams, Intl });
+  vm.runInContext(appSource(), sandbox);
+  sandbox.navigator = {};
+  sandbox.document = { activeElement: button, createElement: () => box, body: { append() {} }, execCommand: (what) => { log.push(what); return works; } };
+  const copy = () => vm.runInContext('copyText("playscope://connect")', sandbox);
+  await copy();
+  assert.deepEqual(log, ['select playscope://connect', 'copy', 'remove', 'focus']);
+  works = false;
+  await assert.rejects(copy());
+  // Over HTTPS the browser's own clipboard is used.
+  let copied = '';
+  sandbox.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  await copy();
+  assert.equal(copied, 'playscope://connect');
+});
 test('the first install directs users to verify the GitHub attestation before elevation', () => {
   const html = run('(() => { globalThis.location = {hostname:"nas",origin:"http://nas"}; state.connect = {}; return addPcSteps(); })()');
   assert.ok(html.includes('docs/windows-app.md#verify-the-download'));

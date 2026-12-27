@@ -682,9 +682,9 @@ fn settings_xml(bold: &str) -> String {
         r##"
           <Expander Name="details" Title="Connection details" Expanded="false">
             <VBox Spacing="8" Slot.Padding="8,8,8,8">
-              <Label Text="To fill these in by itself, open your dashboard’s HTTPS address in a browser on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
-              <Label Text="Upload address (HTTPS for another computer)" TextSize="12"/>
-              <TextInput Name="url" Placeholder="https://playscope.example.com/api/ingest" MaxLength="256" Height="34"/>
+              <Label Text="To fill these in by itself, open your dashboard in a browser on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
+              <Label Text="Upload address" TextSize="12"/>
+              <TextInput Name="url" Placeholder="http://192.168.1.10:3060/api/ingest" MaxLength="256" Height="34"/>
               <HBox Spacing="8">
                 <VBox Spacing="4" Slot.Fill="1"><Label Text="Organization" TextSize="12"/><TextInput Name="org" MaxLength="256" Height="34"/></VBox>
                 <VBox Spacing="4" Slot.Fill="1"><Label Text="Bucket" TextSize="12"/><TextInput Name="bucket" MaxLength="256" Height="34"/></VBox>

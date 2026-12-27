@@ -109,6 +109,7 @@ main() {
 
   # An existing dashboard stays in its own folder, where its settings are.
   dir=
+  open_port=
   database=$(docker ps -aq --filter label=com.docker.compose.project=playscope --filter label=com.docker.compose.service=influxdb | head -n 1)
   if [ -n "$database" ]; then
     dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$database")
@@ -119,6 +120,13 @@ Put the folder back, with its .env file if it had one, then run this again."
     [ "$data" = volume:playscope_influx-data ] || fail "The dashboard in $dir has its own setup, with the database kept somewhere else, so nothing was changed.
 Replacing its compose.yaml would start an empty database. To update only the dashboard, see
 https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-your-own"
+    # Which address the database's port is open on. Left empty if that is only this server, or none.
+    bindings=$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$database")
+    case $bindings in
+      *'"HostIp":"127.'* | *'"HostIp":"::1"'*) ;;
+      *'"HostIp":""'*) open_port=0.0.0.0 ;;
+      *'"HostIp":"'*) open_port=$(printf '%s\n' "$bindings" | sed 's/.*"HostIp":"\([^"]*\)".*/\1/') ;;
+    esac
   fi
   dir=${dir:-${PLAYSCOPE_DIR:-$HOME/playscope}}
   mkdir -p "$dir"
@@ -173,6 +181,12 @@ https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#a-setup-of-yo
     printf '\nAUTO_UPDATE=0\n' >> .env
   fi
 
+  # Until 0.16.0 gaming PCs uploaded straight to the database. Keep its port open on a server where it was, or they'd stop.
+  if [ -n "$open_port" ] && ! grep -qs '^INFLUX_BIND_ADDRESS=' .env; then
+    printf '\nINFLUX_BIND_ADDRESS=%s\n' "$open_port" >> .env
+    echo "Port 8086 stays open so that connected PCs keep uploading. To close it, see https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#upgrading-from-0160-or-earlier"
+  fi
+
   docker compose pull </dev/null || fail "Docker couldn't download PlayScope. The reason is above."
   # The updater may be replacing the dashboard right now, and two at once get in each other's way. It starts again below.
   docker compose stop -t 30 updater </dev/null || true
@@ -190,8 +204,8 @@ If a port is already in use, put WEB_PORT=3061 in $dir/.env then run this again.
   if [ -n "$host" ] && [ "$host" != 127.0.0.1 ]; then
     echo "If another device can't open it, allow port $port through this computer's firewall."
   fi
-  echo "For another PC, configure HTTPS with a certificate trusted by Windows. HTTP uploads work only on loopback."
-  echo "Set PUBLIC_PROXY=true and a dashboard password when using a reverse proxy. Keep the dashboard on your home network."
+  echo "To connect a gaming PC, open that address on it and go to Settings, then Upload tokens."
+  echo "Keep the dashboard on your home network. To reach it from outside, use a reverse proxy with PUBLIC_PROXY=true and a dashboard password."
 }
 
 main

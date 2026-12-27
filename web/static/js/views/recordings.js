@@ -311,7 +311,7 @@ async function viewMatch([id, requested]) {
       const headStatus = document.getElementById("head-action-status");
       const headCopy = document.getElementById("head-copy-summary");
       if (headCopy) headCopy.onclick = async () => {
-        try { await navigator.clipboard.writeText(discordSummary(m)); if (headStatus) headStatus.textContent = "Copied summary."; }
+        try { await copyText(discordSummary(m)); if (headStatus) headStatus.textContent = "Copied summary."; }
         catch { if (headStatus) headStatus.textContent = "Couldn’t copy to clipboard."; }
       };
       const headDel = document.getElementById("head-delete");
@@ -354,7 +354,7 @@ async function viewMatch([id, requested]) {
         };
         document.getElementById("meta-hide").onclick = () => saveMeta({ hidden: !m.hidden });
         document.getElementById("copy-summary").onclick = async () => {
-          try { await navigator.clipboard.writeText(discordSummary(m)); metaStatus.textContent = "Copied summary."; }
+          try { await copyText(discordSummary(m)); metaStatus.textContent = "Copied summary."; }
           catch { metaStatus.textContent = "Couldn’t copy to clipboard."; }
         };
       }

@@ -12,7 +12,7 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 
 [The script](../install.sh) checks that Docker is running, verifies the signed container manifest and `compose.yaml`, then installs only the image digests named there. It keeps the previous configuration and containers if verification fails. Running it again updates everything, including InfluxDB 2.7 and `compose.yaml`, and keeps your matches and `.env`. If `compose.yaml` changed, the previous one is kept as `compose.yaml.old`.
 
-- To connect a gaming PC, open the dashboard over HTTPS and follow the steps under **PCs**. For a LAN server, configure a TLS reverse proxy with a certificate trusted by Windows. HTTP uploads are restricted to loopback.
+- To connect a gaming PC, open the dashboard on that PC, go to **Settings → Upload tokens**, create a token and choose **Connect this PC**.
 - To use another folder, put `PLAYSCOPE_DIR` before `sh`: `... | PLAYSCOPE_DIR=/srv/playscope sh`
 - If the page doesn't load from another device, allow port 3060 through the server's firewall.
 
@@ -110,6 +110,7 @@ The first start makes up the database's password and admin token, then creates r
 - By default the dashboard has no login, and anyone on your network can open it. To require a password, set `DASHBOARD_PASSWORD` or `DASHBOARD_PASSWORD_FILE` in `.env` and restart the dashboard. As a safety net the dashboard refuses visitors from public addresses unless `ALLOW_PUBLIC=true` is set (for example behind a reverse proxy or Cloudflare Tunnel with HTTPS).
 - InfluxDB is bound to `127.0.0.1` by default. Keep it private; if direct database access is deliberately required, set `INFLUX_BIND_ADDRESS` explicitly and restrict port 8086 with a firewall.
 - Gaming PCs upload through the dashboard at `/api/ingest` using per-PC or friend upload tokens created on the **Settings** page. Tokens are shown once, can be pinned to a PC name, and can be revoked independently; the browser never receives the database token.
+- PCs can upload over HTTP or HTTPS. HTTP isn't encrypted, so others on the same network could read the uploads and the upload token. That is usually fine at home. For uploads over the internet, use HTTPS through a reverse proxy or the Cloudflare Tunnel.
 - Anyone with dashboard access can delete recordings and manage upload tokens. Require a dashboard password if other devices on the network are not trusted.
 - A public reverse proxy must use proxy mode because the dashboard sees the proxy's private address, not the visitor's. `CLOUDFLARE_TUNNEL_TOKEN` enables proxy mode automatically; set `PUBLIC_PROXY=true` for another proxy. In proxy mode PlayScope refuses to start unless a dashboard password is configured or `PROXY_AUTHENTICATED=true` confirms that an upstream login protects every dashboard route. Keep the dashboard port unreachable except through that authenticated proxy when relying on upstream login.
 - Per-PC and friend tokens accept only PlayScope's telemetry schema and recent Unix-second timestamps. Each token has bounded request, concurrency, daily data, point, series and field budgets; exceeding a daily budget pauses that token until the next UTC day without affecting other PCs.
@@ -210,15 +211,11 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 
 ### Upgrading from 0.16.0 or earlier
 
-Those versions had gaming PCs upload to the database at `http://YOUR_SERVER_IP:8086`. The Windows app now sends recordings to another computer only over HTTPS, so each PC needs connecting once more:
+PCs that are already connected keep uploading, and there is nothing to change on them. Those versions uploaded straight to the database on port 8086. New connections go through the dashboard instead, so the port is closed to your network on a new installation. The install command keeps it open on a server where it was, by adding `INFLUX_BIND_ADDRESS=0.0.0.0` to `.env`. If you replace `compose.yaml` yourself, add that line first.
 
-1. Put an HTTPS reverse proxy in front of the dashboard, with a certificate Windows trusts. In `.env`, set `PUBLIC_PROXY=true` and `DASHBOARD_PASSWORD` ([more about access](#access-and-privacy)).
-2. Remove `PLAYSCOPE_IMAGE` from `.env` if it names a tag such as `:latest`, then run the [install command](#installing) again.
-3. On each gaming PC, open the dashboard's HTTPS address, go to **Settings → Upload tokens** and create a token pinned to the name the PC already has. Choose **Connect this PC**, then **Save** in the Windows app.
+To close the port, connect each PC again from **Settings → Upload tokens**, using the name it already has. Then remove the line from `.env` and run `docker compose up -d`.
 
-If the dashboard runs on the gaming PC itself, you don't need HTTPS. Open `http://localhost:3060` there and do step 3.
-
-Until then the Windows app keeps recording and shows **Dashboard needs HTTPS**. It holds up to 50 MB of uploads for the old address and sends them to the first address that works after it. Beyond that, new uploads are dropped, and the [CSV files](windows-app.md#files) on the PC go back seven days.
+If `.env` has a `PLAYSCOPE_IMAGE` line with a tag such as `:latest`, remove it before running the install command.
 
 ### A setup of your own
 
@@ -264,7 +261,7 @@ Keep the backup and your `.env` somewhere safe. When restoring to a fresh dashbo
 
 - **Empty or showing an error:** run `docker compose logs web influxdb secrets tokens`, and check that a new match has been uploaded. An empty dashboard is normal until you connect a PC and play.
 - **Port already in use:** change `WEB_PORT` in `.env`.
-- **PC says "Dashboard needs HTTPS":** it was connected before 0.17. See [Upgrading from 0.16.0 or earlier](#upgrading-from-0160-or-earlier).
+- **PCs stopped uploading after you replaced `compose.yaml`:** they upload to the database's port, which is now closed by default. See [Upgrading from 0.16.0 or earlier](#upgrading-from-0160-or-earlier).
 - **PC can't connect:** allow the dashboard's port (3060 by default) through the server's firewall and check that its upload token is active.
 
 ## Without the image registry

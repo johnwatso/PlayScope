@@ -137,10 +137,6 @@ async function viewUpdates() {
       if (tokForm) tokForm.onsubmit = async (e) => {
         e.preventDefault();
         const say = document.getElementById("token-state"), box = document.getElementById("token-created");
-        if (location.protocol !== "https:" && !/^(localhost|127(?:\.\d{1,3}){3})$/i.test(location.hostname)) {
-          say.textContent = "Open the dashboard over HTTPS to create a PC upload token.";
-          return;
-        }
         say.textContent = "Creating token…";
         try {
           const r = await fetch("/api/tokens", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -153,7 +149,7 @@ async function viewUpdates() {
           box.innerHTML = `<p><b>New token for ${esc(j.label)}</b> (shown once):</p><p><code class="code-wrap">${esc(j.token)}</code></p><p class="small muted">Upload URL: <code>${esc(ingestUrl)}</code></p><div class="controls mt-2"><a class="btn btn-primary" href="${esc(invite)}">Connect this PC</a><button type="button" class="btn" id="copy-invite">Copy invite link</button></div>`;
           const copyBtn = document.getElementById("copy-invite");
           if (copyBtn) copyBtn.onclick = async () => {
-            try { await navigator.clipboard.writeText(invite); say.textContent = "Invite link copied."; }
+            try { await copyText(invite); say.textContent = "Invite link copied."; }
             catch { say.textContent = "Couldn’t copy invite link."; }
           };
           say.textContent = "Token created.";

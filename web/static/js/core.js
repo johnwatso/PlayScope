@@ -200,10 +200,24 @@ function bindFilters() {
   if (game) game.onchange = () => { state.game = game.value; refresh(); };
 }
 const query = (extra = {}) => new URLSearchParams(Object.entries({ days: state.days, pc: state.pc, kind: state.kind, ...extra }).filter(([, v]) => v)).toString();
+// Browsers offer navigator.clipboard only over HTTPS and on localhost, and most dashboards are opened over HTTP.
+async function copyText(text) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const box = document.createElement("textarea"), focused = document.activeElement;
+  box.value = text;
+  box.setAttribute("readonly", "");
+  box.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(box);
+  box.select();
+  const copied = document.execCommand("copy");
+  box.remove();
+  focused?.focus();
+  if (!copied) throw new Error("Couldn’t copy");
+}
 const connectLink = (c, dashboard) => `playscope://connect?${Object.entries({ url: c.url, org: c.org, bucket: c.bucket, token: c.token, ...(dashboard && { dashboard }) }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`;
 const addPcSteps = () => {
   return `<ol><li>On the gaming PC, download <a href="https://github.com/johnwatso/PlayScope/releases/latest/download/PlayScope-Setup.exe">PlayScope-Setup.exe</a>. <a href="https://github.com/johnwatso/PlayScope/blob/main/docs/windows-app.md#verify-the-download">Verify the GitHub attestation</a> before running it as administrator. A Windows publisher certificate is optional. If verification fails, do not run the installer.</li>
-  <li>Open <a href="#/settings"><b>Dashboard Settings</b></a> over HTTPS, create an upload token pinned to this PC’s name, then choose <b>Connect this PC</b> in the one-time result.</li>
+  <li>Open <a href="#/settings"><b>Dashboard Settings</b></a> on that PC, create an upload token pinned to this PC’s name, then choose <b>Connect this PC</b> in the one-time result.</li>
   <li>PlayScope opens with the dashboard’s upload address and scoped token filled in. Check the PC name, then save.</li>
   <li>Play a match. It appears here when the match ends.</li></ol>`;
 };
