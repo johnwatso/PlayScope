@@ -299,6 +299,7 @@ Data is in `C:\ProgramData\Hopwatch`, the name used by earlier versions.
 | `push.ini` | Settings |
 | `fancontrol-state.json` | Live game and match state for the Fan Control plugin |
 | `push-queue*.lp` and `push-queue*.target` | Pending uploads and the destination for each queue |
+| `push-held.txt` | The old `http://` address whose uploads are waiting for an HTTPS one |
 | `diagnostics-latest.json` | PC details from the latest match |
 | `sensors-found.txt` | Every sensor found on this PC |
 | `regions.tsv` | Cached server locations |
@@ -315,7 +316,7 @@ CSV files and logs are kept for seven days. Raw captures are capped at about 2 G
 
 The status bar shows the pending row count for the current destination. A row can be a second of readings, a match summary or a benchmark. If the server refuses access, check the address and token in **Settings**. The app retries on the next upload cycle after a settings change. It also retries automatically after five minutes for access or address errors and 30 seconds for temporary failures. If a batch is too large or contains an invalid row, the app tries smaller batches and keeps rejected rows for retry.
 
-Each upload destination has a separate queue. Changing only the token resumes the same queue. Switching servers, paths or direct InfluxDB buckets leaves pending rows on this PC until you switch back. An older queue without a destination marker is assigned to the first configured destination after upgrading. The app warns when a queue reaches 90% of its 50 MB limit. Once full, new uploads may be dropped. Local recording continues.
+Each upload destination has a separate queue. Changing only the token resumes the same queue. Switching servers, paths or direct InfluxDB buckets leaves pending rows on this PC until you switch back. Rows held for an `http://` address on another computer are the exception: they go to the first address that connects after it, because PlayScope no longer uploads to the old one. An older queue without a destination marker is assigned to the first configured destination after upgrading. The app warns when a queue reaches 90% of its 50 MB limit. Once full, new uploads may be dropped. Local recording continues.
 
 ## Graphics card settings
 
@@ -354,6 +355,7 @@ Sensors are read every two seconds and motherboard fans every ten, in a separate
 - **No FPS:** open the PlayScope window, which says why, and choose **Fix FPS**. If PresentMon is missing or damaged, this downloads it from [its official release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0) and checks it. During a match it also starts PresentMon again. If antivirus software keeps removing `PresentMon.exe`, allow it there first. The reason is also in `hopwatch-log.txt`, on a line starting "No FPS".
 - **No sensors:** check that their part is installed and that `sensors.ps1` is beside `playscope.exe`. Inspect `sensors-found.txt` locally. Available sensors depend on your hardware.
 - **Sharing diagnostics:** choose **Export diagnostics…** in **Settings** or the tray menu. The Windows app saves a local text file with versions, helper and runtime status, and selected NVIDIA and LibreHardwareMonitor readings. Review it before sharing. Logs, settings files, URLs, paths, names and match history are excluded. **Do not share reports saved by 0.15.0.** Update and export again.
+- **Dashboard needs HTTPS:** this PC was connected before 0.17, to an `http://` address on another computer. Recordings wait here until you [connect it to the dashboard's HTTPS address](dashboard.md#upgrading-from-0160-or-earlier).
 - **Can't reach server:** PlayScope keeps matches and tries again every 30 seconds. Check that the server is on, that it and this PC are on the same network, and that its firewall allows the dashboard port (3060 by default).
 - **Antivirus warning:** Stop the installation and [verify the download](#verify-the-download). If the alert persists, investigate it before allowing administrator access.
 - **Server refused:** the token, organization or bucket is wrong. Choose **Connect this PC** on the dashboard again.

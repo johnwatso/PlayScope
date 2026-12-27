@@ -6,6 +6,14 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### ⚠️ Before you update
+
+- **Gaming PCs need HTTPS to upload to a dashboard on another computer.** Earlier versions set up an `http://` address on your network. The Windows app no longer sends recordings there. It keeps recording, shows **Dashboard needs HTTPS** and holds up to 50 MB of uploads, then sends them when you connect it to your dashboard's HTTPS address. [How to switch](https://github.com/johnwatso/PlayScope/blob/main/docs/dashboard.md#upgrading-from-0160-or-earlier).
+- **compose.yaml and .env.example changed.** Run the install command again, or download both files yourself. The dashboard's database then answers only on the server itself, not on port 8086 across your network, unless you set `INFLUX_BIND_ADDRESS`.
+- If your `.env` chooses a dashboard version by tag, such as `PLAYSCOPE_IMAGE=…:latest`, remove that line first. The install command stops without changing anything until you do.
+- With the new `compose.yaml`, a dashboard behind the bundled Cloudflare Tunnel needs `DASHBOARD_PASSWORD`, or `PROXY_AUTHENTICATED=true` if the tunnel has its own sign-in. It doesn't start without one. For any other reverse proxy, also set `PUBLIC_PROXY=true`.
+- `CONNECT_BUTTON` and `INFLUX_PUBLIC_URL` in the dashboard's `.env` no longer do anything.
+
 ### 🔒 Security
 
 - The dashboard keeps database credentials private, limits telemetry uploads and requires authentication in proxy mode.
