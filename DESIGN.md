@@ -186,6 +186,7 @@ All charts use ECharts 5.6.0 via `web/static/js/charts.js`:
 
 - Desktop (`> 1100px`): `.table` panel with sortable headers (`aria-sort`), right-aligned tabular numbers, left-aligned text (`.l`), subtle hover highlight on clickable rows (`tr[data-href]`).
 - Tablet & mobile (`<= 1100px`): responsive card grid with `.sortbar` dropdown + direction toggle, `data-label` attribute headers, and `.hide-sm` for low-priority columns on phones (`<= 700px`).
+- Inside a panel: add `.in-panel` (`.table.in-panel`). It has no box of its own, and its rows become groups separated by `1px solid var(--line)` instead of cards.
 
 ---
 

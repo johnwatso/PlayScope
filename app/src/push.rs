@@ -1,6 +1,6 @@
-// Optional live push to InfluxDB 2 (line protocol over HTTPS, or HTTP on this PC). Off unless push.ini exists:
+// Optional live push to InfluxDB 2 (line protocol over HTTP or HTTPS). Off unless push.ini exists:
 //   C:\ProgramData\Hopwatch\push.ini
-//     url=https://playscope.example.com/api/ingest
+//     url=http://192.168.1.10:3060/api/ingest
 //     org=home
 //     bucket=hopwatch
 //     token_dpapi=<DPAPI-protected write-only token>
@@ -13,7 +13,7 @@
 // The CSV files stay the record of truth; this never blocks the sampler.
 // Pure logic tests run on any OS: rustc --edition 2021 --test src/push.rs -o /tmp/push && /tmp/push
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,14 +38,10 @@ fn wait_for(since_last: Duration, every: Duration) -> Duration { every.saturatin
 pub struct Config { pub secure: bool, pub host: String, pub port: u16, pub path: String, pub org: String, pub bucket: String, pub token: String, pub pc: String }
 
 impl Config {
-    /// Plain HTTP to another computer, which versions before 0.17 set up. Nothing is ever sent there: rows wait in its
-    /// queue until an address that works replaces it.
-    pub fn remote_http(&self) -> bool { !self.secure && !is_loopback_host(&self.host) }
-
     /// Only the scoped upload endpoint can receive its token for recording lookups.
     /// A dashboard link may point at a different host, and direct database keys stay private.
     pub fn recording_origin(&self) -> Option<String> {
-        if self.path != "/api/ingest" || self.remote_http() { return None }
+        if self.path != "/api/ingest" { return None }
         let scheme = if self.secure { "https" } else { "http" };
         Some(format!("{scheme}://{}:{}", self.host, self.port))
     }
@@ -56,16 +52,7 @@ fn recording_credentials_are_bound_to_the_upload_origin() {
     let cfg = parse_config("url=https://example.org/api/ingest\ntoken=test").unwrap();
     assert_eq!(cfg.recording_origin().as_deref(), Some("https://example.org:443"));
     assert_eq!(Config { path: String::new(), ..cfg.clone() }.recording_origin(), None);
-    assert_eq!(Config { secure: false, ..cfg }.recording_origin(), None);
-}
-
-pub const REMOTE_HTTP_ERROR: &str = "Use HTTPS for uploads to another computer. HTTP is only allowed for loopback addresses.";
-/// The same, for an address saved before that rule: what happens to the recordings, and what to do.
-pub const HELD_ERROR: &str = "The saved address uses HTTP, which PlayScope no longer sends to another computer. Recordings wait on this PC. Save your dashboard's HTTPS address to send them.";
-
-/// A name or literal address that can only be used for an HTTP connection back to this PC.
-pub fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    assert_eq!(Config { secure: false, port: 3060, ..cfg }.recording_origin().as_deref(), Some("http://example.org:3060"));
 }
 
 fn setting(text: &str, key: &str) -> Option<String> {
@@ -244,10 +231,7 @@ mod dpapi {
     }
 }
 
-pub fn parse_config(text: &str) -> Option<Config> { parse_destination(text).filter(|c| !c.remote_http()) }
-
-/// Also accepts plain HTTP to another computer, which can only hold rows. See Config::remote_http.
-pub fn parse_destination(text: &str) -> Option<Config> {
+pub fn parse_config(text: &str) -> Option<Config> {
     let get = |key: &str| setting(text, key);
     if get("enabled").is_some_and(|v| v == "false" || v == "0") { return None }
     let url = get("url")?;
@@ -269,10 +253,9 @@ pub fn parse_destination(text: &str) -> Option<Config> {
 }
 
 /// Configuration read from disk must have passed DPAPI; plaintext is accepted only for migration and form validation.
-/// Its rows may only be queued if it is remote_http.
 pub fn parse_saved_config(text: &str) -> Option<Config> {
     setting(text, "token_dpapi")?;
-    parse_destination(text)
+    parse_config(text)
 }
 
 /// What this PC is called in the dashboard unless the user picks a name.
@@ -347,9 +330,8 @@ fn post(c: &Config, body: &str) -> Upload {
         #[cfg(not(all(windows, not(test))))]
         return Err((Failure::Retry, "HTTPS upload requires Windows WinHTTP".to_string()));
     }
-    if c.remote_http() { return Err((Failure::Settings, REMOTE_HTTP_ERROR.into())) }
     let addr = (c.host.as_str(), c.port).to_socket_addrs().map_err(|e| (Failure::Retry, e.to_string()))?
-        .find(|addr| addr.ip().is_loopback()).ok_or((Failure::Settings, REMOTE_HTTP_ERROR.into()))?;
+        .next().ok_or((Failure::Retry, "no address".to_string()))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| (Failure::Retry, e.to_string()))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
@@ -365,7 +347,6 @@ fn post(c: &Config, body: &str) -> Upload {
 
 /// Tests the same write endpoint used for uploads with a separate diagnostic point.
 pub fn test_connection(config: &Config) -> Result<(), String> {
-    if config.remote_http() { return Err(REMOTE_HTTP_ERROR.into()) }
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     post(config, &format!("playscope_connection_check value=1i {ts}")).map_err(|(_, error)| {
         if error.starts_with("HTTP 401") || error.starts_with("HTTP 403") {
@@ -385,8 +366,6 @@ pub struct State { pub enabled: bool, pub queued: u64, pub last_upload: Option<u
 impl State {
     /// The server answered, but said no: a wrong token, organization or bucket.
     pub fn refused(&self) -> bool { ["HTTP 4", "Authorization failed", "Server or bucket"].iter().any(|e| self.error.starts_with(e)) }
-    /// Rows are waiting for an HTTPS address to replace the saved one.
-    pub fn held(&self) -> bool { self.error.starts_with(HELD_ERROR) }
 }
 
 /// Rows waiting for the next upload, and the lock every change to the queue on disk takes. Shared with park(),
@@ -424,22 +403,15 @@ impl Pusher {
     }
 }
 
-/// What a queue's marker says it is for. The token is deliberately excluded so rotating it resumes the same queue.
-fn queue_target(cfg: &Config) -> String {
-    format!("{}://{}:{}{}", if cfg.secure { "https" } else { "http" }, cfg.host.to_ascii_lowercase(), cfg.port, write_target(cfg))
-}
-
-fn queue_file(data: &Path, index: usize) -> PathBuf {
-    data.join(if index == 0 { "push-queue.lp".into() } else { format!("push-queue-{index}.lp") })
-}
-
-/// Never send a backlog to a different server, except one held for its replacement (see adopt_held).
-/// Adopt pre-upgrade queues for the first configured destination.
+/// Never send a backlog to a different server. The token is deliberately
+/// excluded so rotating it resumes the same queue. Adopt pre-upgrade queues
+/// for the first configured destination.
 fn queue_path(shared: &Shared, data: &Path, cfg: &Config) -> std::io::Result<PathBuf> {
     let _lock = shared.queue.lock().unwrap();
-    let target = queue_target(cfg);
+    let target = format!("{}://{}:{}{}", if cfg.secure { "https" } else { "http" },
+                         cfg.host.to_ascii_lowercase(), cfg.port, write_target(cfg));
     for index in 0.. {
-        let queue = queue_file(data, index);
+        let queue = data.join(if index == 0 { "push-queue.lp".into() } else { format!("push-queue-{index}.lp") });
         let marker = queue.with_extension("target");
         match std::fs::read_to_string(&marker) {
             Ok(saved) if saved == target => return Ok(queue),
@@ -454,53 +426,17 @@ fn queue_path(shared: &Shared, data: &Path, cfg: &Config) -> std::io::Result<Pat
     unreachable!()
 }
 
-/// Remembers which address rows are held for, so that only its queue moves to the address that replaces it.
-fn note_held(data: &Path, cfg: &Config) -> std::io::Result<()> {
-    let (note, target) = (data.join("push-held.txt"), queue_target(cfg));
-    if std::fs::read_to_string(&note).is_ok_and(|saved| saved == target) { return Ok(()) }
-    std::fs::write(note, target)
-}
-
-/// Moves the rows held for a plain HTTP address to the queue of the one that replaced it, once that one has accepted
-/// a test. Queues for any other server stay where they are. The note stays too: an import that began under the old
-/// address may still add a row to its queue, which then moves the next time this address connects.
-fn adopt_held(shared: &Shared, data: &Path, queue: &Path) -> std::io::Result<()> {
-    let missing = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(String::new()) } else { Err(e) };
-    let target = std::fs::read_to_string(data.join("push-held.txt")).or_else(missing)?;
-    if target.is_empty() { return Ok(()) }
-    let _lock = shared.queue.lock().unwrap();
-    for index in 0.. {
-        let held = queue_file(data, index);
-        match std::fs::read_to_string(held.with_extension("target")) {
-            Ok(marker) if marker == target && held != queue => {
-                let rows = std::fs::read_to_string(&held).or_else(missing)?;
-                if rows.is_empty() { break }
-                append_text(queue, &rows)?;
-                return std::fs::remove_file(&held) // stopping before this sends the rows twice, which changes nothing
-            }
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 fn queue_len(p: &Path) -> u64 { std::fs::read_to_string(p).map(|t| t.lines().count() as u64).unwrap_or(0) }
 
 /// Called with the queue lock held.
 fn append_rows(queue: &Path, pc: &str, rows: &[String]) -> std::io::Result<()> {
-    if std::fs::metadata(queue).is_ok_and(|m| m.len() >= QUEUE_CAP) {
-        return Err(std::io::Error::other("Upload queue full. New rows will be dropped."))
-    }
-    append_text(queue, &(rows.iter().map(|l| with_pc(l, pc)).collect::<Vec<_>>().join("\n") + "\n"))
-}
-
-/// Called with the queue lock held.
-fn append_text(queue: &Path, text: &str) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(queue)?;
     let size = f.metadata()?.len();
-    if let Err(e) = f.write_all(text.as_bytes()) {
+    if size >= QUEUE_CAP {
+        return Err(std::io::Error::other("Upload queue full. New rows will be dropped."))
+    }
+    let body = rows.iter().map(|l| with_pc(l, pc)).collect::<Vec<_>>().join("\n") + "\n";
+    if let Err(e) = f.write_all(body.as_bytes()) {
         f.set_len(size)?; // don't leave a partial line in front of the retry
         return Err(e)
     }
@@ -638,18 +574,9 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
                 continue
             }
         };
-        let mut disk_error = park_rows(shared, &queue, &cfg.pc).err();
-        let nearly_full = || std::fs::metadata(&queue).is_ok_and(|m| m.len() >= QUEUE_CAP * 9 / 10);
+        let disk_error = park_rows(shared, &queue, &cfg.pc).err();
         let mut err = String::new();
-        if cfg.remote_http() {
-            err = HELD_ERROR.into();
-            if nearly_full() {
-                // A new address is what empties a full queue, so that stays the message.
-                err += " The upload queue is almost full. Once it is, new rows are dropped.";
-                disk_error = None;
-            }
-            disk_error = disk_error.or_else(|| note_held(data, &cfg).err());
-        } else if Instant::now() >= next_try {
+        if Instant::now() >= next_try {
             let mut delay = 30;
             if let Err((kind, reason)) = flush_queue(shared, &queue, |body| {
                 post(&cfg, body)?;
@@ -659,10 +586,7 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
                 if kind == Failure::Settings { delay = 300 }
                 err = reason;
             }
-            if err.is_empty() && !works {
-                err = test_connection(&cfg).and_then(|_| adopt_held(shared, data, &queue).map_err(|e| format!("Cannot move waiting uploads: {e}")))
-                    .err().unwrap_or_default()
-            }
+            if err.is_empty() && !works { err = test_connection(&cfg).err().unwrap_or_default() }
             works = err.is_empty();
             if !works { next_try = Instant::now() + Duration::from_secs(delay) }
         } else {
@@ -673,8 +597,9 @@ fn run(shared: &Shared, data: &Path, state: &Mutex<State>, log: fn(&str)) {
             log(&if err.is_empty() { "Live push: sending again".to_string() } else { format!("Live push failed: {err}") });
             last_err = err.clone();
         }
+        let nearly_full = std::fs::metadata(&queue).is_ok_and(|m| m.len() >= QUEUE_CAP * 9 / 10);
         let queued = queue_len(&queue) + shared.rows.lock().unwrap().len() as u64;
-        *state.lock().unwrap() = State { enabled: true, queued, last_upload, nearly_full: nearly_full(), error: err };
+        *state.lock().unwrap() = State { enabled: true, queued, last_upload, nearly_full, error: err };
     }
 }
 
@@ -690,26 +615,16 @@ mod tests {
         let p = parse_config("url=https://playscope.example.com/api/ingest\ntoken=ps_abc\n").unwrap();
         assert_eq!((p.secure, p.host.as_str(), p.port, p.path.as_str()), (true, "playscope.example.com", 443, "/api/ingest"));
         assert_eq!(write_target(&p), "/api/ingest?precision=s");
-        for host in ["127.0.0.1", "127.42.0.1", "localhost", "LOCALHOST"] {
-            assert!(parse_config(&format!("url=http://{host}:8086\norg=a\nbucket=b\ntoken=t\n")).is_some(), "{host}");
+        // Over HTTP too: the database, as 0.16.0 and earlier connected, and the dashboard.
+        for host in ["127.0.0.1", "localhost", "192.168.1.10", "server"] {
+            let c = parse_config(&format!("url=http://{host}:8086\norg=a\nbucket=b\ntoken=t\n")).unwrap();
+            assert_eq!((c.secure, c.host.as_str(), c.port), (false, host, 8086));
+            let c = parse_config(&format!("url=http://{host}:3060/api/ingest\ntoken=t\n")).unwrap();
+            assert_eq!((c.secure, c.port, write_target(&c).as_str()), (false, 3060, "/api/ingest?precision=s"));
         }
-        for host in ["192.168.1.10", "server", "127.0.0.1.example"] {
-            assert!(parse_config(&format!("url=http://{host}:8086\norg=a\nbucket=b\ntoken=t\n")).is_none(), "{host}");
-        }
-        // Saved before HTTPS was required: known, so its rows can wait, but never a place to send them.
-        let old = parse_destination("url=http://192.168.1.10:8086\norg=a\nbucket=b\ntoken=t\n").unwrap();
-        assert!(old.remote_http() && !c.remote_http() && !p.remote_http());
-        assert_eq!(test_connection(&old), Err(REMOTE_HTTP_ERROR.into()));
         assert!(parse_config("url=http://x:1\norg=a\nbucket=b\ntoken=t\nenabled=false").is_none());
         assert!(parse_config("url=ftp://x:1\norg=a\nbucket=b\ntoken=t").is_none());
         assert!(parse_config("org=a").is_none());
-    }
-
-    #[test]
-    fn plaintext_post_never_reaches_a_remote_address() {
-        let config = Config { secure: false, host: "192.0.2.1".into(), port: 8086, path: String::new(),
-            org: "home".into(), bucket: "hopwatch".into(), token: "secret".into(), pc: "PC".into() };
-        assert_eq!(post(&config, "telemetry"), Err((Failure::Settings, REMOTE_HTTP_ERROR.into())));
     }
 
     #[test]
@@ -847,62 +762,6 @@ mod tests {
         flush_queue(&shared, &queue, |body| { assert_eq!(body, rows.trim_end()); Ok(()) }).unwrap();
         assert!(!queue.exists());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// Answers every upload with `code` and hands over the bodies.
-    fn server(code: u16) -> (u16, std::sync::mpsc::Receiver<String>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let (mut request, mut chunk) = (String::new(), [0u8; 4096]);
-            let body = loop {
-                let n = stream.read(&mut chunk).unwrap();
-                request += std::str::from_utf8(&chunk[..n]).unwrap();
-                let Some((headers, body)) = request.split_once("\r\n\r\n") else { assert!(n > 0); continue };
-                let length: usize = headers.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
-                if body.len() >= length { break body.to_string() }
-            };
-            write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            if tx.send(body).is_err() { break }
-        });
-        (port, rx)
-    }
-
-    #[test]
-    fn rows_for_an_old_http_address_wait_for_the_https_one_that_replaces_it() {
-        let dir = temp_dir("held");
-        let ini = dir.join("push.ini");
-        // What 0.16.0 left behind: rows for another server, and some this one hadn't taken yet.
-        for (queue, target, row) in [("push-queue", "http://192.0.2.9:8086/api/v2/write?org=home&bucket=friend&precision=s", "m,pc=Den x=9 9"),
-                                     ("push-queue-1", "http://192.0.2.1:8086/api/v2/write?org=home&bucket=hopwatch&precision=s", "m,pc=Den x=1 1")] {
-            std::fs::write(dir.join(format!("{queue}.target")), target).unwrap();
-            std::fs::write(dir.join(format!("{queue}.lp")), format!("{row}\n")).unwrap();
-        }
-        save_config(&ini, "url=http://192.0.2.1:8086\norg=home\nbucket=hopwatch\ntoken=t\npc=Den\n");
-        let p = Pusher::start(dir.clone(), |_| {});
-        let wait = |good: &dyn Fn(&State) -> bool| (0..100).any(|_| { std::thread::sleep(Duration::from_millis(100)); good(&p.state.lock().unwrap()) });
-        p.send(Some("m x=2 2".into()));
-        assert!(wait(&|s| s.held() && s.queued == 2 && s.enabled && s.last_upload.is_none()));
-        assert_eq!(std::fs::read_to_string(dir.join("push-queue-1.lp")).unwrap(), "m,pc=Den x=1 1\nm,pc=Den x=2 2\n");
-
-        // An address that turns out not to work gets none of them.
-        let (refuses, refused) = server(401);
-        save_config(&ini, &format!("url=http://127.0.0.1:{refuses}\norg=home\nbucket=hopwatch\ntoken=t\npc=Den\n"));
-        assert!(wait(&|s| s.refused()));
-        assert!(refused.try_iter().all(|body| body.starts_with("playscope_connection_check")));
-        assert_eq!(std::fs::read_to_string(dir.join("push-queue-1.lp")).unwrap().lines().count(), 2);
-
-        // The one that works gets them all, and nothing meant for the other server.
-        let (accepts, sent) = server(204);
-        save_config(&ini, &format!("url=http://127.0.0.1:{accepts}/api/ingest\ntoken=new\npc=Den\n"));
-        assert!(wait(&|s| s.error.is_empty() && s.queued == 0 && s.last_upload.is_some()));
-        let sent: Vec<_> = sent.try_iter().filter(|body| !body.starts_with("playscope_connection_check")).collect();
-        assert_eq!(sent, ["m,pc=Den x=1 1\nm,pc=Den x=2 2"]);
-        assert!(!dir.join("push-queue-1.lp").exists());
-        assert_eq!(std::fs::read_to_string(dir.join("push-queue.lp")).unwrap(), "m,pc=Den x=9 9\n");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

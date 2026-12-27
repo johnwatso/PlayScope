@@ -204,6 +204,7 @@ sh < install.sh | tee "$work/output"
 address=$(sed -n 's/^PlayScope is ready. Open //p' "$work/output")
 case $address in *localhost*|*127.0.0.1*) echo "It printed no network address: $address" >&2; exit 1;; esac
 grep -q PlayScope <<<"$(curl -fsS "$address")"
+test "$(installed port influxdb 8086)" = 127.0.0.1:8086 # a new database is private to the server
 before=$(curl -fsS "$address/api/connect")
 
 # A legacy mutable image override is rejected before replacing Compose or restarting the dashboard.
@@ -231,6 +232,7 @@ PLAYSCOPE_DIR="$work/elsewhere" sh < install.sh | tee "$work/output"
 grep -q "Open ${address%:*}:3061" "$work/output"
 test ! -e "$work/elsewhere"
 ls "$folder"/backups/update-*/influx/*.manifest "$folder"/backups/update-*/.env # it was backed up first
+test "$(cat "$folder/.env")" = WEB_PORT=3061 # and stays private
 python3 - "$folder"/backups/update-*/playscope.sqlite3 <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
@@ -264,8 +266,10 @@ test "$(ls "$work/custom")" = "$(printf 'compose.yaml\ndb')"
 # It updates a real 0.6.0, set up by that version's guide with automatic updates off, and keeps everything.
 folder="$work/old"
 mkdir "$folder"
-cp scripts/playscope-0.6.0/compose.yaml "$folder/compose.yaml" # as it was released
-sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' \
+# With the database open to the network, as versions up to 0.16.0 had it for gaming PCs to upload to.
+sed 's/{INFLUX_BIND_ADDRESS:-127.0.0.1}/{INFLUX_BIND_ADDRESS:-0.0.0.0}/' scripts/playscope-0.6.0/compose.yaml > "$folder/compose.yaml"
+grep -q 'INFLUX_BIND_ADDRESS:-0.0.0.0' "$folder/compose.yaml"
+sed -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' -e 's/dashboard:latest/dashboard:0.6.0/' -e '/^INFLUX_BIND_ADDRESS=/d' \
   -e 's/^INFLUX_ADMIN_PASSWORD=.*/INFLUX_ADMIN_PASSWORD=old-password/' -e 's/^INFLUX_ADMIN_TOKEN=.*/INFLUX_ADMIN_TOKEN=old-token/' scripts/playscope-0.6.0/env.example > "$folder/.env"
 # Let the historical .env select 0.6.0 instead of inheriting the candidate digest.
 (cd "$folder" && unset PLAYSCOPE_IMAGE && docker compose up -d &&
@@ -287,5 +291,7 @@ PY
 grep -q '"Old"' <<<"$(curl -fsS http://127.0.0.1:3060/api/matches)"
 test -z "$(installed ps -q updater)"
 test "$(installed exec -T influxdb cat /secrets/password)" = old-password
+test "$(grep -c '^INFLUX_BIND_ADDRESS=0.0.0.0$' "$folder/.env")" = 1 # PCs that upload to the database carry on
+grep -q '^0.0.0.0:8086$' <<<"$(installed port influxdb 8086)"
 ls "$folder"/backups/update-*/influx/*.manifest
 echo "Docker setup works, updates itself and installs with one command."

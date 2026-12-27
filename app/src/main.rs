@@ -1163,7 +1163,6 @@ fn link(wanted: bool, push: &push::State, heartbeat: bool) -> ui::Link {
         (false, ..) => (Tone::Quiet, "Saved on this PC only", ""),
         // Turned on, and the uploader hasn't tried yet.
         (true, false, _) => (Tone::Warn, "Connecting to the dashboard…", ""),
-        _ if push.held() => (Tone::Bad, "Dashboard needs HTTPS", "See Settings"),
         _ if push.nearly_full => (Tone::Bad, "Upload queue almost full", "See Settings"),
         _ if push.error.starts_with("Cannot ") => (Tone::Bad, "Check upload storage", "See Settings"),
         (_, _, true) if !heartbeat => (Tone::Warn, "No dashboard reply", "Uploads configured"),
@@ -1880,7 +1879,7 @@ fn start_heartbeat() {
         let form = read_settings()?;
         // The server being played on, only while neither the provider lists nor an earlier answer place it.
         let server = STATUS.get().and_then(|s| s.lock().unwrap().server.map(|(ip, ..)| ip)).filter(|ip| regions::lookup(*ip).is_none());
-        Some((form.dashboard_url()?, form.saved_config().ok()?.pc, server))
+        Some((form.dashboard_url()?, form.config().ok()?.pc, server))
     }, || {
         let push = PUSH.get()?.state.lock().ok()?;
         push.enabled.then_some((push.queued, push.last_upload))
