@@ -44,7 +44,8 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ### 🐛 Bug fixes
 
-- **Copy invite link** and copying a recording's summary work when the dashboard is opened over HTTP.
+- The dashboard's upload token list fits the screen when tokens have long names. On phones, **Revoke** ran off the edge and couldn't be tapped.
+- On the dashboard, **Copy invite link** and copying a recording's summary work when the dashboard is opened over HTTP.
 - The Windows app looks for 3DMark results in redirected Documents folders and retries files it couldn’t read or queue. It rechecks saved scores once after updating.
 - The Windows app shows missing FPS support on first launch. **Check connection** opens Settings when uploads fail.
 - Changing the Windows app’s archive switch no longer saves other edits. New or shorter local deletion rules require confirmation. Automatic updates wait for unsaved archive edits.

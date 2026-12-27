@@ -169,6 +169,18 @@ test('the Connect link carries scoped proxy settings', () => {
   assert.ok(run(`connectLink(${c}, "http://nas:3060")`).endsWith('&dashboard=http%3A%2F%2Fnas%3A3060'));
 });
 
+test('upload tokens become labelled groups on small screens, like other tables', () => {
+  const html = run(`tokenListHtml([{ id: "a", label: "Alex’s <PC>", pc: "", last_used_at: null, revoked_at: null }, { id: "b", label: "Old", pc: "Old PC", last_used_at: null, revoked_at: 5 }])`);
+  assert.ok(html.startsWith('<div class="table in-panel') && html.endsWith('</table></div>'));
+  for (const name of ['Label', 'PC pin', 'Last used', 'Status']) {
+    assert.ok(html.includes(`<th class="l">${name}</th>`), name);
+    assert.equal(html.split(`<td class="l" data-label="${name}">`).length - 1, 2, name);
+  }
+  assert.ok(html.includes('Alex’s &lt;PC&gt;'));
+  assert.equal(html.split('token-revoke').length - 1, 1); // none for a revoked token
+  assert.ok(html.includes('<td></td></tr>')); // which leaves no gap in its group
+});
+
 test('copying works when the dashboard is opened over HTTP, where browsers have no clipboard API', async () => {
   const log = [], button = { focus: () => log.push('focus') };
   const box = { style: {}, setAttribute() {}, select: () => log.push(`select ${box.value}`), remove: () => log.push('remove') };

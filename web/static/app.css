@@ -312,6 +312,9 @@ tbody tr:first-child td { border-top: 0; }
 .l { text-align: left; }
 td .sub { display: block; color: var(--muted); font-size: var(--xs); }
 tr[data-href] { cursor: pointer; }
+/* A table of named things inside a panel: no second box around it, and long names wrap. */
+.table.in-panel { background: none; border: 0; border-radius: 0; overflow: visible; box-shadow: none; }
+.table.in-panel td:nth-child(-n+2) { white-space: normal; overflow-wrap: anywhere; }
 tr[data-href]:hover td { background: var(--raised); }
 .sortbar { display: none; }
 .more { margin-top: 10px; }
@@ -392,6 +395,9 @@ h1 .game-label { vertical-align: middle; }
   .table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--xs); }
   .table td:first-child { grid-column: 1 / -1; font-size: var(--md); }
   .table td:first-child::before { display: none; }
+  .table.in-panel tr { padding: 14px 0; margin: 0; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+  .table.in-panel tr:first-child { border-top: 0; }
+  .table.in-panel td:empty { display: none; }
   tr[data-href]:hover td { background: none; }
 }
 

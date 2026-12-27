@@ -72,7 +72,7 @@ function mountFinalsSettings() {
   };
 }
 const tokenListHtml = (tokens) => tokens.length
-  ? `<table class="mt-2"><thead><tr><th class="l">Label</th><th class="l">PC pin</th><th class="l">Last used</th><th class="l">Status</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr><td class="l">${esc(t.label)}</td><td class="l">${esc(t.pc || "Any")}</td><td class="l">${t.last_used_at ? when(t.last_used_at) : "Never"}</td><td class="l">${t.revoked_at ? "Revoked" : "Active"}</td><td>${t.revoked_at ? "" : `<button type="button" class="btn btn-danger token-revoke" data-id="${esc(t.id)}" data-label="${esc(t.label)}">Revoke</button>`}</td></tr>`).join("")}</tbody></table>`
+  ? `<div class="table in-panel mt-2"><table><thead><tr><th class="l">Label</th><th class="l">PC pin</th><th class="l">Last used</th><th class="l">Status</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr><td class="l" data-label="Label">${esc(t.label)}</td><td class="l" data-label="PC pin">${esc(t.pc || "Any")}</td><td class="l" data-label="Last used">${t.last_used_at ? when(t.last_used_at) : "Never"}</td><td class="l" data-label="Status">${t.revoked_at ? "Revoked" : "Active"}</td><td>${t.revoked_at ? "" : `<button type="button" class="btn btn-danger token-revoke" data-id="${esc(t.id)}" data-label="${esc(t.label)}">Revoke</button>`}</td></tr>`).join("")}</tbody></table></div>`
   : `<p class="muted small">No per-PC tokens created yet.</p>`;
 const tokensPanel = (tokens) => `<p>Create per-PC or friend upload tokens for the dashboard’s proxied ingest endpoint (<code>${esc(location.origin)}/api/ingest</code>). Optionally pin a token to one PC name, and revoke it at any time without affecting other PCs.</p>
   <form id="token-form" class="finals-form mb-2">
