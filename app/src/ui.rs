@@ -387,7 +387,7 @@ fn overview_xml(bold: &str) -> String {
         <VBox Spacing="10">
           <Label Text="Where should your history go?" TextSize="18" {bold}/>
           <Label Text="This PC keeps 7 days. A dashboard keeps your full history across PCs." TextSize="14" Wrap="true"/>
-          <Label Text="To connect an existing dashboard, open it on this PC and choose PCs → Connect this PC." TextSize="13" Class="muted" Wrap="true"/>
+          <Label Text="To connect an existing dashboard, open it on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="13" Class="muted" Wrap="true"/>
           <HBox Spacing="8">
             <Button Text="Open setup guide" OnClicked="dashboard.open"/>
             <Button Text="Use this PC only" OnClicked="setup.skip"/>
@@ -682,7 +682,7 @@ fn settings_xml(bold: &str) -> String {
         r##"
           <Expander Name="details" Title="Connection details" Expanded="false">
             <VBox Spacing="8" Slot.Padding="8,8,8,8">
-              <Label Text="To fill these in by itself, open your dashboard in a browser on this PC, go to PCs and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
+              <Label Text="To fill these in by itself, open your dashboard’s HTTPS address in a browser on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
               <Label Text="Upload address (HTTPS for another computer)" TextSize="12"/>
               <TextInput Name="url" Placeholder="https://playscope.example.com/api/ingest" MaxLength="256" Height="34"/>
               <HBox Spacing="8">

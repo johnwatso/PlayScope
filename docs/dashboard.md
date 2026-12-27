@@ -208,6 +208,18 @@ curl -fsSL https://github.com/johnwatso/PlayScope/releases/latest/download/insta
 - **The install command backs up first.** It copies the running InfluxDB database, a snapshot of `playscope.sqlite3` when present, `compose.yaml` and `.env` to a new folder in `backups`, beside `compose.yaml`. The copies contain passwords and tokens. It never removes old ones, so delete those you don't need.
 - **InfluxDB** is never updated automatically. It stays on 2.7 and gets its fixes when you rerun the install command. Back up before changing it, and don't move to 3.
 
+### Upgrading from 0.16.0 or earlier
+
+Those versions had gaming PCs upload to the database at `http://YOUR_SERVER_IP:8086`. The Windows app now sends recordings to another computer only over HTTPS, so each PC needs connecting once more:
+
+1. Put an HTTPS reverse proxy in front of the dashboard, with a certificate Windows trusts. In `.env`, set `PUBLIC_PROXY=true` and `DASHBOARD_PASSWORD` ([more about access](#access-and-privacy)).
+2. Remove `PLAYSCOPE_IMAGE` from `.env` if it names a tag such as `:latest`, then run the [install command](#installing) again.
+3. On each gaming PC, open the dashboard's HTTPS address, go to **Settings → Upload tokens** and create a token pinned to the name the PC already has. Choose **Connect this PC**, then **Save** in the Windows app.
+
+If the dashboard runs on the gaming PC itself, you don't need HTTPS. Open `http://localhost:3060` there and do step 3.
+
+Until then the Windows app keeps recording and shows **Dashboard needs HTTPS**. It holds up to 50 MB of uploads for the old address and sends them to the first address that works after it. Beyond that, new uploads are dropped, and the [CSV files](windows-app.md#files) on the PC go back seven days.
+
 ### A setup of your own
 
 If you changed where the database is kept, the install command stops without changing anything, because the standard `compose.yaml` would start an empty database. Update only the dashboard instead. In your `compose.yaml`, use the complete `web_image` reference from that release's signed `container-release.env`:
@@ -252,6 +264,7 @@ Keep the backup and your `.env` somewhere safe. When restoring to a fresh dashbo
 
 - **Empty or showing an error:** run `docker compose logs web influxdb secrets tokens`, and check that a new match has been uploaded. An empty dashboard is normal until you connect a PC and play.
 - **Port already in use:** change `WEB_PORT` in `.env`.
+- **PC says "Dashboard needs HTTPS":** it was connected before 0.17. See [Upgrading from 0.16.0 or earlier](#upgrading-from-0160-or-earlier).
 - **PC can't connect:** allow the dashboard's port (3060 by default) through the server's firewall and check that its upload token is active.
 
 ## Without the image registry
