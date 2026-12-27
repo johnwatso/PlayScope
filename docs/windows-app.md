@@ -182,18 +182,27 @@ Copying never happens during an online match, so it can't affect ping or frame r
 - In menus, lobbies and between matches, it copies.
 - For games whose matches PlayScope can't see, such as games set to play sessions or added from other stores, it waits until the game closes. Choose **Transfer anyway** under **Games whose matches PlayScope can't see** to copy while they run.
 - **Wait while any game is running** waits for every game, matches or not.
-- **Speed limit** caps copying in megabytes a second. 0 is no limit.
+- **Speed limit** caps copying, and reading copies back to check them, in megabytes a second. 0 is no limit.
 - Copying runs at Windows' lowest disk and processor priority.
 
-A recording is copied once its program has finished it: it must have stopped changing for a minute and not be open for writing. If the share can't be reached, PlayScope tries again every minute and the page says **Waiting for network share**. What is waiting is kept in `recordings-queue.txt`, so a restart of PlayScope or the PC carries on where it stopped.
+A recording is copied once its program has finished it: it must have stopped changing for a minute and not be open for writing. If the share can't be reached, PlayScope tries again every minute and the page says **Waiting for network share**. If the share is full, it says **Network share is full** and carries on within a minute of there being room. Neither counts as a failed try. What is waiting is kept in `recordings-queue.txt`, so a restart of PlayScope or the PC carries on where it stopped.
+
+If a program saves a new video over one already archived, the new one is archived as well, and the first copy on the share is left alone.
 
 ### Checking and deleting
 
-Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry transfers** tries again.
+Each recording is copied to a temporary file on the share, ending in `.playscope-partial`, and compared with the original byte for byte. Only then is it given its name. A match stops the check too, and it carries on from there afterwards, or from the start if PlayScope was restarted or the temporary file has changed. A copy that doesn't match is copied again, up to five times, then listed as failed; **Retry transfers** tries again.
 
-With **Delete it from this PC** under **After a recording is archived**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy is still on the share at the same size. If the copy is missing, the original is kept and the page says so. The original is deleted for good, not moved to the Recycle Bin.
+With **Delete it from this PC** under **After a recording is archived**, the original is deleted after **Keep it on this PC for** days, 0 for straight away. It is deleted only if it hasn't changed since it was copied and its copy on the share still matches it byte for byte.
 
-The page shows what it is doing, such as **Transferring recordings** with the speed, **Verifying recording**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. Select a transfer to read the full entry, including the path and outcome. **Open share** opens the share in File Explorer.
+Otherwise the original is kept and the page says why:
+
+- If it couldn't be checked, for example because a video player has it open, PlayScope checks it again after 10 minutes, then an hour, then every 6 hours.
+- If its copy on the share is missing or different, nothing more happens until you choose **Retry transfers**, which copies it to the share again. That includes copies you deleted from the share yourself. A copy that is different is left alone, and the new one gets another name.
+
+The original is deleted for good, not moved to the Recycle Bin.
+
+The page shows what it is doing, such as **Transferring recordings** with the speed and time left, **Verifying recording**, **Checking before deleting**, **Waiting for online match to finish** or **All recordings archived**, how many recordings are waiting and their size, how many have been archived, the space freed on this PC, and the recent transfers. Select a transfer to read the full entry, including the path and outcome. **Open share** opens the share in File Explorer.
 
 PlayScope only reads the recording files. It doesn't connect to the recording program or the game.
 

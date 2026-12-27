@@ -549,10 +549,12 @@ pub struct Item {
     /// Bytes in the temporary file when last saved.
     pub copied: u64,
     pub attempts: u32,
-    /// Not before this unix second.
+    /// Not before this unix second. For an archived recording with an error, 0 means only Retry can help.
     pub retry_at: i64,
     pub archived_at: i64,
     pub error: String,
+    /// When the original was deleted from this PC. 0 while it is still there.
+    pub deleted_at: i64,
 }
 
 fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r") }
@@ -568,20 +570,28 @@ fn unesc(s: &str) -> String {
 
 impl Item {
     pub fn new(source: PathBuf, size: u64, modified: i64, created: i64, now: i64) -> Self {
-        Item { stage: Stage::Waiting, source, size, modified, created, found: now, name: PathBuf::new(), copied: 0, attempts: 0, retry_at: 0, archived_at: 0, error: String::new() }
+        Item { stage: Stage::Waiting, source, size, modified, created, found: now, name: PathBuf::new(), copied: 0, attempts: 0, retry_at: 0, archived_at: 0, error: String::new(), deleted_at: 0 }
     }
     fn line(&self) -> String {
         [self.stage.name().to_string(), esc(&self.source.to_string_lossy()), self.size.to_string(), self.modified.to_string(), self.created.to_string(),
          self.found.to_string(), esc(&self.name.to_string_lossy()), self.copied.to_string(), self.attempts.to_string(), self.retry_at.to_string(),
-         self.archived_at.to_string(), esc(&self.error)].join("\t")
+         self.archived_at.to_string(), esc(&self.error), self.deleted_at.to_string()].join("\t")
     }
     fn parse(line: &str) -> Option<Self> {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 12 { return None }
         let n = |i: usize| f[i].parse::<i64>().ok();
-        Some(Item { stage: Stage::parse(f[0])?, source: PathBuf::from(unesc(f[1])), size: f[2].parse().ok()?, modified: n(3)?, created: n(4)?, found: n(5)?,
-            name: PathBuf::from(unesc(f[6])), copied: f[7].parse().ok()?, attempts: f[8].parse().ok()?, retry_at: n(9)?, archived_at: n(10)?, error: unesc(f[11]) })
+        // Queues saved by 0.16.0 and earlier don't say when an original was deleted.
+        let (stage, archived_at) = (Stage::parse(f[0])?, n(10)?);
+        let deleted_at = f.get(12).and_then(|t| t.parse().ok()).unwrap_or(if stage == Stage::Deleted { archived_at } else { 0 });
+        Some(Item { stage, source: PathBuf::from(unesc(f[1])), size: f[2].parse().ok()?, modified: n(3)?, created: n(4)?, found: n(5)?,
+            name: PathBuf::from(unesc(f[6])), copied: f[7].parse().ok()?, attempts: f[8].parse().ok()?, retry_at: n(9)?, archived_at, error: unesc(f[11]), deleted_at })
     }
+    /// When the last thing happened to it: archived, or deleted from this PC.
+    pub fn done_at(&self) -> i64 { self.archived_at.max(self.deleted_at) }
+    /// The file at its path is still the recording that was found. Some disks keep local time, so every file on them
+    /// seems to move by exactly an hour when the clocks change.
+    fn is_same(&self, size: u64, modified: i64) -> bool { self.size == size && matches!((self.modified - modified).abs(), 0 | 3600) }
     /// The temporary file on the share, unique to this recording.
     pub fn partial(&self, root: &Path) -> PathBuf {
         let hash = self.source.to_string_lossy().to_lowercase().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
@@ -608,6 +618,8 @@ impl Item {
 /// Every recording found, waiting, copied or deleted, saved after every change so a restart carries on.
 pub struct Queue {
     pub items: Vec<Item>,
+    /// Recordings archived, and bytes freed on this PC, by those no longer listed in `items`.
+    past: (usize, u64),
     path: PathBuf,
     /// Runs the save. The app uses it to write as itself while it works on the share as the signed-in user.
     pub save_with: fn(&mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()>,
@@ -616,15 +628,19 @@ pub struct Queue {
 fn plain(save: &mut dyn FnMut() -> std::io::Result<()>) -> std::io::Result<()> { save() }
 
 pub const QUEUE_HEADER: &str = "# PlayScope Recording Manager queue v1";
+/// Starts with # so versions that don't know it skip it.
+const TOTALS: &str = "# totals\t";
 
 impl Queue {
     pub fn load(path: &Path) -> Queue {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        Queue { items: text.lines().filter(|l| !l.starts_with('#')).filter_map(Item::parse).collect(), path: path.to_path_buf(), save_with: plain }
+        let past = text.lines().find_map(|l| l.strip_prefix(TOTALS)?.split_once('\t'))
+            .and_then(|(n, bytes)| Some((n.trim().parse().ok()?, bytes.trim().parse().ok()?))).unwrap_or_default();
+        Queue { past, items: text.lines().filter(|l| !l.starts_with('#')).filter_map(Item::parse).collect(), path: path.to_path_buf(), save_with: plain }
     }
     pub fn save(&self) -> std::io::Result<()> {
         let temp = self.path.with_extension("tmp");
-        let mut text = format!("{QUEUE_HEADER}\n");
+        let mut text = format!("{QUEUE_HEADER}\n{TOTALS}{}\t{}\n", self.past.0, self.past.1);
         for i in &self.items { text += &i.line(); text.push('\n') }
         (self.save_with)(&mut || {
             let mut f = std::fs::File::create(&temp)?;
@@ -637,18 +653,42 @@ impl Queue {
     pub fn pending(&self) -> (usize, u64) {
         self.items.iter().filter(|i| i.stage.pending()).fold((0, 0), |(n, b), i| (n + 1, b + i.size - i.copied.min(i.size)))
     }
-    pub fn reclaimed(&self) -> u64 { self.items.iter().filter(|i| i.stage == Stage::Deleted).map(|i| i.size).sum() }
-    /// Failed recordings start again.
+    /// How many recordings have ever been archived, and how much deleting them has freed on this PC.
+    pub fn archived(&self) -> usize { self.past.0 + self.items.iter().filter(|i| matches!(i.stage, Stage::Archived | Stage::Deleted)).count() }
+    pub fn reclaimed(&self) -> u64 { self.past.1 + self.items.iter().filter(|i| i.stage == Stage::Deleted).map(|i| i.size).sum::<u64>() }
+    /// Archived recordings kept on this PC past their time because of a problem.
+    pub fn kept(&self) -> impl Iterator<Item = &Item> { self.items.iter().filter(|i| i.stage == Stage::Archived && !i.error.is_empty()) }
+
+    /// Failed recordings start again. So do archived ones whose copy on the share is missing or different: they are
+    /// copied again. One that only couldn't be checked is checked again now.
     pub fn retry_failed(&mut self) -> usize {
         let mut n = 0;
-        for i in self.items.iter_mut().filter(|i| i.stage == Stage::Failed) { i.stage = Stage::Waiting; i.attempts = 0; i.retry_at = 0; i.error.clear(); n += 1 }
+        for i in self.items.iter_mut().filter(|i| i.stage == Stage::Failed || i.stage == Stage::Archived && !i.error.is_empty()) {
+            n += 1;
+            if i.stage == Stage::Archived && i.retry_at > 0 { i.retry_at = 1; continue }
+            if i.stage == Stage::Archived { i.copied = 0 }
+            (i.stage, i.attempts, i.retry_at) = (Stage::Waiting, 0, 0);
+            i.error.clear();
+        }
         n
     }
+
+    /// Takes out the items `keep` turns down, and counts the archived ones towards the totals.
+    fn forget(&mut self, keep: impl Fn(&Item) -> bool) {
+        let past = &mut self.past;
+        self.items.retain(|i| {
+            if keep(i) { return true }
+            if matches!(i.stage, Stage::Archived | Stage::Deleted) { past.0 += 1 }
+            if i.stage == Stage::Deleted { past.1 += i.size }
+            false
+        });
+    }
+
     /// Forgets what is done with and can't come back: deleted recordings after 30 days, and archived ones whose
     /// original is gone. Archived recordings still on this PC stay, so they aren't found again.
     pub fn prune(&mut self, now: i64, exists: impl Fn(&Path) -> bool) {
-        self.items.retain(|i| match i.stage {
-            Stage::Deleted => now - i.archived_at < 30 * 86400,
+        self.forget(|i| match i.stage {
+            Stage::Deleted => now - i.done_at() < 30 * 86400,
             Stage::Archived => exists(&i.source) || now - i.archived_at < 30 * 86400,
             _ => true,
         });
@@ -667,6 +707,8 @@ pub trait Host {
     fn sent(&mut self, item: &Item, done: u64, bytes: u64);
     /// While its copy is compared with it: how much has been checked.
     fn checking(&mut self, _item: &Item, _done: u64) {}
+    /// After each piece read back from the share: sleeps to keep under a bandwidth limit.
+    fn throttle(&mut self, _bytes: u64) {}
     fn now(&self) -> i64;
 }
 
@@ -678,6 +720,8 @@ pub enum Outcome {
     Paused,
     /// The share can't be reached. Nothing was lost.
     NoShare(String),
+    /// The share has no room left. Everything waits as it is until it has.
+    Full(String),
     /// One step done: copied, checked or archived. There may be more.
     Progress,
     /// Waits for what it is to be named by.
@@ -735,6 +779,11 @@ pub fn test_share(destination: &str) -> Result<(), String> {
     match result { Ok(b) if b == b"PlayScope can write here" => Ok(()), Ok(_) => Err("The share didn't give back what was written to it.".into()), Err(e) => Err(e) }
 }
 
+/// The disk or the user's quota on it is full. Windows' own numbers, and Linux's for the tests.
+fn is_full(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(112) | Some(39) | Some(1295)) || !cfg!(windows) && e.raw_os_error() == Some(28)
+}
+
 pub fn share_error(destination: &str, e: &std::io::Error) -> String {
     let dest = destination.trim();
     let drive = path_kind(dest) == Some(PathKind::Drive) && dest.as_bytes().get(1) == Some(&b':');
@@ -745,17 +794,19 @@ pub fn share_error(destination: &str, e: &std::io::Error) -> String {
             format!("{dest} can't be found. Check that the drive is connected in File Explorer, or use the share's network address instead, such as \\\\NAS\\Gameplay."),
         (std::io::ErrorKind::NotFound, _) | (_, Some(3)) | (_, Some(53)) | (_, Some(67)) =>
             format!("{dest} can't be found. Check that the NAS is on and the share's name is right."),
-        (_, Some(112)) | (_, Some(39)) | (_, Some(28)) => format!("{dest} is full."),
+        _ if is_full(e) => format!("{dest} is full."),
         _ => format!("Can't use {dest}: {e}"),
     }
 }
 
-/// Whether the open copy holds the same bytes as the open original.
-fn same_open_contents(fa: &mut std::fs::File, fb: &mut std::fs::File, uncached: bool, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
+/// Whether the open copy holds the same bytes as the open original. Starts at `done`, a whole number of pieces, and
+/// leaves it at how far it got, so a check stopped by a match can carry on.
+fn same_open_contents(fa: &mut std::fs::File, fb: &mut std::fs::File, uncached: bool, host: &mut dyn Host, show: Option<&Item>, done: &mut u64) -> std::io::Result<Option<bool>> {
     if fa.metadata()?.len() != fb.metadata()?.len() { return Ok(Some(false)) }
     let mut ba = vec![0u8; PIECE];
     let mut aligned = Aligned::new(PIECE);
-    let mut done = 0u64;
+    fa.seek(SeekFrom::Start(*done))?;
+    fb.seek(SeekFrom::Start(*done))?;
     loop {
         if !host.allowed() { return Ok(None) }
         let n = read_full(fa, &mut ba)?;
@@ -764,17 +815,18 @@ fn same_open_contents(fa: &mut std::fs::File, fb: &mut std::fs::File, uncached: 
         if n != m || ba[..n] != bb[..m] { return Ok(Some(false)) }
         // A piece shorter than asked for is the end: nothing more is read from where an uncached read can't start.
         if n < PIECE { return Ok(Some(true)) }
-        done += n as u64;
-        if let Some(i) = show { host.checking(i, done) }
+        *done += n as u64;
+        host.throttle(n as u64);
+        if let Some(i) = show { host.checking(i, *done) }
     }
 }
 
 /// Whether `b`, the copy, holds the same bytes as `a`. The copy is read back from the share itself: on Windows it is
 /// opened past Windows' file cache, which would otherwise answer from what this PC wrote.
-fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>) -> std::io::Result<Option<bool>> {
+fn same_contents(a: &Path, b: &Path, host: &mut dyn Host, show: Option<&Item>, done: &mut u64) -> std::io::Result<Option<bool>> {
     let mut fa = std::fs::File::open(a)?;
     let (mut fb, uncached) = open_uncached(b)?;
-    same_open_contents(&mut fa, &mut fb, uncached, host, show)
+    same_open_contents(&mut fa, &mut fb, uncached, host, show, done)
 }
 
 /// Opens an original for its final check. On Windows no writer can change it, but this handle still permits PlayScope
@@ -923,7 +975,7 @@ fn place(partial: &Path, target: &Path, host: &mut dyn Host) -> std::io::Result<
     for n in 1..1000 {
         let candidate = if n == 1 { target.to_path_buf() } else { target.with_file_name(format!("{stem} ({n}).{ext}")) };
         if candidate.exists() {
-            match same_contents(partial, &candidate, host, None)? {
+            match same_contents(partial, &candidate, host, None, &mut 0)? {
                 None => return Ok(None),
                 Some(true) => { std::fs::remove_file(partial)?; return Ok(Some(candidate)) }
                 Some(false) => continue,
@@ -945,13 +997,15 @@ pub struct Engine {
     pub queue: Queue,
     /// Files seen changing: size and last written, and since when they have stayed so.
     seen: HashMap<PathBuf, (u64, i64, i64)>,
+    /// A check a match stopped: the temporary file, its size and last written then, and how much of it matched.
+    checked: Option<(PathBuf, (u64, i64), u64)>,
 }
 
 /// A file must stay the same this long, and be closed by its recorder, before it is copied.
 pub const SETTLE: i64 = 60;
 
 impl Engine {
-    pub fn new(queue: Queue) -> Self { Engine { queue, seen: HashMap::new() } }
+    pub fn new(queue: Queue) -> Self { Engine { queue, seen: HashMap::new(), checked: None } }
 
     /// Looks for new recordings in the sources. Cheap: it lists folders, and reads no files.
     pub fn scan(&mut self, settings: &Settings, now: i64) {
@@ -967,16 +1021,20 @@ impl Engine {
             still_there.insert(path.clone());
             let Some((size, modified, created)) = stat(&path) else { continue };
             if let Some(item) = self.queue.items.iter_mut().find(|i| i.source == path) {
-                if item.size == size && item.modified == modified { continue }
-                // Recorded over, or added to, since it was found. It waits until it settles again.
-                if !matches!(item.stage, Stage::Waiting | Stage::Failed) || item.copied > 0 { continue }
-                self.queue.items.retain(|i| i.source != path);
-                changed = true;
+                if item.is_same(size, modified) { continue }
+                // Recorded over, or added to, since it was found. It waits until it settles again. One already archived
+                // stays listed until then, and is a new recording after that.
+                if !matches!(item.stage, Stage::Archived | Stage::Deleted) {
+                    if !matches!(item.stage, Stage::Waiting | Stage::Failed) || item.copied > 0 { continue }
+                    self.queue.items.retain(|i| i.source != path);
+                    changed = true;
+                }
             }
             let entry = self.seen.entry(path.clone()).or_insert((size, modified, now));
             if (entry.0, entry.1) != (size, modified) { *entry = (size, modified, now); continue }
             if now - entry.2 < SETTLE || now - modified < SETTLE / 2 || size == 0 || !not_in_use(&path) { continue }
             self.seen.remove(&path);
+            self.queue.forget(|i| i.source != path);
             self.queue.items.push(Item::new(path, size, modified, created, now));
             changed = true;
         }
@@ -1020,6 +1078,26 @@ impl Engine {
         Outcome::Progress
     }
 
+    /// What to do about an error while using the share: wait if the share is gone or full, as nothing is wrong with the
+    /// recording, and otherwise try this recording again later.
+    fn trouble(&mut self, n: usize, e: std::io::Error, settings: &Settings, root: &Path, now: i64) -> Outcome {
+        let why = share_error(&settings.destination, &e);
+        if is_full(&e) { return Outcome::Full(why) }
+        if std::fs::metadata(root).is_err() { return Outcome::NoShare(why) }
+        self.fail(n, why, now)
+    }
+
+    /// An original that is due stays on this PC. `again`: what stopped it may pass, such as a program having the video
+    /// open, so it is checked again in 10 minutes, then an hour, then every 6 hours.
+    fn keep(&mut self, n: usize, error: String, again: bool, now: i64) -> Option<Outcome> {
+        let item = &mut self.queue.items[n];
+        item.error = error;
+        item.attempts += 1;
+        item.retry_at = if again { now + 600 * 6i64.pow(item.attempts.clamp(1, 3) - 1) } else { 0 };
+        let _ = self.queue.save();
+        Some(Outcome::Progress)
+    }
+
     fn work(&mut self, n: usize, settings: &Settings, root: &Path, host: &mut dyn Host) -> Outcome {
         let now = host.now();
         let item = self.queue.items[n].clone();
@@ -1053,24 +1131,28 @@ impl Engine {
         }
         let item = self.queue.items[n].clone();
         let partial = item.partial(root);
-        let io = |e: std::io::Error, this: &mut Engine| -> Outcome {
-            if std::fs::metadata(root).is_err() { return Outcome::NoShare(share_error(&settings.destination, &e)) }
-            this.fail(n, share_error(&settings.destination, &e), now)
-        };
         if matches!(item.stage, Stage::Waiting | Stage::Copying) {
             match copy_piecewise(&item, &partial, host, |copied| { self.queue.items[n].copied = copied; self.queue.items[n].stage = Stage::Copying; let _ = self.queue.save(); }) {
                 Ok(true) => {}
                 Ok(false) => return Outcome::Paused,
-                Err(e) => return io(e, self),
+                Err(e) => return self.trouble(n, e, settings, root, now),
             }
             let it = &mut self.queue.items[n];
             (it.stage, it.copied) = (Stage::Verifying, it.size);
+            self.checked = None;
             let _ = self.queue.save();
             return Outcome::Progress
         }
         // Verifying: every byte on the share is compared with the original before anything is called archived.
-        match same_contents(&item.source, &partial, host, Some(&item)) {
-            Ok(None) => return Outcome::Paused,
+        // After a match it carries on from what already matched, or a long recording might never be done between matches.
+        // The original was found unchanged above, and the temporary file must be as it was too.
+        let written = stat(&partial).map(|(size, modified, _)| (size, modified));
+        let mut done = self.checked.take().filter(|(p, w, _)| *p == partial && Some(*w) == written).map_or(0, |c| c.2);
+        match same_contents(&item.source, &partial, host, Some(&item), &mut done) {
+            Ok(None) => {
+                self.checked = written.map(|w| (partial, w, done));
+                return Outcome::Paused
+            }
             Ok(Some(false)) => {
                 let _ = std::fs::remove_file(&partial);
                 let it = &mut self.queue.items[n];
@@ -1084,7 +1166,7 @@ impl Engine {
                 let _ = self.queue.save();
                 return Outcome::Progress
             }
-            Err(e) => return io(e, self),
+            Err(e) => return self.trouble(n, e, settings, root, now),
         }
         let target = root.join(&item.name);
         match place(&partial, &target, host) {
@@ -1093,10 +1175,10 @@ impl Engine {
                 let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(MARKER));
                 let it = &mut self.queue.items[n];
                 it.name = at.strip_prefix(root).map(Path::to_path_buf).unwrap_or(at);
-                (it.stage, it.archived_at, it.error) = (Stage::Archived, now, String::new());
+                (it.stage, it.archived_at, it.error, it.attempts, it.retry_at) = (Stage::Archived, now, String::new(), 0, 0);
                 let _ = self.queue.save();
             }
-            Err(e) => return io(e, self),
+            Err(e) => return self.trouble(n, e, settings, root, now),
         }
         Outcome::Progress
     }
@@ -1106,57 +1188,38 @@ impl Engine {
     fn delete_due(&mut self, settings: &Settings, root: &Path, host: &mut dyn Host) -> Option<Outcome> {
         let days = settings.delete_after?;
         let now = host.now();
-        let due = self.queue.items.iter().position(|i| i.stage == Stage::Archived && i.error.is_empty() && now - i.archived_at >= days as i64 * 86400)?;
+        let due = self.queue.items.iter().position(|i| i.stage == Stage::Archived && now - i.archived_at >= days as i64 * 86400
+            && (i.error.is_empty() || i.retry_at > 0 && i.retry_at <= now))?;
         let item = self.queue.items[due].clone();
+        let unchecked = |e: std::io::Error| format!("Couldn't check whether it changed, so it was kept on this PC: {e}");
         let mut source = match open_retained_source(&item.source) {
             Ok(source) => source,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.queue.items[due].stage = Stage::Deleted; // deleted by someone else
-                let _ = self.queue.save();
-                return Some(Outcome::Progress)
-            }
-            Err(e) => {
-                self.queue.items[due].error = format!("Couldn't check whether it changed, so it was kept on this PC: {e}");
-                let _ = self.queue.save();
-                return Some(Outcome::Progress)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.deleted(due, now), // by someone else
+            Err(e) => return self.keep(due, unchecked(e), true, now),
         };
         let source_meta = match source.metadata() {
             Ok(meta) => meta,
-            Err(e) => {
-                self.queue.items[due].error = format!("Couldn't check whether it changed, so it was kept on this PC: {e}");
-                let _ = self.queue.save();
-                return Some(Outcome::Progress)
-            }
+            Err(e) => return self.keep(due, unchecked(e), true, now),
         };
         if !source_meta.is_file() || source_meta.len() != item.size || unix(source_meta.modified()) != item.modified {
-            self.queue.items[due].error = "It changed after it was archived, so it was kept on this PC.".into();
-            let _ = self.queue.save();
-            return Some(Outcome::Progress)
+            return self.keep(due, "It changed after it was archived, so it was kept on this PC.".into(), false, now)
         }
+        let unverified = |e: std::io::Error| format!("Couldn't verify its copy on the share, so it was kept on this PC: {e}");
         let copy_path = root.join(&item.name);
         let (mut copy, uncached) = match open_retained_copy(&copy_path) {
             Ok(copy) => copy,
             Err(e) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &e))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.queue.items[due].error = "Its copy on the share is missing, so it was kept on this PC.".into();
-                let _ = self.queue.save();
-                return Some(Outcome::Progress)
-            }
-            Err(e) => {
-                self.queue.items[due].error = format!("Couldn't verify its copy on the share, so it was kept on this PC: {e}");
-                let _ = self.queue.save();
-                return Some(Outcome::Progress)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+                return self.keep(due, "Its copy on the share is missing, so it was kept on this PC.".into(), false, now),
+            // A link in place of the copy stays one until someone changes it.
+            Err(e) => { let again = e.kind() != std::io::ErrorKind::InvalidData; return self.keep(due, unverified(e), again, now) }
         };
         if !matches!(same_file(&source, &copy), Ok(false)) {
-            self.queue.items[due].error = "Could not confirm an independent archive copy, so the original was kept on this PC.".into();
-            let _ = self.queue.save();
-            return Some(Outcome::Progress)
+            return self.keep(due, "Could not confirm an independent archive copy, so the original was kept on this PC.".into(), false, now)
         }
-        match same_open_contents(&mut source, &mut copy, uncached, host, None) {
-            Ok(None) => return Some(Outcome::Paused),
-            Ok(Some(false)) => self.queue.items[due].error = "Its copy on the share changed after it was archived, so it was kept on this PC.".into(),
+        match same_open_contents(&mut source, &mut copy, uncached, host, Some(&item), &mut 0) {
+            Ok(None) => Some(Outcome::Paused),
+            Ok(Some(false)) => self.keep(due, "Its copy on the share changed after it was archived, so it was kept on this PC.".into(), false, now),
             Ok(Some(true)) => {
                 #[cfg(windows)]
                 let removed = remove_verified_source(&source);
@@ -1165,14 +1228,19 @@ impl Engine {
                 // Keep both restrictive handles alive until after the delete attempt.
                 drop((source, copy));
                 match removed {
-                    Ok(()) => self.queue.items[due].stage = Stage::Deleted,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.queue.items[due].stage = Stage::Deleted,
-                    Err(e) => self.queue.items[due].error = format!("Couldn't delete it from this PC: {e}"),
+                    Ok(()) => self.deleted(due, now),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.deleted(due, now),
+                    Err(e) => self.keep(due, format!("Couldn't delete it from this PC: {e}"), true, now),
                 }
             }
-            Err(e) if std::fs::metadata(root).is_err() => return Some(Outcome::NoShare(share_error(&settings.destination, &e))),
-            Err(e) => self.queue.items[due].error = format!("Couldn't verify its copy on the share, so it was kept on this PC: {e}"),
+            Err(e) if std::fs::metadata(root).is_err() => Some(Outcome::NoShare(share_error(&settings.destination, &e))),
+            Err(e) => self.keep(due, unverified(e), true, now),
         }
+    }
+
+    fn deleted(&mut self, n: usize, now: i64) -> Option<Outcome> {
+        let item = &mut self.queue.items[n];
+        (item.stage, item.deleted_at, item.error) = (Stage::Deleted, now, String::new());
         let _ = self.queue.save();
         Some(Outcome::Progress)
     }
@@ -1197,7 +1265,11 @@ fn copy_piecewise(item: &Item, partial: &Path, host: &mut dyn Host, mut save: im
         let want = ((item.size - have) as usize).min(PIECE);
         let n = read_full(&mut src, &mut buf[..want])?;
         if n == 0 { return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the recording got shorter while it was copied")) }
-        out.write_all(&buf[..n])?;
+        if let Err(e) = out.write_all(&buf[..n]) {
+            // A full share is tried again every minute: from here, not from the last save.
+            if out.sync_data().is_ok() { save(have) }
+            return Err(e)
+        }
         have += n as u64;
         since_save += n as u64;
         host.sent(item, have, n as u64);
@@ -1249,6 +1321,18 @@ fn walk(dir: &Path, depth: u32, dest: &str, found: &mut Vec<PathBuf>) {
 pub fn size_text(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e12 { format!("{:.2} TB", b / 1e12) } else if b >= 1e9 { format!("{:.1} GB", b / 1e9) } else if b >= 1e6 { format!("{:.0} MB", b / 1e6) } else if bytes > 0 { format!("{:.0} KB", (b / 1e3).max(1.0)) } else { "0 MB".into() }
+}
+
+/// "3 min left", rounded up, at `per_sec` bytes a second. None until there is a speed to go by.
+pub fn time_left(bytes: u64, per_sec: f64) -> Option<String> {
+    if bytes == 0 || !(per_sec >= 1.0) { return None }
+    let mins = (bytes as f64 / per_sec / 60.0).ceil() as u64;
+    Some(match mins {
+        0 | 1 => "1 min left".into(),
+        2..=59 => format!("{mins} min left"),
+        _ if mins % 60 == 0 => format!("{} h left", mins / 60),
+        _ => format!("{} h {} min left", mins / 60, mins % 60),
+    })
 }
 
 #[cfg(test)]
@@ -1446,6 +1530,177 @@ mod tests {
         assert_eq!(e.queue.items[2].stage, Stage::Archived);
         assert!(e.queue.items[2].error.contains("changed"));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_check_stopped_by_a_match_carries_on_where_it_stopped() {
+        struct Checks(Test, u64, u64);
+        impl Host for Checks {
+            fn allowed(&mut self) -> bool { self.0.allowed() }
+            fn meta(&mut self, i: &Item) -> Option<(Meta, bool)> { self.0.meta(i) }
+            fn sent(&mut self, _: &Item, _: u64, _: u64) {}
+            fn checking(&mut self, _: &Item, done: u64) { self.1 = done }
+            fn throttle(&mut self, bytes: u64) { self.2 += bytes }
+            fn now(&self) -> i64 { self.0.now }
+        }
+        let d = temp("recheck");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 5 * PIECE);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        assert_eq!(e.step(&s, &mut Test::open()), Outcome::Progress);
+        // One look before starting, then three pieces.
+        let mut host = Checks(Test::stop_after(4), 0, 0);
+        assert_eq!(e.step(&s, &mut host), Outcome::Paused);
+        assert_eq!(host.1, 3 * PIECE as u64);
+        // Two pieces are left, and only those are read back.
+        let mut rest = Checks(Test::open(), 0, 0);
+        assert_eq!(e.step(&s, &mut rest), Outcome::Progress);
+        assert_eq!((rest.1, rest.2), (5 * PIECE as u64, 2 * PIECE as u64));
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_check_starts_over_if_the_copy_changed_while_it_was_stopped() {
+        let d = temp("recheck-changed");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, data) = recording(&src, "a.mp4", 4 * PIECE);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        e.step(&s, &mut Test::open());
+        assert_eq!(e.step(&s, &mut Test::stop_after(4)), Outcome::Paused);
+        // The part that already matched is damaged meanwhile.
+        let partial = e.queue.items[0].partial(&dest);
+        let mut bad = data.clone();
+        bad[0] ^= 0xff;
+        std::fs::write(&partial, bad).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&partial).unwrap().set_modified(later).unwrap();
+        assert_eq!(e.step(&s, &mut Test::open()), Outcome::Progress);
+        assert_eq!(e.queue.items[0].stage, Stage::Waiting);
+        assert!(e.queue.items[0].error.contains("didn't match"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_full_share_waits_and_uses_up_no_tries() {
+        let d = temp("full");
+        let dest = d.join("share");
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&d, "a.mp4", 100);
+        let s = settings(&d, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        for code in if cfg!(windows) { [112, 39, 1295] } else { [112, 1295, 28] } {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert!(matches!(e.trouble(0, error, &s, &dest, 0), Outcome::Full(why) if why.ends_with("is full.")), "{code}");
+        }
+        assert_eq!((e.queue.items[0].stage, e.queue.items[0].attempts), (Stage::Waiting, 0));
+        // Anything else counts against the recording.
+        assert_eq!(e.trouble(0, std::io::Error::other("odd"), &s, &dest, 0), Outcome::Progress);
+        assert_eq!(e.queue.items[0].attempts, 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_original_that_couldnt_be_checked_is_tried_again_and_a_missing_copy_waits_for_retry() {
+        let d = temp("keep");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, _) = recording(&src, "a.mp4", 1000);
+        let (b, b_data) = recording(&src, "b.mp4", 2000);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a, &b]);
+        let mut host = Test::open();
+        run(&mut e, &s, &mut host);
+        let s = Settings { delete_after: Some(0), ..s };
+        // As if a had been open in a video player when it was due.
+        e.keep(0, "in use".into(), true, host.now);
+        let b_copy = dest.join(&e.queue.items[1].name);
+        std::fs::remove_file(&b_copy).unwrap();
+        run(&mut e, &s, &mut host);
+        assert!(a.exists() && b.exists(), "a isn't due again yet, and b has no copy");
+        assert_eq!(e.queue.kept().count(), 2);
+        host.now += 601;
+        run(&mut e, &s, &mut host);
+        assert!(!a.exists() && b.exists(), "a is deleted once it can be checked");
+        assert_eq!((e.queue.items[0].stage, e.queue.items[0].error.as_str()), (Stage::Deleted, ""));
+        host.now += 30 * 86400;
+        run(&mut e, &s, &mut host);
+        assert!(b.exists() && !b_copy.exists(), "b is never copied again unasked");
+        assert_eq!(e.queue.retry_failed(), 1);
+        run(&mut e, &Settings { delete_after: None, ..s }, &mut host);
+        assert_eq!(std::fs::read(&b_copy).unwrap(), b_data);
+        assert_eq!(e.queue.kept().count(), 0);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_recording_saved_over_an_archived_one_is_archived_too() {
+        let d = temp("over");
+        let (src, dest) = (d.join("src"), d.join("share"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let (a, first) = recording(&src, "replay.mp4", 1000);
+        let s = settings(&src, &dest);
+        let mut e = engine_with(&d, &[&a]);
+        run(&mut e, &s, &mut Test::open());
+        let old = dest.join(&e.queue.items[0].name);
+        let t = unix(Ok(SystemTime::now()));
+        // The clocks changing doesn't make it a new recording.
+        e.queue.items[0].modified -= 3600;
+        e.scan(&s, t);
+        e.scan(&s, t + SETTLE);
+        assert_eq!(e.queue.items[0].stage, Stage::Archived);
+        let (_, second) = recording(&src, "replay.mp4", 1500);
+        e.scan(&s, t);
+        assert_eq!(e.queue.items[0].stage, Stage::Archived, "still listed until the new one settles");
+        e.scan(&s, t + SETTLE);
+        assert_eq!((e.queue.items.len(), e.queue.items[0].stage, e.queue.items[0].size), (1, Stage::Waiting, 1500));
+        run(&mut e, &s, &mut Test::open());
+        assert_eq!(std::fs::read(&old).unwrap(), first, "the first copy is left alone");
+        assert_eq!(std::fs::read(dest.join(&e.queue.items[0].name)).unwrap(), second);
+        assert_eq!(e.queue.archived(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn totals_outlive_the_recordings_they_count() {
+        let d = temp("totals");
+        let path = d.join("queue.tsv");
+        let mut q = Queue::load(&path);
+        let day = 86400;
+        for (name, archived_at, deleted_at) in [("old.mp4", day, 61 * day), ("new.mp4", 50 * day, 90 * day)] {
+            q.items.push(Item { stage: Stage::Deleted, archived_at, deleted_at, ..Item::new(d.join(name), 500, 1, 1, 1) });
+        }
+        // Kept for 60 days, then deleted: it stays listed for 30 days from then.
+        q.prune(61 * day, |_| false);
+        assert_eq!(q.items.len(), 2);
+        q.prune(91 * day, |_| false);
+        assert_eq!((q.items.len(), q.archived(), q.reclaimed()), (1, 2, 1000));
+        q.save().unwrap();
+        let q = Queue::load(&path);
+        assert_eq!((q.items.len(), q.archived(), q.reclaimed()), (1, 2, 1000));
+        // A queue from before this had neither the totals nor when an original was deleted.
+        std::fs::write(&path, format!("{QUEUE_HEADER}\ndeleted\ta.mp4\t500\t1\t1\t1\ta.mp4\t500\t0\t0\t77\t\n")).unwrap();
+        let q = Queue::load(&path);
+        assert_eq!((q.items[0].deleted_at, q.archived(), q.reclaimed()), (77, 1, 500));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn says_how_long_is_left() {
+        assert_eq!(time_left(1_000_000, 0.0), None);
+        assert_eq!(time_left(0, 1e6), None);
+        assert_eq!(time_left(30_000_000, 1e6).unwrap(), "1 min left");
+        assert_eq!(time_left(170_000_000, 1e6).unwrap(), "3 min left");
+        assert_eq!(time_left(3_600_000_000, 1e6).unwrap(), "1 h left");
+        assert_eq!(time_left(3_900_000_000, 1e6).unwrap(), "1 h 5 min left");
     }
 
     #[cfg(unix)]
@@ -1824,12 +2079,12 @@ mod tests {
             let (a, data) = recording(&d, "x.mp4", len);
             let b = d.join("y.mp4");
             std::fs::write(&b, &data).unwrap();
-            assert_eq!(same_contents(&a, &b, &mut Test::open(), None).unwrap(), Some(true), "{len}");
+            assert_eq!(same_contents(&a, &b, &mut Test::open(), None, &mut 0).unwrap(), Some(true), "{len}");
             if len > 0 {
                 let mut changed = data.clone();
                 *changed.last_mut().unwrap() ^= 1;
                 std::fs::write(&b, &changed).unwrap();
-                assert_eq!(same_contents(&a, &b, &mut Test::open(), None).unwrap(), Some(false), "{len}");
+                assert_eq!(same_contents(&a, &b, &mut Test::open(), None, &mut 0).unwrap(), Some(false), "{len}");
             }
         }
         std::fs::remove_dir_all(d).unwrap();

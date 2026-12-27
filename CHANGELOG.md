@@ -25,6 +25,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - Square tiles in Overview and Activity use Steam's local game icons. Games without an icon show their initials.
 - Activity lets you filter recent results by game and expand a row for details. Choose **View live** when a match starts, or check recording and upload status from the tray icon.
 - **Video archive** replaces **Recordings** in the sidebar. Select a transfer to see its full path and status. Settings has shortcuts to each section and shows pending connection edits.
+- **Video archive** shows about how long a transfer has left, and says when it is checking a copy before deleting the original.
 - The Windows app records 3DMark in **Activity**, including short sessions. The light on the PC icon turns green when the dashboard replies and uploads have no errors.
 
 ### 📊 Dashboard
@@ -38,6 +39,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The Windows app shows missing FPS support on first launch. **Check connection** opens Settings when uploads fail.
 - Changing the Windows app’s archive switch no longer saves other edits. New or shorter local deletion rules require confirmation. Automatic updates wait for unsaved archive edits.
 - Saving the Windows app’s dashboard connection leaves pending overlay shortcut edits alone.
+- The Windows app’s video archive carries on checking a copy after a match instead of starting again, so long recordings can finish between matches.
+- When the network share is full, the Windows app’s video archive waits for room instead of marking recordings as failed.
+- The Windows app checks an archived video again later if it was open in another program when it was due to be deleted. Before, it was kept for good. **Retry transfers** also copies videos again when their copy on the share is missing or different.
+- The Windows app archives a video saved over one it had already archived.
+- **Archived** and **Space freed** in the Windows app no longer drop after 30 days. Space freed stayed near zero if videos were kept for 30 days or more before deletion.
+- The Windows app’s archive speed limit also applies when copies are read back to check them.
 
 ## 0.16.0 - 2026-12-15
 

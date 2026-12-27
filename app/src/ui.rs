@@ -91,7 +91,7 @@ pub struct Recordings {
     pub reclaimed: String,
     /// Newest first, a line each.
     pub history: Vec<String>,
-    /// Recordings it gave up on, which Retry starts again.
+    /// Recordings it gave up on, or kept because of a problem, which Retry starts again.
     pub failed: usize,
     /// Something to fix, in words that say how.
     pub problem: Option<String>,
@@ -632,7 +632,7 @@ fn recordings_xml(bold: &str) -> String {
             setting("Games whose matches PlayScope can't see", "Games added by their program, and Steam games set to play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.",
                 r#"<ComboBox Name="rec.undetected" Items="Wait until they close|Transfer anyway" Selected="0" Width="220" Slot.VAlign="Center"/>"#),
             setting("Wait while any game is running", "Also in single-player games and menus.", r#"<Checkbox Name="rec.games" Style="Switch" Slot.VAlign="Center"/>"#),
-            setting("Speed limit", "Megabytes a second. 0 for none.",
+            setting("Speed limit", "Megabytes a second, for copying and for checking copies. 0 for none.",
                 r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
         ].concat(),
         lgame = field("Game", r#"<TextInput Name="rec.label.game" Placeholder="The Finals" MaxLength="64" Height="34"/>"#),

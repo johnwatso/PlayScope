@@ -182,7 +182,7 @@ fn main() {
             "Local copy deleted · Today 21:31 · 980 MB · The Finals\\Season 12\\2026-12-09 - Kyoto - Quick Cash - 21-12-40.mp4".into(),
             "Archived · Yesterday 23:05 · 2.1 GB · Other recordings\\Replay 2026-12-08 22-50-01.mp4".into()];
         let rec = Recordings { on: true, tone: Tone::Good, title: "Transferring recordings".into(), detail: r"To \\NAS\Gameplay. Transfers pause as soon as an online match starts.".into(),
-            transfer: Some((r"The Finals\Season 12\2026-12-09 - Monaco - Ranked - 21-42-08.mp4".into(), 0.42, "1.2 GB of 2.9 GB · 86 MB/s".into())),
+            transfer: Some((r"The Finals\Season 12\2026-12-09 - Monaco - Ranked - 21-42-08.mp4".into(), 0.42, "1.2 GB of 2.9 GB · 86 MB/s · 1 min left".into())),
             pending: "3".into(), pending_label: "Waiting · 4.2 GB".into(), archived: "128".into(), reclaimed: "96.4 GB".into(), history: history.clone(), ..Default::default() };
         main.update_recordings(rec.clone());
         save(window, &format!("{dir}/recordings-transferring.tga"));
