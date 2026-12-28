@@ -184,6 +184,26 @@ printf 'AUTO_UPDATE=0\nINFLUX_ADMIN_PASSWORD=my-own-password\nINFLUX_ADMIN_TOKEN
 compose up -d
 ready
 grep -q hopwatch <<<"$(curl -fsS -H 'Authorization: Token my-own-token' http://127.0.0.1:8086/api/v2/buckets)"
+
+# Recorded data is kept for good, unless a limit is set. Removing the setting leaves the limit alone, and 0 lifts it.
+kept_for() {
+  curl -fsS -H 'Authorization: Token my-own-token' 'http://127.0.0.1:8086/api/v2/buckets?name=hopwatch' |
+    python3 -c 'import json,sys; print(sum(r["everySeconds"] for r in json.load(sys.stdin)["buckets"][0]["retentionRules"]))'
+}
+test "$(kept_for)" = 0
+cp "$work/.env" "$work/no-limit.env"
+echo INFLUX_RETENTION=8760h >> "$work/.env"
+compose up -d
+ready
+test "$(kept_for)" = 31536000
+cp "$work/no-limit.env" "$work/.env"
+compose up -d
+ready
+test "$(kept_for)" = 31536000
+echo INFLUX_RETENTION=0 >> "$work/.env"
+compose up -d
+ready
+test "$(kept_for)" = 0
 compose down -v
 
 # The README's install command, piped into sh as people will run it. Its project is called playscope.

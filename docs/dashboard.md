@@ -103,7 +103,7 @@ The first start makes up the database's password and admin token, then creates r
 - InfluxDB listens only on this server by default. Open `http://127.0.0.1:8086` on the server (or through an SSH tunnel) to sign in as `admin`; this shows the password: `docker compose exec influxdb cat /secrets/password`
 - A password or token of your own only applies to a new, empty database. Set them in `.env` before the first start.
 - Data is kept in Docker volumes through updates. `docker compose down -v` deletes it.
-- New buckets keep one year of telemetry by default. Existing buckets keep their current policy unless you explicitly set `INFLUX_RETENTION`. Back up older data before shortening retention.
+- Recorded data is kept for good. To set a limit, put `INFLUX_RETENTION` in `.env`, such as `INFLUX_RETENTION=8760h` for a year, and run `docker compose up -d`. This also deletes older data you already have, so back it up first. `INFLUX_RETENTION=0` removes the limit, but doesn't bring anything back.
 
 ## Access and privacy
 
@@ -276,7 +276,7 @@ Set `PLAYSCOPE_IMAGE` in `.env` to the name this prints and `AUTO_UPDATE=0`, the
 
 ## Without Docker
 
-You need Python 3.10 or later and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). In InfluxDB, create an organization, a bucket with finite retention (one year is the Compose default), and separate read-only and write-only tokens. Then, from a copy of this repository:
+You need Python 3.10 or later and [InfluxDB OSS 2.x](https://docs.influxdata.com/influxdb/v2/install/). In InfluxDB, create an organization, a bucket (without a retention limit, to keep recorded data for good), and separate read-only and write-only tokens. Then, from a copy of this repository:
 
 ```sh
 export INFLUX_URL=http://YOUR_INFLUX_SERVER:8086

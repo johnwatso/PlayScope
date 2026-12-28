@@ -44,7 +44,7 @@ PlayScope 0.17.0 adds a Tuning Assistant for comparing GPU settings, updates the
 
 - The PC light shows recent check-ins even between recordings. **Servers** centres the map using the browser’s time zone.
 - To connect a PC, create an upload token on the dashboard's **Settings** page and choose **Connect this PC**. It works whether you open the dashboard over HTTP or HTTPS.
-- New dashboard installations keep one year of recordings. Existing ones keep what they have. To change it, set `INFLUX_RETENTION` in `.env`.
+- The dashboard still keeps recorded data for good. To set a limit, put `INFLUX_RETENTION` in `.env`, such as `INFLUX_RETENTION=8760h` for a year. This also deletes older data you already have.
 - **Benchmarks** has a refresh button and a link to **Play sessions** for time spent in 3DMark.
 
 ### 🐛 Bug fixes
