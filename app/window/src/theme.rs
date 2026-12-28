@@ -45,7 +45,7 @@ impl Theme {
                 raised: w.alpha(0.13), button: w.alpha(0.13), hover: w.alpha(0.05), line: w.alpha(0.09), rim: w.alpha(0.18), text: rgb(0xF4F5F8), muted: rgb(0xC6CAD3), accent }
         } else {
             Theme { look, tint: rgb(0xF3F4F8).alpha(0.88), solid: rgb(0xEFF0F5), island: rgb(0xFFFFFF).alpha(0.88), card: w.alpha(0.55), well: b.alpha(0.05),
-                raised: w.alpha(0.90), button: b.alpha(0.07), hover: b.alpha(0.04), line: b.alpha(0.09), rim: b.alpha(0.12), text: rgb(0x16181D), muted: rgb(0x454B56), accent }
+                raised: w.alpha(0.90), button: b.alpha(0.05), hover: b.alpha(0.04), line: b.alpha(0.09), rim: b.alpha(0.12), text: rgb(0x16181D), muted: rgb(0x454B56), accent }
         }
     }
 
