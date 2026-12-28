@@ -45,7 +45,7 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 Hover over the tray icon to check recording and upload status. Click it to open the window. Closing the window sends PlayScope back to the tray and recording continues. Choose **Quit** in the tray menu to stop it.
 
-The sidebar has four pages. Press **Ctrl+1** through **Ctrl+4** to switch between them.
+The sidebar has five pages. Press **Ctrl+1** for Overview, **Ctrl+2** for Activity, **Ctrl+3** for Video archive, **Ctrl+4** for Settings and **Ctrl+5** for Tuning.
 
 - **Overview** shows your last session and the three latest results. Select a row for details. During a match, you can see the game, elapsed time, FPS, 1% low, ping, packet loss, frame rate over the last two minutes, temperatures and the latest network event. Single-player sessions leave out network measurements.
 - **Activity** shows seven-day totals and up to 40 recent results. The game filter applies to those rows only. Expand **Games and network history** to see up to six games and the latest 34 results per game, newest on the right. A green circle means no lag spikes, an amber square means one or more spikes and a grey dash means a play session. Choose **View live** to follow an active recording.

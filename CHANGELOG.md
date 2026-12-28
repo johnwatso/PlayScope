@@ -6,12 +6,16 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-28
+
+PlayScope 0.17.0 adds a Tuning Assistant for comparing GPU settings, updates the Windows app's pages, checks signatures on dashboard updates and helps the video archive recover from interruptions.
+
 ### ⚠️ Before you update
 
-- **compose.yaml and .env.example changed.** Run the install command again, or download both files yourself.
+- **compose.yaml and .env.example changed.** Run the install command again, or download `compose.yaml` and `env.example` from this release.
 - PCs that are already connected keep uploading. If you download `compose.yaml` yourself, also put `INFLUX_BIND_ADDRESS=0.0.0.0` in `.env` first. The database's port 8086 is now closed to your network by default, and versions up to 0.16.0 uploaded to it. The install command does this for you.
 - If your `.env` chooses a dashboard version by tag, such as `PLAYSCOPE_IMAGE=…:latest`, remove that line first. The install command stops without changing anything until you do.
-- With the new `compose.yaml`, a dashboard behind the bundled Cloudflare Tunnel needs `DASHBOARD_PASSWORD`, or `PROXY_AUTHENTICATED=true` if the tunnel has its own sign-in. It doesn't start without one. For any other reverse proxy, also set `PUBLIC_PROXY=true`.
+- With the new `compose.yaml`, a dashboard behind the bundled Cloudflare Tunnel needs `DASHBOARD_PASSWORD`, or `PROXY_AUTHENTICATED=true` if the tunnel has its own sign-in. It doesn't start without one. If another reverse proxy opens your dashboard to the internet, set `PUBLIC_PROXY=true` and one of those too. A proxy used only on your home network keeps working as it is.
 - `CONNECT_BUTTON` and `INFLUX_PUBLIC_URL` in the dashboard's `.env` no longer do anything.
 
 ### 🔒 Security
@@ -40,6 +44,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - The PC light shows recent check-ins even between recordings. **Servers** centres the map using the browser’s time zone.
 - To connect a PC, create an upload token on the dashboard's **Settings** page and choose **Connect this PC**. It works whether you open the dashboard over HTTP or HTTPS.
+- New dashboard installations keep one year of recordings. Existing ones keep what they have. To change it, set `INFLUX_RETENTION` in `.env`.
 - **Benchmarks** has a refresh button and a link to **Play sessions** for time spent in 3DMark.
 
 ### 🐛 Bug fixes
