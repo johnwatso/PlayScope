@@ -131,6 +131,8 @@ impl App {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
+        // Windows 11 rounds the window's corners, except while it fills the screen. Windows 10 can't.
+        unsafe { let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as *const _, 4); }
         let yes = BOOL(1);
         let can_blur = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &yes as *const _ as *const _, 4).is_ok() };
         let theme = Theme::new(Look { dark: system_dark(), accent: Accent::Blue });
