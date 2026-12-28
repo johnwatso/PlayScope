@@ -1182,7 +1182,7 @@ impl Main {
         if compact == self.compact { return }
         self.compact = compact;
         unsafe {
-            for name in ["brand.name", "this-pc.text", "version", "sidebar.width", "nav.overview.label", "nav.activity.label", "nav.recordings.label", "nav.settings.label"] {
+            for name in ["brand.name", "this-pc.text", "version", "sidebar.width", "nav.overview.label", "nav.activity.label", "nav.recordings.label", "nav.tuning.label", "nav.settings.label"] {
                 show(widget_find(self.window, name), !compact);
             }
         }

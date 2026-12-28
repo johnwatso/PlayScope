@@ -10,6 +10,7 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - In the Windows app, the dots on the **Tuning** chart follow your accent colour instead of always being blue.
 - The **Tuning** page title in the Windows app is the same size as on the other pages.
+- When the Windows app's sidebar shrinks to icons, the **Tuning** label is hidden like the others.
 
 ## 0.17.0 - 2026-12-28
 
