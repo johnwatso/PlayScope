@@ -2,6 +2,8 @@
 
 This document is the authoritative design and UI engineering reference for the PlayScope WebUI (`web/static/`). All contributors and coding agents (Gemini, Claude, Codex, and others) must follow these conventions when modifying or adding WebUI pages and components.
 
+The Windows app has its own guide in [docs/windows-design.md](docs/windows-design.md), which lists what the two should share.
+
 ---
 
 ## 1. Design philosophy
