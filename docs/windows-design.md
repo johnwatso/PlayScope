@@ -2,13 +2,13 @@
 
 First version, for the PlayScope Windows app (`app/`). [DESIGN.md](../DESIGN.md) covers the web dashboard and stays the reference for it.
 
-The app may get a new look based on [Smooth](https://github.com/fursonek/smooth), and may stop using Raven, the interface library it is built with. Neither is decided. This guide therefore keeps three things apart:
+John has agreed a new look for the app, based on [Smooth](https://github.com/fursonek/smooth) and built on its drawing code instead of Raven, the interface library used today. It isn't in the app yet. This guide therefore keeps three things apart:
 
 - **Rules** hold whatever the look or the library. Follow them in any change.
 - **Today** is what the code on `main` does. It is a record, not a target.
-- **[If the app adopts Smooth's look](#if-the-app-adopts-smooths-look)** is a proposal. Don't build from it until John agrees a direction.
+- **[The new look](#the-new-look)** is where the app is going. It says what is decided and what is still open.
 
-Two labels mark the rest. **[Raven]** means it depends on Raven and has to be solved again if Raven goes. **[Guess]** means it is a suggestion or was not checked, and needs an answer.
+Two labels mark the rest. **[Raven]** means it comes from Raven today and has to be written again for the new look. **[Guess]** means it is a suggestion or was not checked, and needs an answer.
 
 "Today" was read from `app/src/appearance.rs`, `ui.rs`, `tuning_ui.rs` and `overlay.rs` at version 0.17.0, and from the preview pictures in this folder. The app was not run on Windows for it. Sizes are in logical pixels, before Windows display scaling.
 
@@ -72,7 +72,8 @@ Accents:
 
 Known problems:
 
-- The default green accent is the same colour as good. A selected page and a healthy state look alike.
+- The default green accent is the same colour as good. A selected page and a healthy state look alike. John chose blue as the new default. Green stays as a choice.
+- An accent already saved in `push.ini` should stay when the default changes. Someone who has never saved settings gets blue.
 - The Tuning chart never sets a colour, so its dots are the library's blue in every accent. **[Raven]**
 
 ## Type
@@ -104,7 +105,7 @@ The pages use 15 sizes: 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 26, 28 a
 | Supporting text, table values | 13 | 13 |
 | Labels, table headings, notes | 12 | 12 |
 
-The suggested column takes the app from 15 sizes to 7. It is a starting point for the restyle. Moving today's sizes into shared values doesn't have to wait for it.
+The suggested column takes the app from 15 sizes to 7. It is a starting point for the new look. Moving today's sizes into shared values doesn't have to wait for it.
 
 ## Spacing and layout
 
@@ -169,7 +170,7 @@ Suggested **[Guess]**: 4 for controls, 6 for artwork, 8 for cards inside a page 
 - **Settings rows** have the name and a short explanation on the left and the control on the right.
 - **Rows that open** show their details directly below, and the whole row is the target.
 - **Targets** are at least 32 high. Navigation is 44.
-- **Keyboard.** Everything works without a mouse, in reading order, with a visible focus mark. Shortcuts follow the order in the sidebar.
+- **Keyboard.** Everything works without a mouse, in reading order, with a visible focus mark. Shortcuts follow the order pages are shown in.
 - **Screen readers.** Every control has a name, including those that show only an icon.
 - **Icons** are outlines in the Lucide style, drawn in the colour of the text beside them. An icon alone needs a tooltip.
 - **Empty pages** say what will appear and offer the next step if there is one.
@@ -219,7 +220,7 @@ Suggested **[Guess]**: 4 for controls, 6 for artwork, 8 for cards inside a page 
 
 ## In-game overlay
 
-The overlay is drawn with Windows' own drawing functions, not Raven, so replacing Raven doesn't affect it.
+The overlay is drawn with Windows' own drawing functions, not Raven, so leaving Raven doesn't affect it.
 
 ### Rules
 
@@ -241,12 +242,12 @@ Here GPU is grey and FPS is green, but on the dashboard FPS is blue. See the que
 
 ### Should match
 
-These carry meaning, so a difference needs a reason. Every suggestion that would change something is a **[Guess]**.
+These carry meaning, so a difference needs a reason. A suggestion that would change something is a **[Guess]** unless it says decided.
 
 | | Dashboard | App today | Suggestion |
 | :--- | :--- | :--- | :--- |
-| Default accent | Blue | Green | Blue in both, so that accent and good differ |
-| Accent choices | Blue, purple, rose | Green, blue, purple, rose | Keep green as a choice in the app |
+| Default accent | Blue | Green | **Decided:** blue in both, so that accent and good differ |
+| Accent choices | Blue, purple, rose | Green, blue, purple, rose | **Decided:** green stays a choice in the app |
 | Good, dark | `#4CC38A` | `#43D69A` | One value |
 | Warn, dark | `#E0A53A` | `#E5B75A` | One value |
 | Warn, light | `#936000` | `#8A5A00` | One value |
@@ -272,36 +273,68 @@ These carry meaning, so a difference needs a reason. Every suggestion that would
 | Control height | 36, or 44 for touch | 32 to 34 | Windows' own size, used with a mouse |
 | Layout | Four screen widths | Sidebar shrinks under 880 | The app is always a desktop window |
 
-## If the app adopts Smooth's look
+## The new look
 
-**This is a proposal, not a rule.** The direction is being worked out separately, with a preview. When it is agreed, move what was chosen into the sections above and delete this one.
+### Decided
 
-Smooth replaces the Windows taskbar and Start menu with floating glass panels. PlayScope is a normal window with pages, so its parts don't all carry over. Values here are from Smooth's source at commit `f8599a8`.
+John chose these on 29 December 2026, from preview pictures drawn with sample data:
 
-| | Smooth | What it would change here |
-| :--- | :--- | :--- |
-| Surfaces | Blurred glass over the desktop or wallpaper, with a tint, a thin light rim and a soft shadow | Replaces the flat window, sidebar and card colours. Solid versions are still needed for when Windows transparency is off |
-| Layout | Separate floating "islands" | The sidebar, status bar and main card could become separate panels with space between them **[Guess]** |
-| Rounding | Panels 24 to 28, cards 16, buttons and fields up to 14 | Replaces 4, 8 and 12. The nesting rule still applies |
-| Accent | Taken from the wallpaper | A new accent choice. It can't guarantee a colour that differs from good, warn and bad |
-| Text | Segoe UI Variable. Mostly 11.5 to 13.5, regular and semibold | Close to today. Text under 12 would break the type rule |
-| Dividers | Few. Fills separate things | Fewer lines and outlines |
-| Controls | Filled, no outlines. Switches 42 × 24 | Replaces the Windows 11 style |
-| Icons | Segoe Fluent Icons | Would no longer match the dashboard. Suggest keeping Lucide **[Guess]** |
-| Motion | Springs that can be interrupted. Opening overshoots slightly, closing doesn't. 80 to 150 ms fades | More movement than today. The motion rules still apply. Smooth's "calm" setting, without overshoot, fits better during a match **[Guess]** |
-| Overlay | Not applicable | No change. Glass would be harder to read over a game |
+- **Smooth's style:** tinted glass panels that float, larger rounding, softer cards and springy motion.
+- **A bottom bar instead of the sidebar.** Pages are chosen from a floating bar at the bottom of the window.
+- **Recording status in a pill at the top.** It is on every page, and opens to show live readings.
+- **Smooth's drawing code instead of Raven.** Text boxes, lists, menus and charts have to be written for PlayScope.
+- **Blue as the default accent.** The preview still showed green.
 
-### Conflicts to settle
+The rules above apply to all of it. Where a "Today" section describes the sidebar, status bar, flat surfaces or Raven's controls, it describes what will be replaced.
 
-- **Contrast over glass.** The app's muted text on its dark window colour at 70% opacity has 2.9:1 contrast when white is behind it. At 90% it has 6.0:1. Glass that holds text needs to be nearly solid, or have a more solid layer under the text.
-- **Smooth's own colours don't all pass.** On its solid light surface, calculated for a violet accent, good is 2.9:1, warn 4.4:1 and bad 4.3:1. Its faintest text is 4.1:1 in dark mode and 3.2:1 in light mode. Take the style, not these values.
+### Layout
+
+As the preview showed it:
+
+- The bar has three parts: this PC, the five pages, and the dashboard with its connection state.
+- The page in use has a filled background and a short accent line under its name. This is not colour alone, so keep both.
+- "Video archive" is shortened to "Videos" in the bar. Use one name in the bar, page title and documentation. **[Guess]**
+- The closed pill shows a state dot and words, such as "Ready to record" or "Recording 12:34". Open, it adds the game, four readings and **View live**.
+- The page keeps space at the bottom so the bar never hides its last row, and space at the top so the pill never covers a title.
+
+Still to design:
+
+- The bar at the minimum window width of 720. If labels go, each page needs a tooltip and a screen-reader name.
+- Where the version number, upload details and **Check connection** go, now that the sidebar and status bar are leaving.
+- How the pill shows a warning or an error, and whether that state also stays visible on the page.
+- Where the Discard and Save bar sits above the bottom bar.
+- Opening and closing the pill from the keyboard. Escape should close it.
+
+### Values
+
+None of these are final. The preview was drawn by Raven, not by Smooth's code.
+
+| | Preview | Smooth | Notes |
+| :--- | :--- | :--- | :--- |
+| Large panels | 22 to 26 | 24 to 28 | The open pill is one of these |
+| Cards | 16 to 18 | 16 | |
+| Buttons and fields | 12 to 14 | Up to 14 | |
+| Switches | Raven's | 42 × 24 | |
+| Glass tint | 65% | Adjustable | Too clear for small text, see below |
+| Text | Today's sizes | Mostly 11.5 to 13.5 | Keep 12 as the smallest |
+| Font | A substitute | Segoe UI Variable | Windows 10 doesn't have it, so fall back to Segoe UI |
+| Icons | Lucide style | Segoe Fluent Icons | Keep Lucide, to match the dashboard **[Guess]** |
+| Motion | Pill opens on a spring | Opening overshoots slightly, closing doesn't. Fades of 80 to 150 ms | Smooth's "calm" setting has no overshoot and suits a match better **[Guess]** |
+
+Once a value is agreed, put it in the shared values and move it into the matching section above.
+
+### Limits
+
+- **Contrast over glass.** Text has to pass over the brightest and darkest wallpaper. Today's muted text on the dark window colour at 70% opacity has 2.9:1 contrast when white is behind it, and 6.0:1 at 90%. Use nearly solid glass, or put a more solid layer under text.
+- **Smooth's state colours don't all pass.** On its solid light surface, calculated for a violet accent, good is 2.9:1, warn 4.4:1 and bad 4.3:1. Its faintest text is 4.1:1 in dark mode and 3.2:1 in light mode. Keep PlayScope's own colours.
+- **Transparency off.** When Windows transparency effects are off, every panel needs a solid colour that passes the same tests.
 - **Cost during a game.** Live blur uses the graphics card that the game is using. Measure it with a game running before choosing it. A solid or once-blurred background is the safer start. **[Guess]**
-- **Dashboard.** DESIGN.md asks for thin lines, 8 and 12 rounding and flat panels. Either the app is allowed to look different, or the dashboard changes too.
-- **Licence.** Smooth is GPL 3, and PlayScope is MIT. Its `motion`, `shapes` and `compose` parts can also be used under MIT or Apache 2.0. Take only ideas from the rest, and don't copy its code or pictures.
+- **Overlay.** The in-game overlay stays black. Glass would be harder to read over a game.
+- **Licence.** Smooth is GPL 3 and PlayScope is MIT. Only its `motion`, `shapes` and `compose` parts can be reused, under MIT or Apache 2.0, with their licence notices kept. Its buttons, switches, fields and pages are GPL, so write PlayScope's own and don't copy them.
 
-## If Raven is replaced
+## What has to replace Raven
 
-These come from Raven today and are easy to miss when comparing pictures:
+These come from Raven today. The new look isn't ready to ship until each has an answer:
 
 - Drawing and behaviour of every control, including lists, combo boxes with search, number boxes, expanders, dialogs and tooltips
 - Keyboard focus, tab order and shortcuts
@@ -309,7 +342,7 @@ These come from Raven today and are easy to miss when comparing pictures:
 - Sharp drawing at every display scale, and when moved between screens
 - Text input, selection and input methods for other languages
 - Charts
-- The preview tool in `app/preview`, which draws the pages without Windows
+- A preview without Windows. `app/preview` draws the pages with Raven, and Smooth's drawing code runs only on Windows
 
 The colours and their tests in `appearance.rs` don't depend on Raven and can move as they are.
 
@@ -322,7 +355,7 @@ The colours and their tests in `appearance.rs` don't depend on Raven and can mov
 
 ## Open questions
 
-1. Should the default accent be blue in both, or stay green in the app?
-2. Should frame rate and lag spikes have the same colours in the app, overlay and dashboard?
-3. May the app look clearly different from the dashboard, or should a new look reach both?
-4. If the accent can come from the wallpaper, is that the default or a choice?
+1. Should frame rate and lag spikes have the same colours in the app, overlay and dashboard?
+2. Should the dashboard move towards the new look later, or stay as it is? [DESIGN.md](../DESIGN.md) asks for thin lines, 8 and 12 rounding and flat panels.
+3. Should the accent be able to follow the wallpaper, as Smooth's does? It could end up the same colour as good, warn or bad.
+4. Which versions of Windows must the new look support? Smooth needs Windows 11.
