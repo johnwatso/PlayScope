@@ -147,7 +147,7 @@ pub fn bar(ui: &mut Ui, s: &State, b: &Bar) {
     let last = b.islands[2];
     ui.dot(last.x + 20.0, last.cy(), s.view.link.tone);
     if b.full { ui.text(link_label(&s.view), rect(last.x + 33.0, 0.0, last.w, BAR), 13.0) }
-    ui.p.icon(glyph::OPEN, rect(last.right() - 32.0, 0.0, 16.0, BAR), 13.0, t.muted);
+    ui.p.icon(if s.view.link.tone == Tone::Bad { glyph::RIGHT } else { glyph::OPEN }, rect(last.right() - 32.0, 0.0, 16.0, BAR), 13.0, t.muted);
     let bad = s.view.link.tone == Tone::Bad;
     ui.spot(last.inset(5.0, 5.0), 21.0, if bad { Act::Go(Page::Settings) } else { Act::Dashboard }, if bad { "Check connection" } else { "Open dashboard" });
 }

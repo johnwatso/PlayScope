@@ -184,5 +184,5 @@ jobs:
           name: window-pictures
           path: |
             shots/*.png
-            shots/error.txt
+            shots/*.txt
           retention-days: 7

@@ -31,6 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
+use windows::UI::ViewManagement::UISettings;
 use windows_numerics::Vector2;
 
 const SIZE: (i32, i32) = (900, 640);
@@ -61,7 +62,12 @@ fn with(f: impl FnOnce(&mut App) -> Result<()>) {
     })
 }
 
-struct System { transparent: bool, motion: Motion }
+struct System {
+    /// Asked for in Windows' settings, and something this graphics card and power plan can do.
+    /// Where Windows can't blur, it would show black instead of what is behind.
+    transparent: bool,
+    motion: Motion,
+}
 
 impl System {
     fn read() -> System {
@@ -70,7 +76,9 @@ impl System {
             let _ = RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut u32 as *mut _), Some(&mut size));
             let mut moves = BOOL(1);
             let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut BOOL as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            System { transparent: on != 0, motion: Motion { reduced: !moves.as_bool(), ..Default::default() } }
+            let able = CompositionCapabilities::GetForCurrentView().and_then(|c| c.AreEffectsSupported()).unwrap_or(true)
+                && UISettings::new().and_then(|s| s.AdvancedEffectsEnabled()).unwrap_or(true);
+            System { transparent: on != 0 && able, motion: Motion { reduced: !moves.as_bool(), ..Default::default() } }
         }
     }
 }
@@ -444,7 +452,12 @@ impl App {
         let (hwnd, k) = (self.hwnd, self.scale);
         let resize = move |w: i32, h: i32| unsafe { PostMessageW(Some(hwnd), WM_APP, WPARAM((w as f32 * k) as usize), LPARAM((h as f32 * k) as isize)) };
         match step + 1 {
-            1 => { self.pointer = Some((self.origin[PAGE].0 + 300.0 * self.scale, 440.0 * self.scale)); self.point() }
+            1 => {
+                if let Some((dir, _)) = &self.shots { let _ = std::fs::write(dir.join("glass.txt"), if self.can_blur && self.system.transparent { "see-through" } else { "solid: this PC has no transparency effects" }); }
+                self.look(Look { dark: true, accent: Accent::Blue })?;
+                self.pointer = Some((self.origin[PAGE].0 + 300.0 * self.scale, 440.0 * self.scale));
+                self.point()
+            }
             2 => { self.pointer = None; self.point()?; self.sample = 1; self.tell(sample::playing(754)) }
             3 => self.press(PILL, Act::Pill, None),
             4 => { self.go(Page::Activity)?; self.press(PILL, Act::Pill, None) }
