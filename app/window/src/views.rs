@@ -79,7 +79,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     fn card(&self, at: Rect) { self.p.fill(at, 18.0, self.t.card) }
     fn spot(&mut self, at: Rect, radius: f32, act: Act, label: &str) { self.spots.push(Spot { at, radius, act, label: label.into() }) }
     fn button(&mut self, at: Rect, label: &str, act: Act) {
-        self.p.fill(at, at.h / 2.0, self.t.raised);
+        self.p.fill(at, at.h / 2.0, self.t.button);
         self.put(label, at, 13.0, BOLD, self.t.text, Align::Center);
         self.spot(at, at.h / 2.0, act, label);
     }

@@ -16,6 +16,8 @@ pub struct Theme {
     pub card: Color,
     pub well: Color,
     pub raised: Color,
+    /// A button, and the page the bar is on. White on white can't be seen, so light glass uses grey.
+    pub button: Color,
     pub hover: Color,
     pub line: Color,
     pub rim: Color,
@@ -40,10 +42,10 @@ impl Theme {
         };
         if look.dark {
             Theme { look, tint: rgb(0x0D0F15).alpha(0.86), solid: rgb(0x14161D), island: rgb(0x08090D).alpha(0.88), card: w.alpha(0.06), well: w.alpha(0.07),
-                raised: w.alpha(0.13), hover: w.alpha(0.05), line: w.alpha(0.09), rim: w.alpha(0.18), text: rgb(0xF4F5F8), muted: rgb(0xC6CAD3), accent }
+                raised: w.alpha(0.13), button: w.alpha(0.13), hover: w.alpha(0.05), line: w.alpha(0.09), rim: w.alpha(0.18), text: rgb(0xF4F5F8), muted: rgb(0xC6CAD3), accent }
         } else {
             Theme { look, tint: rgb(0xF3F4F8).alpha(0.88), solid: rgb(0xEFF0F5), island: rgb(0xFFFFFF).alpha(0.88), card: w.alpha(0.55), well: b.alpha(0.05),
-                raised: w.alpha(0.90), hover: b.alpha(0.04), line: b.alpha(0.09), rim: b.alpha(0.12), text: rgb(0x16181D), muted: rgb(0x454B56), accent }
+                raised: w.alpha(0.90), button: b.alpha(0.07), hover: b.alpha(0.04), line: b.alpha(0.09), rim: b.alpha(0.12), text: rgb(0x16181D), muted: rgb(0x454B56), accent }
         }
     }
 
@@ -82,7 +84,7 @@ mod tests {
                 let mut places = Vec::new();
                 for (name, under) in [("window", window), ("solid window", t.solid), ("island", island), ("solid island", t.island.alpha(1.0))] {
                     places.push((name.to_string(), under));
-                    for (on, layer) in [("card", t.card), ("well", t.well), ("raised", t.raised)] { places.push((format!("{on} on {name}"), over(layer, under))) }
+                    for (on, layer) in [("card", t.card), ("well", t.well), ("raised", t.raised), ("button", t.button)] { places.push((format!("{on} on {name}"), over(layer, under))) }
                     places.push((format!("hovered card on {name}"), over(t.hover, over(t.card, under))));
                 }
                 for (place, under) in places {

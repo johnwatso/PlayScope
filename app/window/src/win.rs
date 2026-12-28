@@ -187,7 +187,7 @@ impl App {
         for g in self.islands.iter().chain([&self.pill]) { g.style(&style, &palette)? }
         for f in &self.hover { f.color(&self.gfx, t.hover)? }
         for f in &self.ring { f.color(&self.gfx, t.accent)? }
-        self.chosen.color(&self.gfx, t.raised)?;
+        self.chosen.color(&self.gfx, t.button)?;
         unsafe {
             let dark = BOOL(t.look.dark as i32);
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
