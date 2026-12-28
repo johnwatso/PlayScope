@@ -135,3 +135,54 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content -Raw app/Cargo.toml), '(?m)^version = "(.+?)"').Groups[1].Value
           ./scripts/test-installer.ps1 -Setup (Resolve-Path dist/PlayScope-Setup.exe) -Version $version
+  build-window:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the test program for the new window
+        run: |
+          # GitHub's package servers sometimes hang, so give up and try again.
+          for attempt in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'apt-get update -qq && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix' && break
+            [ "$attempt" -lt 3 ]
+            sudo dpkg --configure -a
+          done
+          rustup target add x86_64-pc-windows-gnu
+          cargo test --locked --manifest-path app/window/Cargo.toml
+          cd app/window && cargo build --locked --release --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-test
+          path: app/window/target/x86_64-pc-windows-gnu/release/playscope-window.exe
+          retention-days: 7
+  window:
+    needs: build-window
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-test
+      - name: Open the new window on Windows and take pictures of it
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize EnableTransparency 1 -Type DWord
+          $app = Start-Process ./playscope-window.exe -ArgumentList '--shots', 'shots' -PassThru
+          if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'The window did not finish its pictures.' }
+          if (Test-Path shots/error.txt) { throw (Get-Content -Raw shots/error.txt) }
+          Add-Type -AssemblyName System.Drawing
+          $files = Get-ChildItem shots/*.bmp
+          foreach ($file in $files) {
+            $image = [System.Drawing.Image]::FromFile($file.FullName)
+            $image.Save([IO.Path]::ChangeExtension($file.FullName, '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $image.Dispose()
+          }
+          if ($app.ExitCode -ne 0 -or $files.Count -lt 14) { throw "Exit code $($app.ExitCode), $($files.Count) pictures" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-pictures
+          path: |
+            shots/*.png
+            shots/error.txt
+          retention-days: 7

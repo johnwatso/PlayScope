@@ -1,0 +1,11 @@
+[package]
+name = "smooth-shapes"
+description = "Colours, palettes taken from a wallpaper, and rectangles"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.90"
+authors = ["Smooth contributors"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

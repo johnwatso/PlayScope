@@ -75,6 +75,7 @@ Opening **Live** makes the selected PC upload more often. When nobody is watchin
 PlayScope is under the [MIT licence](LICENSE), with these exceptions:
 
 - `raven-src/` is [Raven](raven-src/NOTICE), under the Apache License 2.0, with its own third-party parts.
+- `app/smooth/` is part of [Smooth](app/smooth/README.md), under the MIT licence or the Apache License 2.0. The rest of Smooth is under the GPL and isn't used here.
 - `playscope-amd.exe`, the optional AMD helper in releases, is built with AMD's ADLX SDK and has [its own agreement](amd/EULA.txt). Its source in `amd/` is MIT. AMD's SDK is not in this repository.
 - The installer includes [other programs](installer/THIRD-PARTY.txt) under their own licences.
 
