@@ -36,7 +36,7 @@ services:
       DOCKER_INFLUXDB_INIT_PASSWORD_FILE: /secrets/password
       DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-home}
       DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-hopwatch}
-      DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUX_RETENTION:-8760h}
+      DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUX_RETENTION:-0} # 0 keeps recordings for good
       DOCKER_INFLUXDB_INIT_ADMIN_TOKEN_FILE: /secrets/token
     volumes:
       - influx-data:/var/lib/influxdb2
