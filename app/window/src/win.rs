@@ -76,7 +76,7 @@ impl System {
             let _ = RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut u32 as *mut _), Some(&mut size));
             let mut moves = BOOL(1);
             let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut BOOL as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            let able = CompositionCapabilities::GetForCurrentView().and_then(|c| c.AreEffectsSupported()).unwrap_or(true)
+            let able = CompositionCapabilities::GetForCurrentView().and_then(|c| c.AreEffectsFast()).unwrap_or(true)
                 && UISettings::new().and_then(|s| s.AdvancedEffectsEnabled()).unwrap_or(true);
             System { transparent: on != 0 && able, motion: Motion { reduced: !moves.as_bool(), ..Default::default() } }
         }
@@ -453,7 +453,10 @@ impl App {
         let resize = move |w: i32, h: i32| unsafe { PostMessageW(Some(hwnd), WM_APP, WPARAM((w as f32 * k) as usize), LPARAM((h as f32 * k) as isize)) };
         match step + 1 {
             1 => {
-                if let Some((dir, _)) = &self.shots { let _ = std::fs::write(dir.join("glass.txt"), if self.can_blur && self.system.transparent { "see-through" } else { "solid: this PC has no transparency effects" }); }
+                if let Some((dir, _)) = &self.shots { let caps = CompositionCapabilities::GetForCurrentView();
+                    let _ = std::fs::write(dir.join("glass.txt"), format!("see-through: {}\nblur allowed for this window: {}\neffects supported: {:?}\neffects fast: {:?}\ntransparency effects: {:?}\n",
+                        self.can_blur && self.system.transparent, self.can_blur, caps.as_ref().map(|c| c.AreEffectsSupported()), caps.as_ref().map(|c| c.AreEffectsFast()), UISettings::new().and_then(|s| s.AdvancedEffectsEnabled())));
+                }
                 self.look(Look { dark: true, accent: Accent::Blue })?;
                 self.pointer = Some((self.origin[PAGE].0 + 300.0 * self.scale, 440.0 * self.scale));
                 self.point()
