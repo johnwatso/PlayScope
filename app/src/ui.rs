@@ -1,7 +1,7 @@
 //! The window: a sidebar, five pages (Overview, Activity, Recordings, Tuning, Settings) and a status bar, and how a View is shown on them.
 //! It knows nothing about capturing, so that scripts/preview-ui.sh can draw it on any computer.
 use raven::*;
-use crate::appearance::{Look, Tone};
+use crate::appearance::*;
 use std::path::PathBuf;
 
 type Rgb = (f32, f32, f32);
@@ -207,10 +207,10 @@ fn nav(page: Page, label: &str) -> String {
     let key = page.key();
     format!(r##"
       <Button Name="nav.{key}" Style="Flat" Class="nav" OnClicked="nav.{key}" Tooltip="{label}" Height="44">
-        <HBox Spacing="12" Slot.HAlign="Left">
-          <Border Name="nav.{key}.bar" CornerRadius="2" Visibility="Hidden" Slot.VAlign="Center"><Spacer Width="3" Height="18"/></Border>
+        <HBox Spacing="{GAP_CARDS}" Slot.HAlign="Left">
+          <Border Name="nav.{key}.bar" CornerRadius="{ROUND_BAR}" Visibility="Hidden" Slot.VAlign="Center"><Spacer Width="3" Height="18"/></Border>
           {icon}
-          <Label Name="nav.{key}.label" Text="{label}" TextSize="14" Slot.VAlign="Center"/>
+          <Label Name="nav.{key}.label" Text="{label}" TextSize="{TEXT_BODY}" Slot.VAlign="Center"/>
         </HBox>
       </Button>"##, icon = icon(key, 20, ""))
 }
@@ -218,12 +218,12 @@ fn nav(page: Page, label: &str) -> String {
 /// A number with what it is under it, and an icon before both.
 fn stat(name: &str, icon_name: &str, label: &str, bold: &str) -> String {
     format!(r##"
-        <Border Name="{name}.card" Class="card" CornerRadius="8" Padding="16,12" Slot.Fill="1">
-          <HBox Spacing="12">
+        <Border Name="{name}.card" Class="card" CornerRadius="{ROUND_CARD}" Padding="{PAD_CARD}" Slot.Fill="1">
+          <HBox Spacing="{GAP_CARDS}">
             {icon}
             <VBox Spacing="0" Slot.Fill="1">
-              <Label Name="{name}" Text="–" TextSize="24" {bold}/>
-              <Label Name="{name}.label" Text="{label}" Wrap="true" TextSize="12" Class="muted"/>
+              <Label Name="{name}" Text="–" TextSize="{TEXT_FIGURE}" {bold}/>
+              <Label Name="{name}.label" Text="{label}" Wrap="true" TextSize="{TEXT_CAPTION}" Class="muted"/>
             </VBox>
           </HBox>
         </Border>"##, icon = icon(icon_name, 22, &format!(r#"Name="{name}.icon""#)))
@@ -231,10 +231,10 @@ fn stat(name: &str, icon_name: &str, label: &str, bold: &str) -> String {
 
 /// Primary readings share a baseline, with smaller temperatures below the chart.
 fn metric(name: &str, label: &str, bold: &str) -> String {
-    let size = if matches!(name, "gpu" | "cpu") { 23 } else { 32 };
+    let size = if matches!(name, "gpu" | "cpu") { TEXT_FIGURE_SMALL } else { TEXT_FIGURE_LARGE };
     format!(r#"
-            <VBox Name="{name}.tile" Spacing="3" Slot.Fill="1">
-              <Label Text="{label}" TextSize="14" Class="muted"/>
+            <VBox Name="{name}.tile" Spacing="{GAP_FIGURE}" Slot.Fill="1">
+              <Label Text="{label}" TextSize="{TEXT_BODY}" Class="muted"/>
               <Label Name="{name}" Text="–" TextSize="{size}" {bold}/>
             </VBox>"#)
 }
@@ -243,59 +243,59 @@ fn metric(name: &str, label: &str, bold: &str) -> String {
 fn cover(name: &str, width: u32, height: u32, text: u32) -> String {
     format!(r##"
           <Overlay Slot.VAlign="Top">
-            <Border Name="{name}.tile" CornerRadius="6"><Spacer Width="{width}" Height="{height}"/></Border>
+            <Border Name="{name}.tile" CornerRadius="{ROUND_TILE}"><Spacer Width="{width}" Height="{height}"/></Border>
             <Label Name="{name}.initials" Text="" TextSize="{text}" Color="#EBEDF2" Slot.HAlign="Center" Slot.VAlign="Center"/>
-            <Image Name="{name}.art" Width="{width}" Height="{height}" CornerRadius="6" Stretch="Cover"/>
+            <Image Name="{name}.art" Width="{width}" Height="{height}" CornerRadius="{ROUND_TILE}" Stretch="Cover"/>
           </Overlay>"##)
 }
 
 fn game_card(name: &str, bold: &str) -> String {
-    let squares: String = (0..SQUARES).map(|i| format!(r##"<Border Name="{name}.{i}" CornerRadius="3" Width="11" Height="11" Visibility="Collapsed"></Border>"##)).collect();
+    let squares: String = (0..SQUARES).map(|i| format!(r##"<Border Name="{name}.{i}" CornerRadius="{ROUND_MARK}" Width="11" Height="11" Visibility="Collapsed"></Border>"##)).collect();
     format!(r##"
-      <Border Name="{name}" Class="card" CornerRadius="8" Padding="12" Visibility="Collapsed">
-        <HBox Spacing="16">
+      <Border Name="{name}" Class="card" CornerRadius="{ROUND_CARD}" Padding="{PAD_GAME}" Visibility="Collapsed">
+        <HBox Spacing="{GAP_COLUMNS}">
           {cover}
-          <VBox Spacing="2" Slot.Fill="1">
-            <HBox Spacing="12">
-              <VBox Spacing="2" Slot.Fill="1">
-                <Label Name="{name}.name" Text="" Wrap="true" TextSize="16" {bold}/>
-                <Label Name="{name}.summary" Text="" Wrap="true" TextSize="13" Class="muted"/>
+          <VBox Spacing="{GAP_LINES}" Slot.Fill="1">
+            <HBox Spacing="{GAP_CARDS}">
+              <VBox Spacing="{GAP_LINES}" Slot.Fill="1">
+                <Label Name="{name}.name" Text="" Wrap="true" TextSize="{TEXT_NAME}" {bold}/>
+                <Label Name="{name}.summary" Text="" Wrap="true" TextSize="{TEXT_SMALL}" Class="muted"/>
               </VBox>
               <VBox Name="{name}.fps.box" Spacing="0">
-                <Label Name="{name}.fps" Text="" TextSize="22" Slot.HAlign="Right" {bold}/>
-                <Label Text="Avg FPS" TextSize="12" Class="muted" Slot.HAlign="Right"/>
+                <Label Name="{name}.fps" Text="" TextSize="{TEXT_FIGURE_GAME}" Slot.HAlign="Right" {bold}/>
+                <Label Text="Avg FPS" TextSize="{TEXT_CAPTION}" Class="muted" Slot.HAlign="Right"/>
               </VBox>
             </HBox>
-            <WrapBox Spacing="3" Slot.Padding="0,8,0,0">{squares}</WrapBox>
+            <WrapBox Spacing="{GAP_FIGURE}" Slot.Padding="0,8,0,0">{squares}</WrapBox>
           </VBox>
         </HBox>
-      </Border>"##, cover = cover(name, 48, 72, 16))
+      </Border>"##, cover = cover(name, 48, 72, TEXT_NAME))
 }
 
 fn heading(title: &str, lead: &str, bold: &str) -> String {
     format!(r##"
-      <VBox Spacing="2">
-        <Label Text="{title}" TextSize="28" {bold}/>
-        <Label Text="{lead}" TextSize="13" Class="muted" Wrap="true"/>
+      <VBox Spacing="{GAP_LINES}">
+        <Label Text="{title}" TextSize="{TEXT_TITLE}" {bold}/>
+        <Label Text="{lead}" TextSize="{TEXT_SMALL}" Class="muted" Wrap="true"/>
       </VBox>"##)
 }
 
 fn notices() -> String {
-    r##"
-      <Border Name="notice" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed">
-        <HBox Spacing="12">
+    format!(r##"
+      <Border Name="notice" CornerRadius="{ROUND_CARD}" Class="notice" Padding="{PAD_CARD}" Visibility="Collapsed">
+        <HBox Spacing="{GAP_CARDS}">
           <Image Source="icons/warning.svg" Width="20" Height="20" Name="notice.icon" Slot.VAlign="Center"/>
-          <Label Name="notice.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+          <Label Name="notice.text" Text="" TextSize="{TEXT_SMALL}" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
           <Button Name="notice.fix" Text="Fix FPS" OnClicked="fps.fix" Slot.VAlign="Center"/>
         </HBox>
       </Border>
-      <Border Name="outdated" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed">
-        <HBox Spacing="12">
+      <Border Name="outdated" CornerRadius="{ROUND_CARD}" Class="notice" Padding="{PAD_CARD}" Visibility="Collapsed">
+        <HBox Spacing="{GAP_CARDS}">
           <Image Source="icons/warning.svg" Width="20" Height="20" Name="outdated.icon" Slot.VAlign="Center"/>
-          <Label Name="outdated.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+          <Label Name="outdated.text" Text="" TextSize="{TEXT_SMALL}" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
           <Button Text="Open dashboard settings" OnClicked="dashboard.settings" Slot.VAlign="Center"/>
         </HBox>
-      </Border>"##.into()
+      </Border>"##)
 }
 
 /// Subtle separators keep the targets large without drawing a card around each row.
@@ -306,106 +306,106 @@ fn history_rows(prefix: &str, count: usize, bold: &str) -> String {
         <VBox Name="{name}" Spacing="0" Visibility="Collapsed">
           <Border Class="line"><Spacer Height="1"/></Border>
           <Button Name="{name}.button" OnClicked="{name}.expand" Style="Flat" Class="nav">
-            <HBox Spacing="8" Slot.Padding="0,4">
+            <HBox Spacing="{GAP_CONTROLS}" Slot.Padding="0,4">
               {cover}
-              <Label Name="{name}.game" Text="" TextSize="14" Slot.Fill="1" Slot.VAlign="Center" Wrap="true" {bold}/>
-              <Label Name="{name}.when" Text="" Width="108" TextSize="13" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
-              <Label Name="{name}.duration" Text="" Width="84" TextSize="13" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
-              <Label Name="{name}.fps" Text="" Width="66" TextSize="14" Slot.VAlign="Center" TextAlign="Right" {bold}/>
-              <Label Name="{name}.network" Text="" Width="104" TextSize="13" Slot.VAlign="Center" TextAlign="Right"/>
+              <Label Name="{name}.game" Text="" TextSize="{TEXT_BODY}" Slot.Fill="1" Slot.VAlign="Center" Wrap="true" {bold}/>
+              <Label Name="{name}.when" Text="" Width="108" TextSize="{TEXT_SMALL}" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
+              <Label Name="{name}.duration" Text="" Width="84" TextSize="{TEXT_SMALL}" Class="muted" Slot.VAlign="Center" TextAlign="Right"/>
+              <Label Name="{name}.fps" Text="" Width="66" TextSize="{TEXT_BODY}" Slot.VAlign="Center" TextAlign="Right" {bold}/>
+              <Label Name="{name}.network" Text="" Width="104" TextSize="{TEXT_SMALL}" Slot.VAlign="Center" TextAlign="Right"/>
             </HBox>
           </Button>
-          <Label Name="{name}.detail" Visibility="Collapsed" Text="" TextSize="13" Class="muted" Wrap="true" Slot.Padding="12,3,12,12"/>
-        </VBox>"##, cover = cover(&name, 32, 32, 12))
+          <Label Name="{name}.detail" Visibility="Collapsed" Text="" TextSize="{TEXT_SMALL}" Class="muted" Wrap="true" Slot.Padding="12,3,12,12"/>
+        </VBox>"##, cover = cover(&name, 32, 32, TEXT_CAPTION))
     }).collect();
     format!(r##"
-        <HBox Spacing="8" Slot.Padding="12,4,12,8">
-          <Label Text="Game" TextSize="12" Class="muted" Slot.Fill="1"/>
-          <Label Text="Started" TextSize="12" Class="muted" Width="108" TextAlign="Right"/>
-          <Label Text="Duration" TextSize="12" Class="muted" Width="84" TextAlign="Right"/>
-          <Label Text="Avg FPS" TextSize="12" Class="muted" Width="66" TextAlign="Right"/>
-          <Label Text="Network" TextSize="12" Class="muted" Width="104" TextAlign="Right"/>
+        <HBox Spacing="{GAP_CONTROLS}" Slot.Padding="12,4,12,8">
+          <Label Text="Game" TextSize="{TEXT_CAPTION}" Class="muted" Slot.Fill="1"/>
+          <Label Text="Started" TextSize="{TEXT_CAPTION}" Class="muted" Width="108" TextAlign="Right"/>
+          <Label Text="Duration" TextSize="{TEXT_CAPTION}" Class="muted" Width="84" TextAlign="Right"/>
+          <Label Text="Avg FPS" TextSize="{TEXT_CAPTION}" Class="muted" Width="66" TextAlign="Right"/>
+          <Label Text="Network" TextSize="{TEXT_CAPTION}" Class="muted" Width="104" TextAlign="Right"/>
         </HBox>
         {rows}"##)
 }
 
 fn summary_metric(name: &str, title: &str, bold: &str) -> String {
     format!(r#"
-        <VBox Name="last.{name}.card" Slot.Fill="1" Spacing="2">
-          <Label Name="last.{name}.label" Text="{title}" Class="muted" TextSize="14"/>
-          <Label Name="last.{name}" Text="" TextSize="32" {bold}/>
-          <Label Name="last.{name}.note" Text="" Class="muted" TextSize="12" Wrap="true"/>
+        <VBox Name="last.{name}.card" Slot.Fill="1" Spacing="{GAP_LINES}">
+          <Label Name="last.{name}.label" Text="{title}" Class="muted" TextSize="{TEXT_BODY}"/>
+          <Label Name="last.{name}" Text="" TextSize="{TEXT_FIGURE_LARGE}" {bold}/>
+          <Label Name="last.{name}.note" Text="" Class="muted" TextSize="{TEXT_CAPTION}" Wrap="true"/>
         </VBox>"#)
 }
 
 fn overview_xml(bold: &str) -> String {
     format!(r##"
     <ScrollBox Name="page.overview">
-     <VBox Spacing="18" Slot.Padding="28,22,28,24">
-      <HBox Name="hero" Spacing="12">
-        <Label Text="Overview" TextSize="28" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
-        <Border Name="hero.badge" CornerRadius="18" Padding="14,7" Slot.VAlign="Center">
-          <HBox Spacing="8">
-            <Border Name="hero.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
-            <Label Name="hero.title" Text="" TextSize="14" {bold}/>
+     <VBox Spacing="{GAP_PAGE}" Slot.Padding="{PAD_PAGE}">
+      <HBox Name="hero" Spacing="{GAP_CARDS}">
+        <Label Text="Overview" TextSize="{TEXT_TITLE}" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
+        <Border Name="hero.badge" CornerRadius="{ROUND_PILL}" Padding="{PAD_PILL}" Slot.VAlign="Center">
+          <HBox Spacing="{GAP_CONTROLS}">
+            <Border Name="hero.dot" CornerRadius="{ROUND_DOT}" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
+            <Label Name="hero.title" Text="" TextSize="{TEXT_BODY}" {bold}/>
           </HBox>
         </Border>
       </HBox>
-      <Label Name="hero.text" Text="" TextSize="14" Class="muted" Wrap="true"/>
-      <VBox Name="live" Spacing="16" Visibility="Collapsed">
-        <HBox Spacing="12">
-          <VBox Spacing="2" Slot.Fill="1">
-            <Label Name="live.game" Text="" TextSize="28" Wrap="true" {bold}/>
-            <Label Name="live.place" Text="" TextSize="14" Class="muted"/>
+      <Label Name="hero.text" Text="" TextSize="{TEXT_BODY}" Class="muted" Wrap="true"/>
+      <VBox Name="live" Spacing="{GAP_COLUMNS}" Visibility="Collapsed">
+        <HBox Spacing="{GAP_CARDS}">
+          <VBox Spacing="{GAP_LINES}" Slot.Fill="1">
+            <Label Name="live.game" Text="" TextSize="{TEXT_TITLE}" Wrap="true" {bold}/>
+            <Label Name="live.place" Text="" TextSize="{TEXT_BODY}" Class="muted"/>
           </VBox>
-          <Border Name="live.badge" CornerRadius="18" Padding="14,7" Slot.VAlign="Center">
-            <HBox Spacing="10">
-              <Border Name="live.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
-              <Label Name="live.state" Text="" TextSize="14" {bold}/>
-              <Label Name="live.time" Text="" TextSize="14" {bold}/>
+          <Border Name="live.badge" CornerRadius="{ROUND_PILL}" Padding="{PAD_PILL}" Slot.VAlign="Center">
+            <HBox Spacing="{GAP_ROW}">
+              <Border Name="live.dot" CornerRadius="{ROUND_DOT}" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border>
+              <Label Name="live.state" Text="" TextSize="{TEXT_BODY}" {bold}/>
+              <Label Name="live.time" Text="" TextSize="{TEXT_BODY}" {bold}/>
             </HBox>
           </Border>
         </HBox>
-        <HBox Spacing="10" Slot.Padding="0,6,0,0">{fps}{low}{ping}{loss}</HBox>
-        <Border Name="chart.card" Class="card" CornerRadius="12" Padding="16,12">
-          <VBox Spacing="6">
-            <HBox><Label Text="Frame rate" TextSize="15" Slot.Fill="1" {bold}/><Label Text="Last 2 minutes" TextSize="13" Class="muted"/></HBox>
+        <HBox Spacing="{GAP_ROW}" Slot.Padding="0,6,0,0">{fps}{low}{ping}{loss}</HBox>
+        <Border Name="chart.card" Class="card" CornerRadius="{ROUND_PANEL}" Padding="{PAD_CARD}">
+          <VBox Spacing="{GAP_ICON}">
+            <HBox><Label Text="Frame rate" TextSize="{TEXT_LEAD}" Slot.Fill="1" {bold}/><Label Text="Last 2 minutes" TextSize="{TEXT_SMALL}" Class="muted"/></HBox>
             <Plot Name="chart" Height="144" Legend="Hidden"/>
-            <Label Name="chart.none" Text="Waiting for the first frame samples…" TextSize="13" Class="muted" Visibility="Collapsed"/>
+            <Label Name="chart.none" Text="Waiting for the first frame samples…" TextSize="{TEXT_SMALL}" Class="muted" Visibility="Collapsed"/>
           </VBox>
         </Border>
-        <HBox Spacing="20">
-          <VBox Name="spikes.card" Slot.Fill="2" Spacing="4" Slot.VAlign="Center">
-            <Label Name="spikes" Text="" TextSize="17" {bold}/>
-            <Label Name="event" Text="" TextSize="13" Wrap="true" Class="muted"/>
+        <HBox Spacing="{GAP_WIDE}">
+          <VBox Name="spikes.card" Slot.Fill="2" Spacing="{GAP_LABEL}" Slot.VAlign="Center">
+            <Label Name="spikes" Text="" TextSize="{TEXT_SECTION}" {bold}/>
+            <Label Name="event" Text="" TextSize="{TEXT_SMALL}" Wrap="true" Class="muted"/>
           </VBox>
           {gpu}{cpu}
         </HBox>
       </VBox>
       {notices}
-      <Border Name="setup.card" CornerRadius="12" Class="card" Padding="20" Visibility="Collapsed">
-        <VBox Spacing="10">
-          <Label Text="Where should your history go?" TextSize="18" {bold}/>
-          <Label Text="This PC keeps 7 days. A dashboard keeps your full history across PCs." TextSize="14" Wrap="true"/>
-          <Label Text="To connect an existing dashboard, open it on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="13" Class="muted" Wrap="true"/>
-          <HBox Spacing="8">
+      <Border Name="setup.card" CornerRadius="{ROUND_PANEL}" Class="card" Padding="{PAD_PANEL}" Visibility="Collapsed">
+        <VBox Spacing="{GAP_ROW}">
+          <Label Text="Where should your history go?" TextSize="{TEXT_PROMPT}" {bold}/>
+          <Label Text="This PC keeps 7 days. A dashboard keeps your full history across PCs." TextSize="{TEXT_BODY}" Wrap="true"/>
+          <Label Text="To connect an existing dashboard, open it on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="{TEXT_SMALL}" Class="muted" Wrap="true"/>
+          <HBox Spacing="{GAP_CONTROLS}">
             <Button Text="Open setup guide" OnClicked="dashboard.open"/>
             <Button Text="Use this PC only" OnClicked="setup.skip"/>
           </HBox>
         </VBox>
       </Border>
-      <Border Name="last" Class="card" CornerRadius="12" Padding="22,18">
-        <VBox Spacing="16">
-          <HBox Spacing="14">
+      <Border Name="last" Class="card" CornerRadius="{ROUND_PANEL}" Padding="{PAD_SESSION}">
+        <VBox Spacing="{GAP_COLUMNS}">
+          <HBox Spacing="{GAP_SECTIONS}">
             {cover}
-            <VBox Spacing="1" Slot.Fill="1" Slot.VAlign="Center">
-              <Label Text="Last session" TextSize="13" Class="muted"/>
-              <Label Name="last.game" Text="" TextSize="21" Wrap="true" {bold}/>
+            <VBox Spacing="{GAP_HAIRLINE}" Slot.Fill="1" Slot.VAlign="Center">
+              <Label Text="Last session" TextSize="{TEXT_SMALL}" Class="muted"/>
+              <Label Name="last.game" Text="" TextSize="{TEXT_SESSION}" Wrap="true" {bold}/>
             </VBox>
-            <Label Name="last.when" Text="" TextSize="14" Class="muted" Slot.VAlign="Center"/>
+            <Label Name="last.when" Text="" TextSize="{TEXT_BODY}" Class="muted" Slot.VAlign="Center"/>
           </HBox>
           <Border Class="line"><Spacer Height="1"/></Border>
-          <HBox Spacing="18">
+          <HBox Spacing="{GAP_PAGE}">
             {last_fps}
             <Border Name="last.spikes.line" Class="line"><Spacer Width="1"/></Border>
             {last_spikes}
@@ -416,23 +416,23 @@ fn overview_xml(bold: &str) -> String {
       </Border>
       <VBox Name="played" Spacing="0">
         <HBox Slot.Padding="0,0,0,8">
-          <Label Text="Recent activity" TextSize="18" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
+          <Label Text="Recent activity" TextSize="{TEXT_PROMPT}" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
           <Button Style="Flat" OnClicked="nav.activity">
-            <HBox Spacing="6"><Label Text="View all" TextSize="14" Class="accent" Slot.VAlign="Center"/>{arrow}</HBox>
+            <HBox Spacing="{GAP_ICON}"><Label Text="View all" TextSize="{TEXT_BODY}" Class="accent" Slot.VAlign="Center"/>{arrow}</HBox>
           </Button>
         </HBox>
         {rows}
       </VBox>
-      <Border Name="overview.empty" Class="card" CornerRadius="12" Padding="20" Visibility="Collapsed">
-        <VBox Spacing="8">
-          <Label Text="Waiting for your first game" TextSize="17" {bold}/>
-          <Label Text="Start a game to see live readings. Your results will appear here when you finish." TextSize="14" Class="muted" Wrap="true"/>
+      <Border Name="overview.empty" Class="card" CornerRadius="{ROUND_PANEL}" Padding="{PAD_PANEL}" Visibility="Collapsed">
+        <VBox Spacing="{GAP_CONTROLS}">
+          <Label Text="Waiting for your first game" TextSize="{TEXT_SECTION}" {bold}/>
+          <Label Text="Start a game to see live readings. Your results will appear here when you finish." TextSize="{TEXT_BODY}" Class="muted" Wrap="true"/>
           <HBox><Button Text="Choose games" OnClicked="settings.games"/></HBox>
         </VBox>
       </Border>
      </VBox>
     </ScrollBox>"##,
-        cover = cover("last", 44, 44, 17), notices = notices(), rows = history_rows("recent", RECENT, bold),
+        cover = cover("last", 44, 44, TEXT_SECTION), notices = notices(), rows = history_rows("recent", RECENT, bold),
         fps = metric("fps", "FPS", bold), low = metric("low", "1% low", bold), ping = metric("ping", "Ping", bold), loss = metric("loss", "Packet loss", bold),
         gpu = metric("gpu", "GPU", bold), cpu = metric("cpu", "CPU", bold),
         last_fps = summary_metric("fps", "Average FPS", bold), last_spikes = summary_metric("spikes", "Lag spikes", bold),
@@ -443,30 +443,30 @@ fn activity_xml(bold: &str) -> String {
     let games: String = (0..GAMES).map(|i| game_card(&format!("game{i}"), bold)).collect();
     format!(r##"
     <ScrollBox Name="page.activity">
-     <VBox Spacing="18" Slot.Padding="28,22,28,24">
+     <VBox Spacing="{GAP_PAGE}" Slot.Padding="{PAD_PAGE}">
       <HBox>
-        <Label Text="Activity" TextSize="28" {bold} Slot.Fill="1"/>
+        <Label Text="Activity" TextSize="{TEXT_TITLE}" {bold} Slot.Fill="1"/>
         <Button Name="activity.live" Text="View live" OnClicked="nav.overview" Slot.VAlign="Center" Visibility="Collapsed"/>
       </HBox>
-      <Label Text="Last 7 days on this PC" Class="muted" TextSize="14"/>
-      <HBox Name="totals" Spacing="12">{count}{time}{fps}</HBox>
+      <Label Text="Last 7 days on this PC" Class="muted" TextSize="{TEXT_BODY}"/>
+      <HBox Name="totals" Spacing="{GAP_CARDS}">{count}{time}{fps}</HBox>
       <Expander Name="games" Title="Games and network history" Expanded="false">
-        <VBox Spacing="10" Slot.Padding="8">
-          <Label Name="games.key" Text="" TextSize="13" Class="muted" Wrap="true"/>
+        <VBox Spacing="{GAP_ROW}" Slot.Padding="{PAD_EXPANDER}">
+          <Label Name="games.key" Text="" TextSize="{TEXT_SMALL}" Class="muted" Wrap="true"/>
           {games}
         </VBox>
       </Expander>
       <VBox Name="history" Spacing="0">
-        <HBox Spacing="8" Slot.Padding="0,0,0,10">
-          <Label Name="history.title" Text="" TextSize="17" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
+        <HBox Spacing="{GAP_CONTROLS}" Slot.Padding="0,0,0,10">
+          <Label Name="history.title" Text="" TextSize="{TEXT_SECTION}" {bold} Slot.Fill="1" Slot.VAlign="Center"/>
           <ComboBox Name="history.filter" Width="206" Tooltip="Filter recent activity by game"/>
         </HBox>
         {rows}
       </VBox>
-      <Border Name="activity.empty" Class="card" CornerRadius="12" Padding="20" Visibility="Collapsed">
-        <VBox Spacing="6">
-          <Label Text="No activity in the last 7 days" TextSize="17" {bold}/>
-          <Label Text="Matches and play sessions appear here once they end." TextSize="14" Class="muted" Wrap="true"/>
+      <Border Name="activity.empty" Class="card" CornerRadius="{ROUND_PANEL}" Padding="{PAD_PANEL}" Visibility="Collapsed">
+        <VBox Spacing="{GAP_ICON}">
+          <Label Text="No activity in the last 7 days" TextSize="{TEXT_SECTION}" {bold}/>
+          <Label Text="Matches and play sessions appear here once they end." TextSize="{TEXT_BODY}" Class="muted" Wrap="true"/>
         </VBox>
       </Border>
      </VBox>
@@ -476,11 +476,11 @@ fn activity_xml(bold: &str) -> String {
 
 /// A row of a settings group: what it is on the left, its control on the right.
 fn setting(title: &str, text: &str, control: &str) -> String {
-    let text = if text.is_empty() { String::new() } else { format!(r#"<Label Text="{text}" TextSize="12" Class="muted" Wrap="true"/>"#) };
+    let text = if text.is_empty() { String::new() } else { format!(r#"<Label Text="{text}" TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>"#) };
     format!(r##"
-        <Border Class="card plain" Padding="16,12">
-          <HBox Spacing="16">
-            <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center"><Label Text="{title}" TextSize="14" Wrap="true"/>{text}</VBox>
+        <Border Class="card plain" Padding="{PAD_CARD}">
+          <HBox Spacing="{GAP_COLUMNS}">
+            <VBox Spacing="{GAP_LINES}" Slot.Fill="1" Slot.VAlign="Center"><Label Text="{title}" TextSize="{TEXT_BODY}" Wrap="true"/>{text}</VBox>
             {control}
           </HBox>
         </Border>"##)
@@ -488,53 +488,53 @@ fn setting(title: &str, text: &str, control: &str) -> String {
 
 fn group(title: &str, rows: &str, bold: &str) -> String {
     format!(r##"
-      <VBox Spacing="8">
-        <Label Text="{title}" TextSize="17" Slot.Padding="0,6,0,0" {bold}/>
-        <Border Class="line" CornerRadius="4" Padding="1">
-          <VBox Spacing="1">{rows}</VBox>
+      <VBox Spacing="{GAP_CONTROLS}">
+        <Label Text="{title}" TextSize="{TEXT_SECTION}" Slot.Padding="0,6,0,0" {bold}/>
+        <Border Class="line" CornerRadius="{ROUND_GROUP}" Padding="1">
+          <VBox Spacing="{GAP_HAIRLINE}">{rows}</VBox>
         </Border>
       </VBox>"##)
 }
 
 /// A label over the control it names, for the forms on the Recordings page.
 fn field(label: &str, control: &str) -> String {
-    format!(r##"<VBox Spacing="4" Slot.Fill="1"><Label Text="{label}" TextSize="12"/>{control}</VBox>"##)
+    format!(r##"<VBox Spacing="{GAP_LABEL}" Slot.Fill="1"><Label Text="{label}" TextSize="{TEXT_CAPTION}"/>{control}</VBox>"##)
 }
 
 fn recordings_xml(bold: &str) -> String {
     let status = format!(r##"
-      <Border Name="rec.hero" Class="card" CornerRadius="8" Padding="20,18">
-        <VBox Spacing="14">
-          <HBox Spacing="18">
+      <Border Name="rec.hero" Class="card" CornerRadius="{ROUND_CARD}" Padding="{PAD_STATUS}">
+        <VBox Spacing="{GAP_SECTIONS}">
+          <HBox Spacing="{GAP_PAGE}">
             {icon}
-            <VBox Spacing="3" Slot.Fill="1" Slot.VAlign="Center">
-              <Label Name="rec.title" Text="" TextSize="20" Wrap="true" {bold}/>
-              <Label Name="rec.detail" Text="" TextSize="13" Class="muted" Wrap="true"/>
+            <VBox Spacing="{GAP_FIGURE}" Slot.Fill="1" Slot.VAlign="Center">
+              <Label Name="rec.title" Text="" TextSize="{TEXT_STATUS}" Wrap="true" {bold}/>
+              <Label Name="rec.detail" Text="" TextSize="{TEXT_SMALL}" Class="muted" Wrap="true"/>
             </VBox>
-            <Border Name="rec.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
+            <Border Name="rec.dot" CornerRadius="{ROUND_DOT}" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
           </HBox>
-          <VBox Name="rec.transfer" Spacing="6" Visibility="Collapsed">
-            <HBox Spacing="12"><Label Name="rec.current" Text="" TextSize="13" Wrap="true" Slot.Fill="1"/><Label Name="rec.speed" Text="" TextSize="13" Class="muted"/></HBox>
+          <VBox Name="rec.transfer" Spacing="{GAP_ICON}" Visibility="Collapsed">
+            <HBox Spacing="{GAP_CARDS}"><Label Name="rec.current" Text="" TextSize="{TEXT_SMALL}" Wrap="true" Slot.Fill="1"/><Label Name="rec.speed" Text="" TextSize="{TEXT_SMALL}" Class="muted"/></HBox>
             <ProgressBar Name="rec.bar" Value="0"/>
           </VBox>
         </VBox>
       </Border>
-      <HBox Name="rec.stats" Spacing="12">{pending}{archived}{reclaimed}</HBox>
-      <Border Name="rec.problem" CornerRadius="8" Class="notice" Padding="16,12" Visibility="Collapsed">
-        <HBox Spacing="12">
+      <HBox Name="rec.stats" Spacing="{GAP_CARDS}">{pending}{archived}{reclaimed}</HBox>
+      <Border Name="rec.problem" CornerRadius="{ROUND_CARD}" Class="notice" Padding="{PAD_CARD}" Visibility="Collapsed">
+        <HBox Spacing="{GAP_CARDS}">
           <Image Source="icons/warning.svg" Width="20" Height="20" Name="rec.problem.icon" Slot.VAlign="Center"/>
-          <Label Name="rec.problem.text" Text="" TextSize="13" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+          <Label Name="rec.problem.text" Text="" TextSize="{TEXT_SMALL}" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
         </HBox>
       </Border>
-      <VBox Name="rec.history.box" Spacing="8">
-        <HBox Spacing="8">
-          <Label Text="Recent transfers" TextSize="17" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
+      <VBox Name="rec.history.box" Spacing="{GAP_CONTROLS}">
+        <HBox Spacing="{GAP_CONTROLS}">
+          <Label Text="Recent transfers" TextSize="{TEXT_SECTION}" Slot.Fill="1" Slot.VAlign="Center" {bold}/>
           <Button Name="rec.retry" Text="Retry transfers" OnClicked="rec.retry" Slot.VAlign="Center"/>
           <Button Text="Open share" OnClicked="rec.open" Slot.VAlign="Center"/>
         </HBox>
         <ListView Name="rec.history" Height="128"/>
-        <Label Name="rec.selected" Text="" Wrap="true" TextSize="13" Class="muted" Selectable="true" Visibility="Collapsed"/>
-        <Label Name="rec.history.none" Text="Nothing has been archived yet." TextSize="12" Class="muted"/>
+        <Label Name="rec.selected" Text="" Wrap="true" TextSize="{TEXT_SMALL}" Class="muted" Selectable="true" Visibility="Collapsed"/>
+        <Label Name="rec.history.none" Text="Nothing has been archived yet." TextSize="{TEXT_CAPTION}" Class="muted"/>
       </VBox>"##,
         icon = icon("recordings", 44, r#"Name="rec.icon""#),
         pending = stat("rec.pending", "time", "Waiting", bold), archived = stat("rec.archived", "recordings", "Archived", bold),
@@ -543,51 +543,51 @@ fn recordings_xml(bold: &str) -> String {
         "Uses your saved settings. Turning this off pauses transfers immediately.",
         r#"<Checkbox Name="rec.enabled" Style="Switch" OnChanged="rec.enabled" Slot.VAlign="Center"/>"#);
     let setup = format!(r##"
-        <Border Class="card plain" Padding="16,12">
-          <VBox Spacing="8">
-            <Label Text="Network share" TextSize="14"/>
-            <Label Text="Enter a network path or a folder on a mapped drive. PlayScope uses your File Explorer credentials." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">
+        <Border Class="card plain" Padding="{PAD_CARD}">
+          <VBox Spacing="{GAP_CONTROLS}">
+            <Label Text="Network share" TextSize="{TEXT_BODY}"/>
+            <Label Text="Enter a network path or a folder on a mapped drive. PlayScope uses your File Explorer credentials." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+            <HBox Spacing="{GAP_CONTROLS}">
               <TextInput Name="rec.dest" Placeholder="\\NAS\Gameplay" MaxLength="260" Height="34" Slot.Fill="1" OnChanged="rec.preview"/>
               <Button Text="Browse…" OnClicked="rec.dest.browse"/>
               <Button Name="rec.test" Text="Test" OnClicked="rec.test"/>
             </HBox>
           </VBox>
         </Border>
-        <Border Class="card plain" Padding="16,12">
-          <VBox Spacing="8">
-            <Label Text="Recording folders" TextSize="14"/>
-            <Label Text="Where Radeon ReLive, NVIDIA, OBS and Discord save recordings on this PC are added for you. Folders inside them are included, and a recording is copied once its program has finished writing it." TextSize="12" Class="muted" Wrap="true"/>
+        <Border Class="card plain" Padding="{PAD_CARD}">
+          <VBox Spacing="{GAP_CONTROLS}">
+            <Label Text="Recording folders" TextSize="{TEXT_BODY}"/>
+            <Label Text="Where Radeon ReLive, NVIDIA, OBS and Discord save recordings on this PC are added for you. Folders inside them are included, and a recording is copied once its program has finished writing it." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
             <ListView Name="rec.sources" Height="72"/>
-            <HBox Spacing="8">
-              <Label Name="rec.sources.none" Text="No recording folders found on this PC." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
+            <HBox Spacing="{GAP_CONTROLS}">
+              <Label Name="rec.sources.none" Text="No recording folders found on this PC." TextSize="{TEXT_CAPTION}" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
               <Button Name="rec.source.remove" Text="Remove" OnClicked="rec.source.remove"/>
               <Button Text="Add folder…" OnClicked="rec.source.browse"/>
             </HBox>
-            <HBox Name="rec.found.row" Spacing="8">
+            <HBox Name="rec.found.row" Spacing="{GAP_CONTROLS}">
               <ComboBox Name="rec.found" Selected="-1" Slot.Fill="1"/>
               <Button Text="Add found folder" OnClicked="rec.found.add"/>
             </HBox>
           </VBox>
         </Border>
-        <Border Class="card plain" Padding="16,12">
-          <VBox Spacing="8">
-            <HBox Spacing="16">
-              <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center">
-                <Label Text="Names on the share" TextSize="14"/>
-                <Label Text="Uses the game and match details available for each video." TextSize="12" Class="muted" Wrap="true"/>
+        <Border Class="card plain" Padding="{PAD_CARD}">
+          <VBox Spacing="{GAP_CONTROLS}">
+            <HBox Spacing="{GAP_COLUMNS}">
+              <VBox Spacing="{GAP_LINES}" Slot.Fill="1" Slot.VAlign="Center">
+                <Label Text="Names on the share" TextSize="{TEXT_BODY}"/>
+                <Label Text="Uses the game and match details available for each video." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
               </VBox>
               <ComboBox Name="rec.naming" Items="By game and season|By game|By game, with their original names|Custom" Selected="0" OnChanged="rec.naming" Width="260" Slot.VAlign="Center"/>
             </HBox>
-            <VBox Name="rec.custom" Spacing="8" Visibility="Collapsed">
-              <Label Text="Names in braces are filled in: {{Game}} {{Season}} {{Version}} {{Build}} {{Date}} {{Time}} {{Map}} {{Mode}} {{Driver}} {{GPU}} {{PC}} {{FPS}} {{Original}}. Map and mode come from finals.id through your dashboard, for THE FINALS only." TextSize="12" Class="muted" Wrap="true"/>
-              <HBox Spacing="8">{folders}{file}</HBox>
+            <VBox Name="rec.custom" Spacing="{GAP_CONTROLS}" Visibility="Collapsed">
+              <Label Text="Names in braces are filled in: {{Game}} {{Season}} {{Version}} {{Build}} {{Date}} {{Time}} {{Map}} {{Mode}} {{Driver}} {{GPU}} {{PC}} {{FPS}} {{Original}}. Map and mode come from finals.id through your dashboard, for THE FINALS only." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+              <HBox Spacing="{GAP_CONTROLS}">{folders}{file}</HBox>
             </VBox>
-            <Border Class="raised" CornerRadius="6" Padding="12,8">
-              <VBox Spacing="2">
-                <Label Text="Preview" TextSize="12" Class="muted"/>
-                <Label Name="rec.preview" Text="" TextSize="13" Wrap="true"/>
-                <Label Name="rec.preview.unknown" Text="" TextSize="12" Class="muted" Wrap="true"/>
+            <Border Class="raised" CornerRadius="{ROUND_TILE}" Padding="{PAD_INSET}">
+              <VBox Spacing="{GAP_LINES}">
+                <Label Text="Preview" TextSize="{TEXT_CAPTION}" Class="muted"/>
+                <Label Name="rec.preview" Text="" TextSize="{TEXT_SMALL}" Wrap="true"/>
+                <Label Name="rec.preview.unknown" Text="" TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
               </VBox>
             </Border>
           </VBox>
@@ -599,41 +599,41 @@ fn recordings_xml(bold: &str) -> String {
             setting("After a recording is archived", "It is only deleted once its copy on the share has been compared with it byte for byte, and only while that copy is still there.",
                 r#"<ComboBox Name="rec.after" Items="Keep it on this PC|Delete it from this PC" Selected="0" OnChanged="rec.after" Width="220" Slot.VAlign="Center"/>"#),
             format!(r#"<VBox Name="rec.days.row" Spacing="0">{}</VBox>"#, setting("Keep it on this PC for", "Days after it is archived, before it is deleted. 0 deletes it straight away.",
-                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.days" Decimals="0" Min="0" Max="3650" Value="7" Step="1" Width="110"/><Label Text="days" TextSize="13" Slot.VAlign="Center"/></HBox>"#)),
+                &format!(r#"<HBox Spacing="{GAP_CONTROLS}" Slot.VAlign="Center"><SpinBox Name="rec.days" Decimals="0" Min="0" Max="3650" Value="7" Step="1" Width="110"/><Label Text="days" TextSize="{TEXT_SMALL}" Slot.VAlign="Center"/></HBox>"#))),
         ].concat());
     let more = format!(r##"
         <Expander Name="rec.more" Title="More settings" Expanded="false">
-          <VBox Spacing="3" Slot.Padding="0,8,0,0">
+          <VBox Spacing="{GAP_FIGURE}" Slot.Padding="0,8,0,0">
             {when}
-            <Border Class="card plain" Padding="16,12">
-              <VBox Spacing="8">
-                <Label Text="When the game isn't known" TextSize="14"/>
-                <Label Text="Folders and name for recordings PlayScope can't match to a game, as for those made before it was installed. Names in braces work as in Custom." TextSize="12" Class="muted" Wrap="true"/>
+            <Border Class="card plain" Padding="{PAD_CARD}">
+              <VBox Spacing="{GAP_CONTROLS}">
+                <Label Text="When the game isn't known" TextSize="{TEXT_BODY}"/>
+                <Label Text="Folders and name for recordings PlayScope can't match to a game, as for those made before it was installed. Names in braces work as in Custom." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
                 <TextInput Name="rec.fallback" MaxLength="200" Height="34" OnChanged="rec.preview"/>
               </VBox>
             </Border>
-            <Border Class="card plain" Padding="16,12">
-              <VBox Spacing="8">
-                <Label Text="Seasons and versions" TextSize="14"/>
-                <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="12" Class="muted" Wrap="true"/>
-                <HBox Spacing="8">
+            <Border Class="card plain" Padding="{PAD_CARD}">
+              <VBox Spacing="{GAP_CONTROLS}">
+                <Label Text="Seasons and versions" TextSize="{TEXT_BODY}"/>
+                <Label Text="For games PlayScope can't tell the season or version of. Each applies to recordings from its date until the next one, and is used instead of what PlayScope finds." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+                <HBox Spacing="{GAP_CONTROLS}">
                   {lgame}{lkind}{lfrom}{lname}
                   <Button Text="Add" OnClicked="rec.label.add" Slot.VAlign="Bottom"/>
                 </HBox>
                 <ListView Name="rec.labels" Height="72"/>
-                <HBox Spacing="8"><Label Name="rec.labels.none" Text="None entered." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/><Button Name="rec.label.remove" Text="Remove" OnClicked="rec.label.remove"/></HBox>
+                <HBox Spacing="{GAP_CONTROLS}"><Label Name="rec.labels.none" Text="None entered." TextSize="{TEXT_CAPTION}" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/><Button Name="rec.label.remove" Text="Remove" OnClicked="rec.label.remove"/></HBox>
               </VBox>
             </Border>
           </VBox>
         </Expander>"##,
         when = [
             setting("Wait after an online match", "Transfers pause as soon as a match starts and carry on from where they stopped. In menus and lobbies they run.",
-                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.cooldown" Decimals="0" Min="0" Max="60" Value="2" Step="1" Width="110"/><Label Text="minutes" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+                &format!(r#"<HBox Spacing="{GAP_CONTROLS}" Slot.VAlign="Center"><SpinBox Name="rec.cooldown" Decimals="0" Min="0" Max="60" Value="2" Step="1" Width="110"/><Label Text="minutes" TextSize="{TEXT_SMALL}" Slot.VAlign="Center"/></HBox>"#)),
             setting("Games whose matches PlayScope can't see", "Games added by their program, and Steam games set to play sessions. Their network traffic isn't looked at, so a match in them can't be told apart.",
                 r#"<ComboBox Name="rec.undetected" Items="Wait until they close|Transfer anyway" Selected="0" Width="220" Slot.VAlign="Center"/>"#),
             setting("Wait while any game is running", "Also in single-player games and menus.", r#"<Checkbox Name="rec.games" Style="Switch" Slot.VAlign="Center"/>"#),
             setting("Speed limit", "Megabytes a second, for copying and for checking copies. 0 for none.",
-                r#"<HBox Spacing="8" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="13" Slot.VAlign="Center"/></HBox>"#),
+                &format!(r#"<HBox Spacing="{GAP_CONTROLS}" Slot.VAlign="Center"><SpinBox Name="rec.limit" Decimals="0" Min="0" Max="10000" Value="0" Step="5" Width="110"/><Label Text="MB/s" TextSize="{TEXT_SMALL}" Slot.VAlign="Center"/></HBox>"#)),
         ].concat(),
         lgame = field("Game", r#"<TextInput Name="rec.label.game" Placeholder="The Finals" MaxLength="64" Height="34"/>"#),
         lkind = field("Kind", r#"<ComboBox Name="rec.label.kind" Items="Season|Version" Selected="0" Width="110"/>"#),
@@ -642,22 +642,22 @@ fn recordings_xml(bold: &str) -> String {
     format!(r##"
     <VBox Name="page.recordings" Spacing="0">
      <ScrollBox Slot.Fill="1">
-      <VBox Spacing="14" Slot.Padding="28,24,28,28">
+      <VBox Spacing="{GAP_SECTIONS}" Slot.Padding="{PAD_FORM_PAGE}">
        {heading}
        {status}
        {manager}{setup}
        {more}
       </VBox>
      </ScrollBox>
-     <Border Name="rec.draft" Class="raised" Padding="24,10" Visibility="Collapsed">
-       <HBox Spacing="10">
-         <Label Text="Unsaved archive settings" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
+     <Border Name="rec.draft" Class="raised" Padding="{PAD_DRAFT}" Visibility="Collapsed">
+       <HBox Spacing="{GAP_ROW}">
+         <Label Text="Unsaved archive settings" TextSize="{TEXT_BODY}" Slot.Fill="1" Slot.VAlign="Center"/>
          <Button Text="Discard" OnClicked="rec.discard"/>
          <Button Text="Save" Style="Primary" OnClicked="rec.save"/>
        </HBox>
      </Border>
-     <Border Name="rec.message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
-       <Label Name="rec.message" Text="" Wrap="true" TextSize="13"/>
+     <Border Name="rec.message.box" Class="raised" Padding="{PAD_MESSAGE}" Visibility="Collapsed">
+       <Label Name="rec.message" Text="" Wrap="true" TextSize="{TEXT_SMALL}"/>
      </Border>
     </VBox>"##,
         heading = heading("Video archive", "Copy gameplay videos to a network share between online matches.", bold),
@@ -667,50 +667,50 @@ fn recordings_xml(bold: &str) -> String {
 fn settings_xml(bold: &str) -> String {
     let dashboard = [
         setting("Send matches to my dashboard", "Applies when you save the connection.",
-            r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="setup" Text="Open setup guide" OnClicked="dashboard.open" Slot.VAlign="Center"/><Checkbox Name="enabled" Style="Switch" Slot.VAlign="Center"/></HBox>"#),
+            &format!(r#"<HBox Spacing="{GAP_CARDS}" Slot.VAlign="Center"><Button Name="setup" Text="Open setup guide" OnClicked="dashboard.open" Slot.VAlign="Center"/><Checkbox Name="enabled" Style="Switch" Slot.VAlign="Center"/></HBox>"#)),
         format!(r##"
-        <Border Class="card plain" Padding="16,12">
-          <HBox Spacing="16">
-            <VBox Spacing="2" Slot.Fill="1" Slot.VAlign="Center">
-              <Label Text="Connection" TextSize="14"/>
-              <HBox Spacing="8"><Border Name="connection.dot" CornerRadius="4" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border><Label Name="connection" Text="" TextSize="12" Class="muted" Wrap="true" Slot.Fill="1"/></HBox>
+        <Border Class="card plain" Padding="{PAD_CARD}">
+          <HBox Spacing="{GAP_COLUMNS}">
+            <VBox Spacing="{GAP_LINES}" Slot.Fill="1" Slot.VAlign="Center">
+              <Label Text="Connection" TextSize="{TEXT_BODY}"/>
+              <HBox Spacing="{GAP_CONTROLS}"><Border Name="connection.dot" CornerRadius="{ROUND_DOT_SMALL}" Slot.VAlign="Center"><Spacer Width="8" Height="8"/></Border><Label Name="connection" Text="" TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true" Slot.Fill="1"/></HBox>
             </VBox>
             <Button Name="test" Text="Test connection" OnClicked="settings.test" Slot.VAlign="Center"/>
           </HBox>
         </Border>"##),
         setting("Name of this PC", "", r#"<TextInput Name="pc" Placeholder="Windows computer name" MaxLength="64" Width="240" Height="34" Slot.VAlign="Center"/>"#),
-        r##"
+        format!(r##"
           <Expander Name="details" Title="Connection details" Expanded="false">
-            <VBox Spacing="8" Slot.Padding="8,8,8,8">
-              <Label Text="To fill these in by itself, open your dashboard in a browser on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="12" Class="muted" Wrap="true"/>
-              <Label Text="Upload address" TextSize="12"/>
+            <VBox Spacing="{GAP_CONTROLS}" Slot.Padding="{PAD_EXPANDER}">
+              <Label Text="To fill these in by itself, open your dashboard in a browser on this PC, create an upload token in its Settings and choose Connect this PC." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+              <Label Text="Upload address" TextSize="{TEXT_CAPTION}"/>
               <TextInput Name="url" Placeholder="http://192.168.1.10:3060/api/ingest" MaxLength="256" Height="34"/>
-              <HBox Spacing="8">
-                <VBox Spacing="4" Slot.Fill="1"><Label Text="Organization" TextSize="12"/><TextInput Name="org" MaxLength="256" Height="34"/></VBox>
-                <VBox Spacing="4" Slot.Fill="1"><Label Text="Bucket" TextSize="12"/><TextInput Name="bucket" MaxLength="256" Height="34"/></VBox>
+              <HBox Spacing="{GAP_CONTROLS}">
+                <VBox Spacing="{GAP_LABEL}" Slot.Fill="1"><Label Text="Organization" TextSize="{TEXT_CAPTION}"/><TextInput Name="org" MaxLength="256" Height="34"/></VBox>
+                <VBox Spacing="{GAP_LABEL}" Slot.Fill="1"><Label Text="Bucket" TextSize="{TEXT_CAPTION}"/><TextInput Name="bucket" MaxLength="256" Height="34"/></VBox>
               </HBox>
-              <Label Text="Write-only token" TextSize="12"/>
+              <Label Text="Write-only token" TextSize="{TEXT_CAPTION}"/>
               <TextInput Name="token" Password="true" MaxLength="4096" Height="34"/>
-              <Label Text="Test connection adds one test point to the bucket." TextSize="12" Class="muted"/>
+              <Label Text="Test connection adds one test point to the bucket." TextSize="{TEXT_CAPTION}" Class="muted"/>
             </VBox>
-          </Expander>"##.to_string(),
+          </Expander>"##),
     ].concat();
     let games = [
         setting("Record single-player Steam games", "For games with both modes, a play session starts after 3 minutes without an online match.",
             r#"<Checkbox Name="auto_play" Style="Switch" OnChanged="settings.auto_play" Slot.VAlign="Center"/>"#),
-        r##"
+        format!(r##"
         <Expander Name="steam" Title="Change how a Steam game is recorded" Expanded="false">
-          <VBox Spacing="8" Slot.Padding="8,8,8,8">
-            <Label Text="Choose a game to check or change how PlayScope records it." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">
+          <VBox Spacing="{GAP_CONTROLS}" Slot.Padding="{PAD_EXPANDER}">
+            <Label Text="Choose a game to check or change how PlayScope records it." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+            <HBox Spacing="{GAP_CONTROLS}">
               <ComboBox Name="steam.game" Searchable="true" Selected="-1" OnChanged="steam.pick" Slot.Fill="1"/>
               <ComboBox Name="steam.mode" Items="Automatic|Play sessions|Online matches only|Don't record" Selected="0" OnChanged="steam.mode" Width="190"/>
             </HBox>
-            <Label Name="steam.about" Text="" TextSize="12" Class="muted" Wrap="true"/>
-            <VBox Name="steam.changed" Spacing="8" Slot.Padding="0,4,0,0">
-              <Label Text="Changed games" TextSize="12"/>
+            <Label Name="steam.about" Text="" TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+            <VBox Name="steam.changed" Spacing="{GAP_CONTROLS}" Slot.Padding="0,4,0,0">
+              <Label Text="Changed games" TextSize="{TEXT_CAPTION}"/>
               <ListView Name="steam.list" Height="96"/>
-              <HBox Spacing="8">
+              <HBox Spacing="{GAP_CONTROLS}">
                 <Spacer Slot.Fill="1"/>
                 <Button Text="Back to automatic" OnClicked="steam.reset"/>
               </HBox>
@@ -718,21 +718,21 @@ fn settings_xml(bold: &str) -> String {
           </VBox>
         </Expander>
         <Expander Name="programs" Title="Games from other stores" Expanded="false">
-          <VBox Spacing="8" Slot.Padding="8,8,8,8">
-            <Label Text="Recorded as play sessions. Enter the game's program as Task Manager shows it under Details while the game runs." TextSize="12" Class="muted" Wrap="true"/>
-            <HBox Spacing="8">
+          <VBox Spacing="{GAP_CONTROLS}" Slot.Padding="{PAD_EXPANDER}">
+            <Label Text="Recorded as play sessions. Enter the game's program as Task Manager shows it under Details while the game runs." TextSize="{TEXT_CAPTION}" Class="muted" Wrap="true"/>
+            <HBox Spacing="{GAP_CONTROLS}">
               <TextInput Name="play.exe" Placeholder="eldenring.exe" MaxLength="64" Height="34" Slot.Fill="1"/>
               <TextInput Name="play.name" Placeholder="Name to show" MaxLength="64" Height="34" Slot.Fill="1"/>
               <Button Text="Add" OnClicked="play.add_program"/>
             </HBox>
             <ListView Name="play.list" Height="80"/>
-            <HBox Spacing="8">
-              <Label Name="play.none" Text="No games added." TextSize="12" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
+            <HBox Spacing="{GAP_CONTROLS}">
+              <Label Name="play.none" Text="No games added." TextSize="{TEXT_CAPTION}" Class="muted" Slot.Fill="1" Slot.VAlign="Center"/>
               <Spacer Slot.Fill="1"/>
               <Button Name="play.remove" Text="Remove" OnClicked="play.remove"/>
             </HBox>
           </VBox>
-        </Expander>"##.to_string(),
+        </Expander>"##),
     ].concat();
     let appearance = [
         setting("Theme", "", r#"<ComboBox Name="theme" Items="Follow Windows|Dark|Light" Selected="0" OnChanged="settings.theme" Width="200" Slot.VAlign="Center"/>"#),
@@ -744,11 +744,11 @@ fn settings_xml(bold: &str) -> String {
         setting("Position", "",
             r#"<ComboBox Name="overlay.pos" Items="Top centre|Top left|Top right|Bottom left|Bottom right" Selected="0" OnChanged="settings.overlay_pos" Width="200" Slot.VAlign="Center"/>"#),
         setting("Shortcut to show or hide it", "Such as Ctrl+Shift+F10. Press Enter or choose Apply.",
-            r#"<HBox Spacing="8" Slot.VAlign="Center"><TextInput Name="hotkey" Placeholder="None" MaxLength="32" Width="160" Height="34" OnCommitted="settings.hotkey"/><Button Text="Apply" OnClicked="settings.hotkey"/></HBox>"#),
+            &format!(r#"<HBox Spacing="{GAP_CONTROLS}" Slot.VAlign="Center"><TextInput Name="hotkey" Placeholder="None" MaxLength="32" Width="160" Height="34" OnCommitted="settings.hotkey"/><Button Text="Apply" OnClicked="settings.hotkey"/></HBox>"#)),
     ].concat();
     let application = [
         format!(r#"<VBox Name="autostart.row" Spacing="0">{}</VBox>"#, setting("Start when I sign in", "", r#"<Checkbox Name="autostart" Style="Switch" OnChanged="settings.autostart" Slot.VAlign="Center"/>"#)),
-        setting("Install updates when no game is running", "", r#"<HBox Spacing="12" Slot.VAlign="Center"><Button Name="check" Text="Check for updates" OnClicked="updates.check" Slot.VAlign="Center"/><Checkbox Name="updates" Style="Switch" OnChanged="settings.updates" Slot.VAlign="Center"/></HBox>"#),
+        setting("Install updates when no game is running", "", &format!(r#"<HBox Spacing="{GAP_CARDS}" Slot.VAlign="Center"><Button Name="check" Text="Check for updates" OnClicked="updates.check" Slot.VAlign="Center"/><Checkbox Name="updates" Style="Switch" OnChanged="settings.updates" Slot.VAlign="Center"/></HBox>"#)),
     ].concat();
     let diagnostics = [
         setting("Export diagnostics", "Saves versions, helper status and sensor readings locally. Excludes logs, settings files and match history. Review before sharing.",
@@ -757,9 +757,9 @@ fn settings_xml(bold: &str) -> String {
     format!(r##"
     <VBox Name="page.settings" Spacing="0">
      <ScrollBox Name="settings.scroll" Slot.Fill="1">
-      <VBox Spacing="14" Slot.Padding="28,24,28,28">
+      <VBox Spacing="{GAP_SECTIONS}" Slot.Padding="{PAD_FORM_PAGE}">
        {heading}
-       <HBox Spacing="6">
+       <HBox Spacing="{GAP_ICON}">
          <Button Text="Connection" OnClicked="settings.connection"/>
          <Button Text="Games" OnClicked="settings.games"/>
          <Button Text="Appearance" OnClicked="settings.appearance"/>
@@ -769,15 +769,15 @@ fn settings_xml(bold: &str) -> String {
        {dashboard}{games}{appearance}{overlay}{application}{diagnostics}
       </VBox>
      </ScrollBox>
-     <Border Name="connection.draft" Class="raised" Padding="24,10" Visibility="Collapsed">
-       <HBox Spacing="10">
-         <Label Text="Unsaved connection settings" TextSize="14" Slot.Fill="1" Slot.VAlign="Center"/>
+     <Border Name="connection.draft" Class="raised" Padding="{PAD_DRAFT}" Visibility="Collapsed">
+       <HBox Spacing="{GAP_ROW}">
+         <Label Text="Unsaved connection settings" TextSize="{TEXT_BODY}" Slot.Fill="1" Slot.VAlign="Center"/>
          <Button Text="Discard" OnClicked="settings.discard"/>
          <Button Text="Save" Style="Primary" OnClicked="settings.save"/>
        </HBox>
      </Border>
-     <Border Name="message.box" Class="raised" Padding="28,10" Visibility="Collapsed">
-       <Label Name="message" Text="" Wrap="true" TextSize="13"/>
+     <Border Name="message.box" Class="raised" Padding="{PAD_MESSAGE}" Visibility="Collapsed">
+       <Label Name="message" Text="" Wrap="true" TextSize="{TEXT_SMALL}"/>
      </Border>
     </VBox>"##,
         heading = heading("Settings", "Save connection edits and apply shortcut changes. Other settings take effect immediately.", bold),
@@ -799,25 +799,25 @@ fn main_xml(size: (i32, i32)) -> String {
   <Shortcut Keys="Ctrl+4" Action="nav.settings"/>
   <Shortcut Keys="Ctrl+5" Action="nav.tuning"/>
   <HBox Name="root" Spacing="0">
-    <Border Name="sidebar" Class="sidebar" Padding="10,16,10,14">
-      <VBox Spacing="4">
-        <HBox Name="brand" Spacing="10" Slot.Padding="8,0,8,18">
+    <Border Name="sidebar" Class="sidebar" Padding="{PAD_SIDEBAR}">
+      <VBox Spacing="{GAP_LABEL}">
+        <HBox Name="brand" Spacing="{GAP_ROW}" Slot.Padding="8,0,8,18">
           {logo}
-          <Label Name="brand.name" Text="PlayScope" TextSize="17" Slot.VAlign="Center" {bold}/>
+          <Label Name="brand.name" Text="PlayScope" TextSize="{TEXT_SECTION}" Slot.VAlign="Center" {bold}/>
         </HBox>
         {overview}{activity}{recordings}{tuning}{settings}
         <Spacer Slot.Fill="1"/>
-        <HBox Name="this-pc" Spacing="12" Slot.Padding="10,0,8,0">
+        <HBox Name="this-pc" Spacing="{GAP_CARDS}" Slot.Padding="10,0,8,0">
           <Overlay Slot.VAlign="Center">
             {monitor}
-            <Border Name="pc.dot" CornerRadius="4" Slot.HAlign="Right" Slot.VAlign="Bottom"><Spacer Width="8" Height="8"/></Border>
+            <Border Name="pc.dot" CornerRadius="{ROUND_DOT_SMALL}" Slot.HAlign="Right" Slot.VAlign="Bottom"><Spacer Width="8" Height="8"/></Border>
           </Overlay>
           <VBox Name="this-pc.text" Spacing="0" Slot.VAlign="Center">
-            <Label Name="pc.name" Text="" TextSize="13"/>
-            <Label Text="This PC" TextSize="12" Class="muted"/>
+            <Label Name="pc.name" Text="" TextSize="{TEXT_SMALL}"/>
+            <Label Text="This PC" TextSize="{TEXT_CAPTION}" Class="muted"/>
           </VBox>
         </HBox>
-        <Label Name="version" Text="" TextSize="12" Class="muted" Slot.Padding="10,10,0,0"/>
+        <Label Name="version" Text="" TextSize="{TEXT_CAPTION}" Class="muted" Slot.Padding="10,10,0,0"/>
         <Spacer Name="sidebar.width" Width="184" Height="0"/>
       </VBox>
     </Border>
@@ -830,16 +830,16 @@ fn main_xml(size: (i32, i32)) -> String {
         {settings_page}
       </Switcher>
       <Separator/>
-      <HBox Name="statusbar" Spacing="10" Slot.Padding="24,10,16,10">
-        <Border Name="link.dot" CornerRadius="5" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
-        <Label Name="link" Text="" TextSize="13" Slot.VAlign="Center"/>
+      <HBox Name="statusbar" Spacing="{GAP_ROW}" Slot.Padding="{PAD_STATUS_BAR}">
+        <Border Name="link.dot" CornerRadius="{ROUND_DOT}" Slot.VAlign="Center"><Spacer Width="10" Height="10"/></Border>
+        <Label Name="link" Text="" TextSize="{TEXT_SMALL}" Slot.VAlign="Center"/>
         <Border Name="link.sep" Class="line" Slot.VAlign="Center" Slot.Padding="6,0,6,0"><Spacer Width="1" Height="18"/></Border>
         {cloud}
-        <Label Name="link.detail" Text="" TextSize="13" Class="muted" Slot.VAlign="Center"/>
+        <Label Name="link.detail" Text="" TextSize="{TEXT_SMALL}" Class="muted" Slot.VAlign="Center"/>
         <Spacer Slot.Fill="1"/>
         <Button Name="connection.fix" Text="Check connection" OnClicked="settings.connection" Visibility="Collapsed" Slot.VAlign="Center"/>
         <Button Name="dashboard" OnClicked="dashboard.open" Slot.VAlign="Center">
-          <HBox Spacing="8"><Label Text="Open dashboard" Slot.VAlign="Center"/>{open}</HBox>
+          <HBox Spacing="{GAP_CONTROLS}"><Label Text="Open dashboard" Slot.VAlign="Center"/>{open}</HBox>
         </Button>
       </HBox>
     </VBox>
@@ -899,16 +899,18 @@ fn wire_settings(window: Rid) {
     unsafe { Rcheckbox_set_changed_callback(widget_find(window, "overlay"), Some(overlay_changed), std::ptr::null_mut()) }
 }
 
-const OVERLAY_WARNING: &str = r##"
-<VBox Spacing="12" Width="380">
-  <Label Text="Anti-cheat software could flag this" TextSize="17"/>
-  <Label Text="The overlay is a window of PlayScope's own on top of the game, and adds nothing to the game itself. But no anti-cheat maker has approved it." Wrap="true" TextSize="13"/>
-  <Label Text="A game could refuse to run or, at worst, ban your account. Check the rules of the games you play, and use it at your own risk." Wrap="true" TextSize="13"/>
-  <HBox Spacing="8" Slot.HAlign="Right">
+fn overlay_warning() -> String {
+    format!(r##"
+<VBox Spacing="{GAP_CARDS}" Width="380">
+  <Label Text="Anti-cheat software could flag this" TextSize="{TEXT_SECTION}"/>
+  <Label Text="The overlay is a window of PlayScope's own on top of the game, and adds nothing to the game itself. But no anti-cheat maker has approved it." Wrap="true" TextSize="{TEXT_SMALL}"/>
+  <Label Text="A game could refuse to run or, at worst, ban your account. Check the rules of the games you play, and use it at your own risk." Wrap="true" TextSize="{TEXT_SMALL}"/>
+  <HBox Spacing="{GAP_CONTROLS}" Slot.HAlign="Right">
     <Button Text="Keep it off" Style="Primary" OnClicked="overlay.refuse"/>
     <Button Text="Turn on" OnClicked="overlay.accept"/>
   </HBox>
-</VBox>"##;
+</VBox>"##)
+}
 
 /// Turns the switch on only if the person still wants to. Returns the warning.
 pub fn warn_about_overlay(window: Rid) -> Rid {
@@ -917,7 +919,7 @@ pub fn warn_about_overlay(window: Rid) -> Rid {
         Rcheckbox_set_checked(widget_find(window as usize as Rid, "overlay"), 1);
         overlay_switched(true);
     }
-    let warning = widget_from_xml(OVERLAY_WARNING);
+    let warning = widget_from_xml(&overlay_warning());
     unsafe { Rdialog_open(window, warning, Some(closed), window as usize as *mut _) }
     warning
 }
@@ -930,11 +932,11 @@ pub fn confirm_retention(window: Rid, days: u32, callback: RDialogClosedCallback
         n => format!("{n} days after archiving"),
     };
     let dialog = widget_from_xml(&format!(r#"
-      <VBox Spacing="14" Width="400">
-        <Label Text="Delete local videos after archiving?" TextSize="18" Wrap="true"/>
-        <Label Text="PlayScope will delete original videos from this PC {when}. This also applies to previously archived videos. Those already due may be deleted as soon as the archive runs." TextSize="14" Wrap="true"/>
-        <Label Text="The verified copy stays on the network share." TextSize="13" Class="muted" Wrap="true"/>
-        <HBox Spacing="8" Slot.HAlign="Right">
+      <VBox Spacing="{GAP_SECTIONS}" Width="400">
+        <Label Text="Delete local videos after archiving?" TextSize="{TEXT_PROMPT}" Wrap="true"/>
+        <Label Text="PlayScope will delete original videos from this PC {when}. This also applies to previously archived videos. Those already due may be deleted as soon as the archive runs." TextSize="{TEXT_BODY}" Wrap="true"/>
+        <Label Text="The verified copy stays on the network share." TextSize="{TEXT_SMALL}" Class="muted" Wrap="true"/>
+        <HBox Spacing="{GAP_CONTROLS}" Slot.HAlign="Right">
           <Button Text="Cancel" Style="Primary" OnClicked="retention.cancel"/>
           <Button Text="Save deletion rule" OnClicked="retention.accept"/>
         </HBox>
@@ -1100,6 +1102,10 @@ impl Main {
             Rplot_set_axis_locked(chart, R_PLOT_X, 1);
             Rplot_set_axis_locked(chart, R_PLOT_Y, 1);
             Rplot_set_mouse_text(chart, 0);
+            let scores = widget_find(window, "t.plot");
+            let series = Rplot_add_series(scores, cstr("Score").as_ptr());
+            Rplot_set_series_marker(scores, series, R_PLOT_MARKER_CIRCLE, 4.5);
+            Rplot_set_series_line(scores, series, R_PLOT_LINE_NONE, 0.);
         }
         let mut main = Main { window, look, page: Page::Overview, compact: false, chart_height: 0.0, shown: None, recordings: None, transfer_selection: -1, art: Default::default(), games: Vec::new(), filter: 0 };
         main.paint();
@@ -1206,6 +1212,8 @@ impl Main {
             outline(widget_find(self.window, "root"), rgb(look.line()));
             let (r, g, b) = rgb(look.tone(Tone::Good));
             Rplot_set_series_color(widget_find(self.window, "chart"), 0, r, g, b, 1.0);
+            let (r, g, b) = rgb(look.accent());
+            Rplot_set_series_color(widget_find(self.window, "t.plot"), 0, r, g, b, 1.0);
         }
     }
 

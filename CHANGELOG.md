@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- In the Windows app, the dots on the **Tuning** chart follow your accent colour instead of always being blue.
+- The **Tuning** page title in the Windows app is the same size as on the other pages.
+
 ## 0.17.0 - 2026-12-28
 
 PlayScope 0.17.0 adds a Tuning Assistant for comparing GPU settings, updates the Windows app's pages, checks signatures on dashboard updates and helps the video archive recover from interruptions.

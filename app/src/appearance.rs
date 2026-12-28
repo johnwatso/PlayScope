@@ -1,4 +1,5 @@
 //! Light or dark, the accent colour, and every colour the windows use in each.
+//! Also the text sizes, spacing and rounding they share, in logical pixels.
 //! The in-game overlay isn't part of this: it stays black, to be readable over any game.
 //! Pure logic tests run on any OS: rustc --edition 2021 --test app/src/appearance.rs -o /tmp/appearance && /tmp/appearance
 
@@ -77,6 +78,98 @@ impl Look {
     /// A warning card: amber, mostly see-through, over a card.
     pub fn notice(self) -> (u32, u8) { (0xE8B23B, if self.dark { 0x24 } else { 0x2E }) }
 }
+
+// ---------- text sizes ----------
+
+/// Labels, table headings and notes. Nothing is smaller.
+pub const TEXT_CAPTION: u32 = 12;
+/// Supporting text and table values.
+pub const TEXT_SMALL: u32 = 13;
+/// Body text, controls and navigation.
+pub const TEXT_BODY: u32 = 14;
+/// The heading of a chart, or of part of a card.
+pub const TEXT_LEAD: u32 = 15;
+/// A game's name on its card.
+pub const TEXT_NAME: u32 = 16;
+pub const TEXT_SECTION: u32 = 17;
+/// A question or a larger section.
+pub const TEXT_PROMPT: u32 = 18;
+/// What the video archive is doing.
+pub const TEXT_STATUS: u32 = 20;
+/// The game last played.
+pub const TEXT_SESSION: u32 = 21;
+/// Readings: the average on a game's card, temperatures and scores, totals, and the main ones.
+pub const TEXT_FIGURE_GAME: u32 = 22;
+pub const TEXT_FIGURE_SMALL: u32 = 23;
+pub const TEXT_FIGURE: u32 = 24;
+pub const TEXT_FIGURE_LARGE: u32 = 32;
+/// A page's title, and the game being played.
+pub const TEXT_TITLE: u32 = 28;
+
+// ---------- spacing ----------
+
+/// Between things side by side or one above the other, named after what each mostly separates.
+pub const GAP_HAIRLINE: u32 = 1;
+pub const GAP_LINES: u32 = 2;
+pub const GAP_FIGURE: u32 = 3;
+pub const GAP_LABEL: u32 = 4;
+pub const GAP_ICON: u32 = 6;
+pub const GAP_RESULTS: u32 = 7;
+pub const GAP_CONTROLS: u32 = 8;
+pub const GAP_ROW: u32 = 10;
+pub const GAP_CARDS: u32 = 12;
+pub const GAP_SECTIONS: u32 = 14;
+pub const GAP_COLUMNS: u32 = 16;
+pub const GAP_PAGE: u32 = 18;
+pub const GAP_WIDE: u32 = 20;
+
+/// Space inside something: left, top, right, bottom. Written the way the layouts take it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pad(pub u32, pub u32, pub u32, pub u32);
+
+impl std::fmt::Display for Pad {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{},{},{},{}", self.0, self.1, self.2, self.3) }
+}
+
+/// Around a page: Overview and Activity, those with settings, and Tuning.
+pub const PAD_PAGE: Pad = Pad(28, 22, 28, 24);
+pub const PAD_FORM_PAGE: Pad = Pad(28, 24, 28, 28);
+pub const PAD_TUNING_PAGE: Pad = Pad(26, 20, 26, 24);
+pub const PAD_SIDEBAR: Pad = Pad(10, 16, 10, 14);
+pub const PAD_STATUS_BAR: Pad = Pad(24, 10, 16, 10);
+/// The bars under a page: unsaved changes, and a message.
+pub const PAD_DRAFT: Pad = Pad(24, 10, 24, 10);
+pub const PAD_MESSAGE: Pad = Pad(28, 10, 28, 10);
+/// Most cards, warnings and settings rows.
+pub const PAD_CARD: Pad = Pad(16, 12, 16, 12);
+pub const PAD_TUNING_CARD: Pad = Pad(16, 14, 16, 14);
+pub const PAD_GAME: Pad = Pad(12, 12, 12, 12);
+pub const PAD_STATUS: Pad = Pad(20, 18, 20, 18);
+pub const PAD_SESSION: Pad = Pad(22, 18, 22, 18);
+/// Setup and empty pages.
+pub const PAD_PANEL: Pad = Pad(20, 20, 20, 20);
+/// Something raised on a card.
+pub const PAD_INSET: Pad = Pad(12, 8, 12, 8);
+pub const PAD_EXPANDER: Pad = Pad(8, 8, 8, 8);
+pub const PAD_PILL: Pad = Pad(14, 7, 14, 7);
+
+// ---------- rounding ----------
+
+/// The bar beside the selected page.
+pub const ROUND_BAR: u32 = 2;
+/// A result on a game's card.
+pub const ROUND_MARK: u32 = 3;
+pub const ROUND_GROUP: u32 = 4;
+/// Status dots, which are circles.
+pub const ROUND_DOT_SMALL: u32 = 4;
+pub const ROUND_DOT: u32 = 5;
+/// Artwork, and something raised on a card.
+pub const ROUND_TILE: u32 = 6;
+pub const ROUND_CARD: u32 = 8;
+/// A page's main card.
+pub const ROUND_PANEL: u32 = 12;
+/// Status badges, with round ends.
+pub const ROUND_PILL: u32 = 18;
 
 /// Whether Windows is set to dark for apps. Windows itself counts a missing setting as light.
 #[cfg(windows)]
