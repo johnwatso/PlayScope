@@ -50,16 +50,50 @@ function lastRecording(m) {
   ];
   return `<section class="panel last-recording" aria-labelledby="last-title">
     <div class="last-game">${gameArtwork(m, true)}<div>
-      <p class="last-label">Latest ${play ? "play session" : "match"}</p><h2 id="last-title">${esc(m.game)}</h2>
+      <div class="last-title"><span class="last-label">Latest ${play ? "play session" : "match"}</span><h2 id="last-title">${esc(m.game)}</h2></div>
       <p class="muted small">${esc([m.pc, when(m.start), dur(m.minutes)].filter(Boolean).join(" · "))}</p>
     </div></div>
     <dl>${metrics.map(([k,v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
     <div class="last-actions">
-      <p class="small">${esc(evidence.join(" · "))}</p>
+      <p class="small last-evidence">${esc(evidence.join(" · "))}</p>
       <a class="btn${known ? "" : " primary"}" href="${matchLink(m)}">View recording</a>
       ${known ? `<a class="btn primary" href="${href("match", m.id, "key-moments")}">Explore key moments</a>` : ""}
     </div>
   </section>`;
+}
+
+// Move existing nodes so switching layouts preserves the chart, history and filters.
+function arrangeOverview() {
+  const top = document.querySelector(".overview-lead");
+  if (!top) return;
+  const glass = window.playScopeAppearance.ui === "glass";
+  const recording = top.querySelector(".last-recording");
+  if (recording) {
+    const actions = recording.querySelector(".last-actions");
+    const evidence = recording.querySelector(".last-evidence");
+    const health = top.querySelector(".capture-strip");
+    if (glass) {
+      actions.before(evidence);
+      recording.append(health);
+    } else {
+      actions.prepend(evidence);
+      recording.after(health);
+    }
+  }
+  const latest = document.querySelector(".overview-grid .latest");
+  if (latest) {
+    const head = latest.querySelector(".latest-head");
+    const score = latest.querySelector(".latest-score");
+    const link = head.querySelector(".btn");
+    link.classList.toggle("primary", !glass);
+    if (glass) {
+      head.after(score);
+      top.append(latest);
+    } else {
+      link.before(score);
+      document.querySelector(".overview-aside").before(latest);
+    }
+  }
 }
 
 async function viewOverview() {
@@ -68,19 +102,19 @@ async function viewOverview() {
   return {
     title: "Overview",
     html: `<div class="overview-head">${pageHead("Overview", s.count ? `${recordingCount(s)} · ${dur(s.minutes)} played · ${RANGE_NAMES[state.days]}` : RANGE_NAMES[state.days], filters(d.games))}</div>${livePanels()}
-      ${lastRecording(d.latest)}
-      ${recordingHealth(d.latest)}
+      <div class="overview-grid overview-lead">${lastRecording(d.latest)}${recordingHealth(d.latest)}</div>
       ${s.count ? `<div class="section-head"><h2>Performance <span class="period-note">· ${RANGE_NAMES[state.days]}</span></h2>
-        <button type="button" class="text-btn" id="customise">Edit cards</button></div>
+        <button type="button" class="text-btn" id="customise">${icon("sliders")} Edit cards</button></div>
         <div id="my-metrics">${summaryStats(s, null, recordings, true)}</div>
-        ${activityPanel(d.activity || [])}` : nothing("No recordings in this range.")}
+        ${activityPanel(d.activity || [], games.games)}` : nothing("No recordings in this range.")}
       ${overviewInsights(d.insights)}
       ${d.sessions.length ? `<div class="overview-grid">${latestSession(d.sessions[0])}<div class="overview-aside">${gameBreakdown(games.games, s.minutes)}${recentSessionsPreview(d.sessions)}</div></div>` : ""}
       ${d.sessions.length ? `<details class="panel section session-history" id="session-history"><summary>Session history <span class="muted small">All metrics and recordings</span></summary><div class="section-head"><h2>Sessions</h2><span class="small"><a href="#/matches">Matches</a> · <a href="#/play">Play sessions</a></span></div><p class="muted small session-note">${d.session_total > d.sessions.length ? `Latest ${d.sessions.length} of ${d.session_total} sessions. ` : ""}A break of ${d.session_gap_min} minutes starts a new session.</p><div id="sessions"></div>${d.session_total > d.sessions.length ? `<button class="btn more" id="earlier-sessions" type="button">Load earlier sessions</button><p id="history-status" class="small muted" role="status"></p>` : ""}</details>` : ""}`,
     mount() {
       bindFilters(); drawLive();
-      if (!d.sessions.length) return;
+      arrangeOverview();
       bindDashboard();
+      if (!d.sessions.length) return;
       sessionChart("c-latest", d.sessions[0]);
       document.getElementById("view-history").onclick = () => {
         const history = document.getElementById("session-history");
@@ -116,7 +150,7 @@ async function viewOverview() {
   };
 }
 const latestSession = (s) => `<section class="panel latest"><div class="latest-head"><div class="latest-summary">
-  <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> ${esc(s.games.join(", "))}</h2></div>
+  <div class="latest-title">${gameArtwork(sessionArtwork(s, s.games[0]))}<h2>Latest session <span aria-hidden="true">—</span> <span class="session-games">${esc(s.games.join(", "))}</span></h2></div>
   <p class="muted small">${day(s.start)}, ${clock(s.start)}–${clock(s.end)} · ${recordingCount(s)} · ${dur(s.minutes)}${multiPc() ? ` · ${esc(s.pc)}` : ""}</p></div>
   <div class="latest-score"><span>Average FPS</span><strong>${f0(s.fps_avg)}</strong></div>
   <a class="btn primary" href="${sessionLink(s.id)}">View session →</a></div>

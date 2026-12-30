@@ -126,6 +126,12 @@ LOGIN_HTML = b"""<!doctype html>
     .login-card label { display: block; font-size: .85rem; margin-bottom: .4rem; }
     .login-card input { width: 100%; box-sizing: border-box; padding: .6rem .75rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }
     .login-card button { margin-top: .9rem; width: 100%; padding: .65rem 1rem; border-radius: 8px; border: 0; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    [data-ui="glass"] .login-card {
+      background: var(--glass); border: 1px solid var(--glint); border-radius: 24px; box-shadow: var(--rim);
+      backdrop-filter: blur(28px); --muted: var(--glass-muted);
+    }
+    [data-ui="glass"] .login-card input { border: 1px solid var(--glint); background: var(--frost); border-radius: 12px; }
+    [data-ui="glass"] .login-card button { background: var(--text); color: var(--panel); border-radius: 999px; }
     .login-err { color: var(--bad, #e55353); font-size: .85rem; margin-top: .65rem; min-height: 1.2em; }
   </style>
 </head>

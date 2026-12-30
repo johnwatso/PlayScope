@@ -7,22 +7,46 @@ function preference(key, fallback) {
   } catch { return fallback; }
 }
 
+function bindStyleSwitch(group) {
+  group.onclick = event => {
+    const choice = event.target.closest("[data-ui-choice]")?.dataset.uiChoice;
+    if (choice && choice !== window.playScopeAppearance.ui) window.playScopeAppearance.set("ui", choice);
+  };
+}
+
 function initWorkspace() {
+  bindStyleSwitch(document.getElementById("ui"));
   const find = document.getElementById("find"), collapse = document.getElementById("collapse");
   const dialog = document.getElementById("finder"), input = dialog.querySelector("input"), found = document.getElementById("found");
-  find.innerHTML = icon("search");
-  collapse.innerHTML = icon("menu");
+  find.innerHTML = `${icon("search")}<span>Search PlayScope</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>`;
+  let style, sidebarKey;
   const setRail = compact => {
     document.body.classList.toggle("rail", compact);
     collapse.title = compact ? "Expand sidebar" : "Collapse sidebar";
     collapse.setAttribute("aria-label", collapse.title);
+    collapse.setAttribute("aria-expanded", String(!compact));
   };
-  setRail(stored("compactNav", "") === "yes");
+  const applyStyle = () => {
+    if (style === window.playScopeAppearance.ui) return;
+    style = window.playScopeAppearance.ui;
+    document.querySelectorAll("[data-ui-choice]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.uiChoice === style));
+    });
+    const glass = style === "glass";
+    sidebarKey = glass ? "glassCompactNav" : "compactNav";
+    if (glass) document.getElementById("nav").append(collapse);
+    else document.querySelector(".who").prepend(collapse);
+    collapse.innerHTML = icon(glass ? "chevron" : "menu");
+    setRail(stored(sidebarKey, glass ? "yes" : "no") === "yes");
+    arrangeOverview();
+  };
+  applyStyle();
+  window.addEventListener("appearancechange", applyStyle);
   collapse.onclick = () => {
     const compact = !document.body.classList.contains("rail");
-    setRail(compact); store("compactNav", compact ? "yes" : "no");
+    setRail(compact); store(sidebarKey, compact ? "yes" : "no");
   };
-  document.querySelectorAll("#nav a").forEach(a => { a.title = a.textContent.trim(); a.setAttribute("aria-label", a.title); });
+  document.querySelectorAll("#nav a").forEach(a => { a.title = a.dataset.page === "finals" ? "The Finals" : a.textContent.trim(); a.setAttribute("aria-label", a.title); });
   document.getElementById("quick-nav").innerHTML = ["overview","live","sessions","servers","compare"].map(key =>
     `<a href="${href(key)}" data-tab="${key}">${icon(key)}${key[0].toUpperCase() + key.slice(1)}</a>`).join("");
   let results = [];

@@ -96,7 +96,7 @@ async function start() {
     settingsButton.removeAttribute("popovertarget");
     settingsButton.onclick = () => {
       if (settingsOpen()) closeSettings();
-      else { settings.hidden = false; settingsButton.setAttribute("aria-expanded", "true"); document.getElementById("theme").focus(); }
+      else { settings.hidden = false; settingsButton.setAttribute("aria-expanded", "true"); settings.querySelector('[aria-pressed="true"]').focus(); }
     };
     settings.querySelector('[popovertargetaction="hide"]').onclick = () => { closeSettings(); settingsButton.focus(); };
     document.addEventListener("pointerdown", (e) => {

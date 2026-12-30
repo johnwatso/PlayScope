@@ -35,10 +35,23 @@ test('explicit choices survive reload and override device changes', () => {
   p.appearance.set('theme', 'light');
   p.appearance.set('accent', 'purple');
   p.media.change();
-  assert.deepEqual(p.dataset, { theme: 'light', accent: 'purple' });
+  assert.deepEqual(p.dataset, { ui: 'glass', theme: 'light', accent: 'purple' });
   assert.deepEqual(page(p.saved).dataset, p.dataset);
   p.appearance.set('theme', 'system');
   assert.equal(p.dataset.theme, 'dark');
+});
+
+test('dashboard style persists separately from theme and accent', () => {
+  const p = page({ ui: 'other', theme: 'light', accent: 'purple' });
+  assert.equal(p.appearance.ui, 'glass');
+  p.appearance.set('ui', 'classic');
+  p.appearance.set('ui', 'other');
+  assert.deepEqual(page(p.saved).dataset, { ui: 'classic', theme: 'light', accent: 'purple' });
+  p.appearance.set('ui', 'glass');
+  assert.equal(page(p.saved).appearance.ui, 'glass');
+  const privatePage = page({}, { blocked: true });
+  privatePage.appearance.set('ui', 'classic');
+  assert.equal(privatePage.dataset.ui, 'classic');
 });
 
 test('invalid saved or submitted values cannot become attributes', () => {
@@ -46,14 +59,14 @@ test('invalid saved or submitted values cannot become attributes', () => {
   p.appearance.set('theme', 'unknown');
   p.appearance.set('accent', '<bad>');
   p.appearance.set('__proto__', 'light');
-  assert.deepEqual(p.dataset, { theme: 'dark', accent: 'blue' });
+  assert.deepEqual(p.dataset, { ui: 'glass', theme: 'dark', accent: 'blue' });
 });
 
 test('appearance works when browser storage is blocked', () => {
   const p = page({}, { blocked: true });
   p.appearance.set('theme', 'light');
   p.appearance.set('accent', 'rose');
-  assert.deepEqual(p.dataset, { theme: 'light', accent: 'rose' });
+  assert.deepEqual(p.dataset, { ui: 'glass', theme: 'light', accent: 'rose' });
 });
 
 test('the browser bar takes the chosen theme, not only the device one', () => {

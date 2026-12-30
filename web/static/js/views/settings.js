@@ -95,6 +95,7 @@ async function viewUpdates() {
     title: "Settings", page: "settings",
     html: `${pageHead("Settings", "Dashboard preferences, integrations and upload access.")}
       <div class="settings-list">
+        ${row("Dashboard style", "Glass adds a soft gradient and floating sidebar. Classic keeps the original layout. Saved in this browser.", "dashboard-style", "")}
         ${row("Updates", "Dashboard version and automatic updates. The Windows app manages its own updates separately.", "updates", updatesPanel(u))}
         ${row("Game icons", "Server-cached Steam library icons and arena artwork for all viewers.", "artwork-settings", artworkPanel(a))}
         ${row("Notes and tags", "Optional annotations and custom tags on individual recording pages.", "notes-settings", notesPanel())}
@@ -103,6 +104,10 @@ async function viewUpdates() {
         ${authRes.enabled ? row("Session", "Dashboard password protection is active on this browser.", "", `<p>Password protection is enabled on this dashboard.</p><p><button type="button" class="btn" id="auth-logout">Sign out</button></p>`) : ""}
       </div>`,
     mount() {
+      const styleSwitch = document.getElementById("ui").cloneNode(true);
+      styleSwitch.removeAttribute("id");
+      bindStyleSwitch(styleSwitch);
+      document.getElementById("dashboard-style").append(styleSwitch);
       mountFinalsSettings();
       const notesToggle = document.getElementById("show-notes");
       if (notesToggle) notesToggle.onchange = () => {

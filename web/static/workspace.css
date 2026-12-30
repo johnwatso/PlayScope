@@ -9,20 +9,6 @@
 #found b { font-weight:500 }
 #found small, .best-list small, .region-choice small, .review-metrics small { display:block; font-size:var(--xs); color:var(--muted); font-weight:400 }
 #found small { flex:none }
-@media (min-width:1101px) {
-  #collapse { display:flex; position:absolute; right:4px; bottom:4px; height:30px; width:30px }
-  #collapse .icon { width:18px; height:18px }
-  .who { padding-bottom:28px }
-  .rail { --side:66px }
-  .rail :is(.nav-label,.release,.pc-heading,#status,#last-recording) { display:none }
-  .rail .brand-row { flex-direction:column; gap:10px }
-  .rail #find { margin:auto }
-  .rail .brand, .rail nav a { font-size:0; gap:0; justify-content:center }
-  .rail nav a .icon { flex-shrink:0 }
-  .rail .who { padding:0; background:none; border:0 }
-  .rail #collapse { width:100%; height:36px; position:static }
-  .rail #collapse .icon { width:18px; height:18px }
-}
 @media (max-width:1100px) {
   #find { flex:none; margin-left:2px; min-width:34px }
   .top[data-open="true"] #find { display:none }
@@ -52,8 +38,6 @@ body.plot-open { overflow:hidden }
 .expanded-plot .chart { flex:1; min-height:55dvh; width:100% }
 .expanded-plot .expand-plot { right:14px; top:15px; width:42px; height:42px; background:var(--raised) }
 /* Personal dashboard */
-.last-recording:has(+ .capture-strip) { margin-bottom:8px }
-.capture-strip { display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px 12px; color:var(--muted); margin:0 2px 20px; font-variant-numeric:tabular-nums }
 .activity-grid, .review-pair, .atlas { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:14px; margin-top:14px }
 .activity-grid .panel { display:flex; flex-direction:column }
 .heat { display:grid; grid-template-rows:auto; grid-auto-rows:minmax(24px,1fr); grid-template-columns:repeat(var(--columns),1fr); gap:4px; flex:1; min-height:64px }

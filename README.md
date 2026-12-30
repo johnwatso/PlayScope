@@ -43,7 +43,7 @@ If the dashboard rejects an upload, the Windows app shows how many rows are wait
 
 Both parts update themselves once a day. You can turn that off in the Windows app's settings and on the dashboard's **Settings** page. Both accept only releases signed by PlayScope's update key; the dashboard also pins every image by digest. The dashboard's updater needs control of Docker on your server; [here is how to remove it](docs/dashboard.md#updates).
 
-Both parts have light and dark themes, follow your device until you choose, and offer a few accent colours: in the dashboard’s gear menu beside the PC name, and in the Windows app's settings.
+Choose **Glass** (default) or **Classic** in the dashboard’s gear menu or **Settings → Dashboard style**. The choice is saved in this browser. Both the dashboard and the Windows app follow your device’s light or dark theme until you choose one. To change theme or accent colour, use the dashboard’s gear menu or the Windows app’s settings.
 
 Steam library icons are cached by your server; [you can turn them off](docs/dashboard.md#game-artwork).
 

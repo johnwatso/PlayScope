@@ -6,7 +6,7 @@ function recordingHealth(m) {
   const coverage = frame?.method === "per-frame" && isNum(frame.observed_seconds) && seconds > 0 ? `${f0(Math.min(100,100 * frame.observed_seconds / seconds))}% frame coverage`
     : frame?.method === "estimate" ? "Estimated frame timing" : "No frame timing";
   const readings = [temperatures.map(([k,v])=>`${k} ${f0(v)}°C`).join(" · ") || "No temperature data",
-    !isPlay(m) && (isNum(m.spikes) ? plural(m.spikes,"lag spike") : "Network not measured"), coverage];
+    !isPlay(m) && (isNum(m.spikes) ? plural(m.spikes,"lag spike").replace(" ", "\u00a0") : "Network not measured"), coverage];
   return `<div class="capture-strip small"><span>${readings.filter(Boolean).join(" · ")}</span><a href="#/health">System health →</a></div>`;
 }
 
@@ -39,9 +39,10 @@ function activityStats(rows, today = new Date()) {
   };
   return {cells, best:[...best.values()].sort((a,b)=>b.start-a.start), current:week(7), previous:week(0)};
 }
-function activityPanel(rows) {
+function activityPanel(rows, games = []) {
   if (!rows.length) return "";
   const {cells,best,current,previous} = activityStats(rows);
+  const artwork = new Map(games.map(g => [g.game, g]));
   const length = Math.min(84, (Number(state.days) || 84) + 1);
   const range = cells.slice(-length);
   const change = (a,b) => isNum(a) && b > 0 ? ` (${a>=b?"+":""}${f1(100*(a-b)/b)}%)` : "";
@@ -57,7 +58,7 @@ function activityPanel(rows) {
     ${length>=14 ? `<p class="week small">Last 7 days · ${dur(current.minutes)}${change(current.minutes,previous.minutes)} · ${unit(f0(current.fps)," FPS")}${change(current.fps,previous.fps)}<span class="muted"> vs previous week</span></p>` : ""}
     </section>
     <section class="panel"><div class="section-head"><h2>Personal bests</h2><span class="small muted">Average FPS · ${RANGE_NAMES[state.days]}</span></div>
-    <div class="best-list">${best.map(m=>`<a href="${matchLink(m)}"><span>${esc(m.game)}<small>${esc(m.pc)} · ${day(m.start)}</small></span><b>${f0(m.fps_avg)}</b></a>`).join("") || "No FPS data"}</div></section>
+    <div class="best-list">${best.map(m=>`<a href="${matchLink(m)}">${gameArtwork(artwork.get(m.game) || m)}<span>${esc(m.game)}<small>${esc(m.pc)} · ${day(m.start)}</small></span><b>${f0(m.fps_avg)}</b></a>`).join("") || "No FPS data"}</div></section>
   </div>`;
 }
 

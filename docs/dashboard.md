@@ -42,7 +42,7 @@ The Windows app sends data to InfluxDB 2.x, and the dashboard reads it from ther
 
 ## Finding your way around
 
-Use the search icon or **Ctrl+K** (**⌘K** on Mac) to find games, PCs, servers and visible recordings across all dates. Collapse the desktop sidebar with the button at its foot. Phones have shortcuts along the bottom. Use the expand button on a chart to fill the window and **Esc** to return.
+Use the search icon or **Ctrl+K** (**⌘K** on Mac) to find games, PCs, servers and visible recordings across all dates. On desktop, use the button at the bottom of the sidebar to show or hide navigation labels. PlayScope remembers this separately for each dashboard style. Phones have shortcuts along the bottom. Use the expand button on a chart to fill the window and **Esc** to return.
 
 The green light next to the PC name means the Windows app checked in within the last 30 seconds, even if it’s idle. **All PCs** shows green when any PC has checked in. For the last successful upload and pending rows, see **System health**.
 
@@ -90,7 +90,9 @@ On **Games**, a dashed line on each game's FPS chart marks where a new version w
 
 ## Appearance
 
-At the bottom of any dashboard page, choose **Follow device**, **Dark** or **Light**, and a blue, purple or rose **Accent**. Follow device is the default and changes when your device switches theme. Choices are saved in this browser, separately on each device. Chart colours stay consistent across accents.
+Open **Settings → Dashboard style** or use the gear beside the PC name to switch styles. **Glass** is the default, with a soft gradient, translucent panels and a floating desktop sidebar. **Classic** restores the original layout. On desktop, the PC selector and gear are at the top right in Glass and at the bottom of the expanded sidebar in Classic.
+
+The gear menu also lets you choose **Follow device**, **Dark** or **Light** and a blue, purple or rose **Accent**. Follow device is the default. Changing style keeps your theme and accent. These choices are saved in this browser.
 
 ## Settings
 
@@ -146,7 +148,7 @@ Each recording is paired with the finals.id round it covers. The Windows app sta
 - The mode buttons, resolution list and date range filter the whole page, and choosing an arena filters the matches table.
 - The matches table has the same columns as **Matches**. Open a Ranked match to see its rounds, and choose a date to open the recording.
 - Placings, scores and the other players in a match are not read or kept.
-- The dashboard holds one key, so the page follows one player. If other people play THE FINALS on your other PCs, choose your PC in the sidebar: their recordings would otherwise show as unclear.
+- The dashboard holds one key, so the page follows one player. If other people play THE FINALS on your other PCs, use the PC selector to choose your PC so their recordings don’t show as unclear.
 
 The Windows app's [Recording Manager](windows-app.md#recording-manager) can name archived videos after their arena and mode. It asks the dashboard for the round a recording covers, by its start and end time only, and gets back the arena, mode and season. No video is sent.
 

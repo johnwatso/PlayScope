@@ -17,6 +17,12 @@ PlayScope is a consumer gaming performance analytics application — not a gener
 
 ---
 
+## Dashboard styles
+
+Glass is the default. It uses a CSS gradient, translucent surfaces, rounded controls and a floating desktop sidebar. Classic keeps the original layout and surface treatments. Both share markup, routes, charts and data. Keep shared rules in `app.css` and layout overrides in `glass.css` or `classic.css`. The base measurements below apply unless a style overrides them.
+
+`appearance.js` sets `data-ui` before first paint. The gear menu and Settings share the same style switch. Preserve the current view and its state when switching styles. Theme and accent are independent browser preferences.
+
 ## 2. Typography hierarchy
 
 System UI sans-serif stack (`system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`) with `-webkit-font-smoothing: antialiased`.
@@ -145,7 +151,7 @@ All interactive controls share `height: var(--control-h)` (`36px` desktop, `44px
 
 ## 10. Navigation patterns
 
-Left fixed sidebar (`--side: 188px`) on viewports `> 1100px`, sliding drawer + top bar (`--bar: 56px`) on `<= 1100px`.
+Above 1100px, Glass starts with a floating 58px icon rail and Classic starts with an expanded 188px sidebar. Both remember their own collapsed state. At 1100px and below, both use a sliding drawer and a 56px top bar.
 
 Grouped into logical sections with subtle uppercase labels (`.nav-group`):
 - **Activity:** Overview, Live (permanent destination; static green indicator dot when recording), Sessions (`All | Matches | Play sessions` segmented view), Games
@@ -153,7 +159,7 @@ Grouped into logical sections with subtle uppercase labels (`.nav-group`):
 - **Integrations:** THE FINALS (only shown when configured/enabled)
 - **Management (bottom of nav):** PCs, Settings
 
-Sidebar footer (`.who`): global PC selector (when `multiPc()`), live/idle/offline status indicator, compact last-recording timestamp, and quick Appearance popover trigger. On `<= 1100px`, a compact PC indicator/selector remains visible in the top bar so active PC context is never hidden when the drawer is collapsed.
+The PC controls (`.who`) sit in the Glass header or Classic sidebar footer. They include the global PC selector (when `multiPc()`), status indicator, last-recording timestamp and Appearance trigger. On `<= 1100px`, a compact PC indicator/selector remains visible in the top bar so active PC context is never hidden when the drawer is collapsed.
 
 ---
 
@@ -202,7 +208,7 @@ All charts use ECharts 5.6.0 via `web/static/js/charts.js`:
 ## 16. Dialogs & popovers
 
 - **Confirmation dialogs:** Never use `window.confirm()` or `window.alert()`. Use the shared accessible `<dialog id="confirm-dialog">` via `confirmDialog({ title, message, confirmLabel, danger })` in `core.js`. Destructive dialogs focus Cancel by default and restore focus to the opener on close.
-- **Appearance popover:** Non-modal light-dismiss `[popover="auto"]` anchored to the sidebar footer with a direct link to `#/settings`.
+- **Appearance popover:** Non-modal light-dismiss `[popover="auto"]` beside the PC controls with a direct link to `#/settings`.
 
 ---
 
@@ -227,7 +233,7 @@ All charts use ECharts 5.6.0 via `web/static/js/charts.js`:
 ## 19. Responsive breakpoints
 
 - **Ultrawide (`> 1440px`):** `main` centered at `max-width: 1440px`.
-- **Desktop (`1101px–1440px`):** Fixed `188px` sidebar + fluid main grid.
+- **Desktop (`1101px–1440px`):** Collapsible sidebar and fluid main grid.
 - **Tablet (`701px–1100px`):** Top bar (`56px`) with slide-in nav drawer and persistent PC selector; tables switch to 4-column cards; Overview stacks vertically.
 - **Mobile (`<= 700px`):** 2-column stat grids, 3-column table cards, `16px` inputs (prevents iOS zoom), `44px` touch targets on `pointer: coarse`.
 
