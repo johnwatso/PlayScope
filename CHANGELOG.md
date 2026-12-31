@@ -10,6 +10,12 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 - The new **Glass** dashboard pairs a floating sidebar with translucent panels over a soft gradient. Switch back to **Classic** in the gear menu or **Settings → Dashboard style**. Each browser remembers its choice.
 
+### 🐛 Bug fixes
+
+- In the Windows app, the dots on the **Tuning** chart follow your accent colour instead of always being blue.
+- The **Tuning** page title in the Windows app is the same size as on the other pages.
+- When the Windows app's sidebar shrinks to icons, the **Tuning** label is hidden like the others.
+
 ## 0.17.0 - 2026-12-28
 
 PlayScope 0.17.0 adds a Tuning Assistant for comparing GPU settings, updates the Windows app's pages, checks signatures on dashboard updates and helps the video archive recover from interruptions.
