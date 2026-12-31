@@ -17,6 +17,8 @@ The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle a
 
 `scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures, to check a design. The `docs/preview-*.png` images use this preview with sample data. The preview also checks row expansion, game filtering, transfer details, first-run errors and the live layout at minimum size. The older `docs/window*.png` references were captured on Windows and show native fonts and Steam artwork.
 
+The [Windows app design guide](windows-design.md) covers its colours, type, spacing, controls and motion.
+
 `raven-src/` is [Raven](https://github.com/oscar-soirey/Raven) 0.3.1 (tag `v0.3.1`), unchanged except that the 5 MB `tools/designer/images/SplashScreenNew.psd` is left out. To update it, replace the whole folder with a newer tag, run `cargo update -p raven-gui` in `app/` and `app/preview/`, and compare the pictures from `preview-ui.sh` before and after.
 
 ## Dashboard
