@@ -1,0 +1,8 @@
+[package]
+name = "smooth-motion"
+description = "Interruptible springs and motion tokens"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.90"
+authors = ["Smooth contributors"]
+license = "MIT OR Apache-2.0"

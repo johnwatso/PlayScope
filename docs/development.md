@@ -25,6 +25,18 @@ The [Windows app design guide](windows-design.md) covers its colours, type, spac
 
 `raven-src/` is [Raven](https://github.com/oscar-soirey/Raven) 0.3.1 (tag `v0.3.1`), unchanged except that the 5 MB `tools/designer/images/SplashScreenNew.psd` is left out. To update it, replace the whole folder with a newer tag, run `cargo update -p raven-gui` in `app/` and `app/preview/`, and compare the pictures from `preview-ui.sh` before and after.
 
+### The new window
+
+`app/window/` is the start of a new window that will replace the Raven one. It is a separate test program with sample data, and isn't in the installer. It is drawn with the crates in [`app/smooth/`](../app/smooth/README.md), by Windows' own compositor, so it only runs on Windows.
+
+```bash
+cd app/window
+cargo test
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+On Windows, `playscope-window.exe --shots FOLDER` goes through the pages in dark and light, saves a picture of each and closes. Checks does this on every push, and keeps the program (`window-test`) and the pictures (`window-pictures`) for a week.
+
 ## Dashboard
 
 ```sh
