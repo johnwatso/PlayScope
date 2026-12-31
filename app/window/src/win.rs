@@ -97,6 +97,9 @@ struct App {
     size: (f32, f32),
     behind: SpriteVisual,
     tint: SpriteVisual,
+    viewport: ContainerVisual,
+    thumb: Frame,
+    drag: Option<f32>,
     scroller: ContainerVisual,
     page: Layer,
     page_height: f32,
@@ -141,7 +144,12 @@ impl App {
         let (behind, tint, scroller) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateContainerVisual()?);
         kids.InsertAtTop(&behind)?;
         kids.InsertAtTop(&tint)?;
-        kids.InsertAtTop(&scroller)?;
+        let viewport = c.CreateContainerVisual()?;
+        viewport.SetClip(&c.CreateInsetClip()?)?;
+        kids.InsertAtTop(&viewport)?;
+        viewport.Children()?.InsertAtTop(&scroller)?;
+        let thumb = Frame::new(&gfx, (1.0, 1.0), 0.0, theme.muted.alpha(0.45))?;
+        kids.InsertAtTop(&thumb.visual)?;
         let frame = |line: f32| Frame::new(&gfx, (1.0, 1.0), line, theme.hover);
         let (hover, ring) = ([frame(0.0)?, frame(0.0)?, frame(0.0)?], [frame(2.0)?, frame(2.0)?, frame(2.0)?]);
         let page = gfx.layer()?;
@@ -162,7 +170,7 @@ impl App {
         fade(&pill_box, None, 0.0, Duration::ZERO, Duration::ZERO)?;
 
         let state = State { view: View::default(), form: Default::default(), page: Page::Overview, pill: false, row: None, games: false, filter: 0, theme };
-        let mut app = App { hwnd, gfx, _target: target, root, can_blur, system: System::read(), scale: 1.0, size: (0.0, 0.0), behind, tint, scroller, page, page_height: 0.0, scroll: 0.0,
+        let mut app = App { hwnd, gfx, _target: target, root, can_blur, system: System::read(), scale: 1.0, size: (0.0, 0.0), behind, tint, viewport, thumb, drag: None, scroller, page, page_height: 0.0, scroll: 0.0,
             islands, bar, bar_text, chosen, pill, folded, open, pill_box, hover, ring, spots: Default::default(), origin: [(0.0, 0.0); 3], state,
             pointer: None, over: None, down: None, focus: None, shots: shots.map(|p| (p, 0)) };
         app.dress()?;
@@ -182,7 +190,13 @@ impl App {
             self.behind.SetBrush(&brush)?;
             self.tint.SetBrush(&c.CreateColorBrushWithColor(ui_color(t.tint))?)?;
         } else {
-            self.behind.SetBrush(&c.CreateColorBrushWithColor(ui_color(t.solid))?)?;
+            // A quiet wash of the selected accent when the desktop can't be sampled.
+            let background = c.CreateLinearGradientBrush()?;
+            background.SetEndPoint(Vector2 { X: 1.0, Y: 0.85 })?;
+            for (position, mix) in [(0.0, 0.09), (0.62, 0.0), (1.0, 0.045)] {
+                background.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(position, ui_color(t.solid.mix(t.accent, mix)))?)?;
+            }
+            self.behind.SetBrush(&background)?;
             self.tint.SetBrush(None::<&CompositionBrush>)?;
         }
         let style = GlassStyle::new(&self.gfx, if live { Backdrop::Live } else { Backdrop::Solid }, self.dpi(), if t.look.dark { 0.75 } else { 0.32 })?;
@@ -191,6 +205,7 @@ impl App {
         for f in &self.hover { f.color(&self.gfx, t.hover)? }
         for f in &self.ring { f.color(&self.gfx, t.accent)? }
         self.chosen.color(&self.gfx, t.button)?;
+        self.thumb.color(&self.gfx, t.muted.alpha(0.45))?;
         unsafe {
             let dark = BOOL(t.look.dark as i32);
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
@@ -213,6 +228,8 @@ impl App {
         let all = Vector2 { X: self.size.0, Y: self.size.1 };
         for v in [&self.behind, &self.tint] { v.SetSize(all)? }
         self.root.SetSize(all)?;
+        self.viewport.SetSize(Vector2 { X: all.X, Y: (self.room() + TOP) * self.scale })?;
+        self.thumb.visual.SetSize(all)?;
         for g in self.islands.iter().chain([&self.pill]) { g.resize_overlay(all.X, all.Y)? }
         self.paint_page()?;
         self.paint_bar(animate)?;
@@ -221,13 +238,17 @@ impl App {
 
     fn page_width(&self) -> f32 { (self.size.0 / self.scale - 2.0 * MARGIN).min(WIDEST) }
 
+    /// The page ends above the navigation, including while a long form scrolls.
+    fn room(&self) -> f32 { (self.size.1 / self.scale - views::BAR - 3.0 * TOP).max(1.0) }
+
     fn paint_page(&mut self) -> Result<()> {
-        let (k, w, view_h) = (self.scale, self.page_width(), self.size.1 / self.scale - 2.0 * TOP);
+        let (k, w, view_h) = (self.scale, self.page_width(), self.room());
         let s = &self.state;
         let mut h = 0.0;
         self.gfx.offscreen(1, 1, k, |p| h = views::page(&mut Ui::new(p, s.theme), s, w, view_h))?;
         let mut spots = Vec::new();
         self.page.paint(w, h, k, |p| { let mut ui = Ui::new(p, s.theme); views::page(&mut ui, s, w, view_h); spots = ui.spots })?;
+        smooth_compose::parts::soft_edges(&self.gfx, &self.page, &self.scroller.cast()?, 0.0, (view_h+TOP)*k, h*k, 26.0*k)?;
         self.page_height = h;
         self.spots[PAGE] = spots;
         let area = Vector2 { X: w * k, Y: h * k };
@@ -239,12 +260,32 @@ impl App {
 
     /// The bar covers the end of the page, so there is room to scroll past it.
     fn scroll_to(&mut self, y: f32, animate: bool) -> Result<()> {
-        let room = self.size.1 / self.scale;
-        self.scroll = y.min(self.page_height + TOP + views::BAR + 2.0 * TOP - room).max(0.0);
+        let room = self.room();
+        self.scroll = y.min(self.page_height - room).max(0.0);
+        if self.page_height > room {
+            let k = self.scale;
+            let (top, height) = self.scroll_handle();
+            self.thumb.go(rect(self.size.0 - 10.0*k, top*k, 4.0*k, height*k), 2.0*k,
+                if animate { self.system.motion.retreat() } else { None }, Duration::ZERO)?;
+        } else { self.thumb.hide(Duration::ZERO)?; }
         let x = ((self.size.0 / self.scale - self.page_width()) / 2.0 * self.scale).round();
         let at = ((TOP - self.scroll) * self.scale).round();
         self.origin[PAGE] = (x, at);
         glide(&self.scroller, x, at, if animate { self.system.motion.retreat() } else { None })
+    }
+
+    fn scroll_handle(&self) -> (f32, f32) {
+        let room = self.room();
+        let h = (room * room / self.page_height.max(1.0)).max(30.0).min(room);
+        (TOP + (room - h) * self.scroll / (self.page_height-room).max(1.0), h)
+    }
+
+    fn drag_scroll(&mut self, y: f32) -> Result<()> {
+        if let Some(grab) = self.drag {
+            let fraction = (y/self.scale - TOP - grab) / (self.room()-self.scroll_handle().1).max(1.0);
+            self.scroll_to(fraction*(self.page_height-self.room()), false)?;
+        }
+        Ok(())
     }
 
     fn paint_bar(&mut self, animate: bool) -> Result<()> {
@@ -337,6 +378,17 @@ impl App {
         self.paint_pill(true)
     }
 
+    fn refresh_form(&mut self) -> Result<()> {
+        let next = fields::read(self.state.page);
+        if next == self.state.form { return Ok(()) }
+        let message = !next.message.is_empty() && next.message != self.state.form.message;
+        let bar = next.draft != self.state.form.draft;
+        self.state.form = next;
+        if bar { self.paint_bar(true)?; }
+        if message { self.scroll = 0.0 }
+        self.paint_page()
+    }
+
     fn look(&mut self, look: Look) -> Result<()> { self.state.theme = Theme::new(look); self.dress() }
 
     // ---------- pointer and keyboard ----------
@@ -348,6 +400,7 @@ impl App {
         let spot = |part: usize| self.spots[part].iter().rposition(|s| self.place(part, s).contains(x, y)).map(|i| (part, i));
         if self.pill.target().rect.contains(x, y) { return spot(PILL) }
         if self.islands.iter().any(|g| g.target().rect.contains(x, y)) { return spot(BAR) }
+        if y > (self.room()+TOP)*self.scale { return None }
         spot(PAGE)
     }
 
@@ -446,6 +499,9 @@ impl App {
     fn shoot(&mut self) -> Result<()> {
         const STEPS: [&str; 20] = ["", "overview", "recording", "pill", "activity-pill", "activity-games", "activity-end", "videos", "offline", "narrow", "narrow-recording", "light-overview", "light-recording", "light-pill", "over-white", "tuning", "settings", "connection", "videos-light", "tuning-light"];
         let Some((dir, step)) = self.shots.clone() else { return Ok(()) };
+        if matches!(step, 2 | 10 | 12) {
+            assert!(self.page_height <= self.room()+1.0, "Live readings must fit above navigation");
+        }
         if step > 0 && step < STEPS.len() { save(self.hwnd, &dir.join(format!("{:02}-{}.bmp", step, STEPS[step]))) }
         self.shots = Some((dir, step + 1));
         let (hwnd, k) = (self.hwnd, self.scale);
@@ -479,8 +535,9 @@ impl App {
                 let w = crate::settings_window();
                 crate::ui::show_details(w, true);
                 unsafe { crate::ui::show(raven::widget_find(w, "connection.draft"), true); }
-                self.state.form = fields::read(Page::Settings);
-                self.paint_page()
+                self.refresh_form()?;
+                assert!(self.spots[BAR].iter().any(|s| matches!(s.act,Act::Field(c) if c.id=="settings.save")));
+                Ok(())
             }
             18 => { self.look(Look { dark: false, accent: Accent::Purple })?; self.go(Page::Recordings) }
             19 => self.go(Page::Tuning),
@@ -565,13 +622,20 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         WM_MOUSEMOVE => {
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
-            with(|a| { if a.shots.is_some() { return Ok(()) } a.pointer = Some(at()); a.point() });
+            with(|a| { if a.shots.is_some() { return Ok(()) } a.pointer = Some(at()); a.drag_scroll(at().1)?; a.point() });
         }
         WM_MOUSELEAVE => with(|a| { if a.shots.is_some() { return Ok(()) } a.pointer = None; a.point() }),
         WM_LBUTTONDOWN => {
             SetCapture(hwnd);
             with(|a| {
                 let (x, y) = at();
+                if x >= a.size.0 - MARGIN*a.scale && y < (a.room()+TOP)*a.scale && a.page_height > a.room() {
+                    let (top,h) = a.scroll_handle();
+                    let grab = y/a.scale - top;
+                    a.drag = Some(if (0.0..=h).contains(&grab) { grab } else { h/2.0 });
+                    a.down = None;
+                    return a.drag_scroll(y)
+                }
                 a.pointer = Some((x, y));
                 a.point()?;
                 a.focus = None;
@@ -582,6 +646,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 Ok(())
             });
         }
+        WM_CAPTURECHANGED => with(|a| { a.drag = None; Ok(()) }),
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
             with(|a| {
@@ -703,16 +768,7 @@ pub fn jump(id: &str) {
 
 pub fn refresh() {
     if visible() != Some(true) { return }
-    with(|a| {
-        let next = fields::read(a.state.page);
-        if next == a.state.form { return Ok(()) }
-        let message = !next.message.is_empty() && next.message != a.state.form.message;
-        let bar = next.draft != a.state.form.draft;
-        a.state.form = next;
-        if bar { a.paint_bar(true)?; }
-        if message { a.scroll = 0.0 }
-        a.paint_page()
-    })
+    with(App::refresh_form)
 }
 
 #[cfg(feature="pictures")]

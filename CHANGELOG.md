@@ -18,6 +18,7 @@ PlayScope 0.18.0 brings Glass to the Windows recorder and the dashboard, with li
 
 - Glass now runs inside the Windows recorder. Use the floating bar to switch between Overview, Activity, Videos, Tuning and Settings. Open the status pill on any page to see live readings and return to the match.
 - The Windows app keeps your saved theme and accent. New installations start with blue. The in-game overlay stays black.
+- Live temperatures sit above the Windows navigation bar. Drag the scrollbar to move through longer pages.
 - Save and Discard stay within reach while you scroll through connection or video archive settings. Text and list controls open Windows dialogs with searchable lists.
 - Windows uses the previous layout when a screen reader or high contrast is active at launch, or if Glass cannot start. You can also launch with `--classic`.
 

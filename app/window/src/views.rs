@@ -342,7 +342,7 @@ fn live(ui: &mut Ui, l: &Live, w: f32, mut y: f32, view_h: f32) -> f32 {
         ui.put(value, rect(at.x + 16.0, at.y + 28.0, at.w - 20.0, 38.0), 28.0, BOLD, *color, Align::Left);
     }
     y += 86.0;
-    let h = (view_h - y - 86.0).clamp(170.0, 380.0);
+    let h = (view_h - y - 86.0).clamp(126.0, 380.0);
     let at = rect(0.0, y, w, h);
     ui.card(at);
     ui.bold("Frame rate", rect(16.0, y + 10.0, 200.0, 22.0), 14.0);
