@@ -13,6 +13,8 @@ use ui::*;
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe fn save(window: Rid, path: &str) {
+    // Finish any scroll at once, so the picture is the same on every run. Changing the look turns animations back on.
+    Rset_animations_enabled(0);
     for _ in 0..40 { Rwait_frame(0.02); }
     capture(window, path);
 }

@@ -16,6 +16,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 - The **Tuning** page title in the Windows app is the same size as on the other pages.
 - When the Windows app's sidebar shrinks to icons, the **Tuning** label is hidden like the others.
 
+### 🧰 Building PlayScope
+
+- The script that draws the Windows app's pages for checking a design now runs on Linux as well as a Mac. The app itself is unchanged.
+
 ## 0.17.0 - 2026-12-28
 
 PlayScope 0.17.0 adds a Tuning Assistant for comparing GPU settings, updates the Windows app's pages, checks signatures on dashboard updates and helps the video archive recover from interruptions.

@@ -80,6 +80,27 @@ jobs:
         run: |
           docker build -t playscope:check .
           scripts/test-compose.sh playscope:check
+  app-previews:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a virtual screen and software graphics
+        run: |
+          # GitHub's package servers sometimes hang, so give up and try again.
+          for attempt in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'apt-get update -qq && apt-get install -y --no-install-recommends cmake gcc libx11-dev xvfb xauth libvulkan1 mesa-vulkan-drivers imagemagick' && break
+            [ "$attempt" -lt 3 ]
+            sudo dpkg --configure -a
+          done
+      - name: Draw the Windows app's pages
+        timeout-minutes: 10
+        run: scripts/preview-ui.sh "$RUNNER_TEMP/app-previews"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-previews
+          path: ${{ runner.temp }}/app-previews/*.png
+          if-no-files-found: error
+          retention-days: 30
   build-installer:
     runs-on: ubuntu-24.04
     steps:

@@ -15,7 +15,11 @@ scripts/build-installer.sh   # dist/PlayScope-Setup.exe
 
 The installer script downloads PresentMon, LibreHardwareMonitor and WinSparkle and checks them against fixed checksums.
 
-`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac with made-up data, in each theme and accent, and saves them as pictures, to check a design. The `docs/preview-*.png` images use this preview with sample data. The preview also checks row expansion, game filtering, transfer details, first-run errors and the live layout at minimum size. The older `docs/window*.png` references were captured on Windows and show native fonts and Steam artwork.
+`scripts/preview-ui.sh FOLDER [ARTWORK]` draws the app's windows on a Mac or Linux computer with made-up data, in each theme and accent, and saves them as pictures, to check a design. The `docs/preview-*.png` images use this preview with sample data. The preview also checks row expansion, game filtering, transfer details, first-run errors and the live layout at minimum size. The older `docs/window*.png` references were captured on Windows and show native fonts and Steam artwork.
+
+The packages it needs are listed at the top of the script. On Linux it draws in software on a virtual screen, so no desktop or graphics card is needed. Checks run it on every push to `main` and every pull request, and keep the pictures for 30 days as the `app-previews` download at the bottom of the run's page. For before and after pictures of a design change, compare the download from the latest run on `main` with the one from the change.
+
+![Six of the app's pages drawn on Linux in the dark green and light purple looks](preview-pages.png)
 
 The [Windows app design guide](windows-design.md) covers its colours, type, spacing, controls and motion.
 
