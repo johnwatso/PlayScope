@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn the_theme_follows_windows_until_chosen_and_is_kept() {
         let f = Form::parse("url=http://server:8086\n");
-        assert_eq!((f.theme, f.accent), (Theme::System, Accent::Green));
+        assert_eq!((f.theme, f.accent), (Theme::System, Accent::Blue));
         let saved = Form { theme: Theme::Light, accent: Accent::Rose, ..valid() }.serialize(true);
         let f = Form::parse(&saved);
         assert_eq!((f.theme, f.accent), (Theme::Light, Accent::Rose));

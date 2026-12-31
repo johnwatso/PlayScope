@@ -1,5 +1,4 @@
-# PlayScope's new window, drawn with Smooth's compositor crates instead of Raven.
-# Until every page is here it is only a test program with sample data; the app still uses src/ui.rs.
+# Run the Windows palette tests on any host. The window itself builds in app/.
 [package]
 name = "playscope-window"
 version = "0.0.0"
@@ -9,24 +8,5 @@ publish = false
 
 [dependencies]
 smooth-shapes = { path = "../smooth/shapes" }
-
-[target.'cfg(windows)'.dependencies]
-smooth-motion = { path = "../smooth/motion" }
-smooth-compose = { path = "../smooth/compose" }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry"] } # appearance.rs, shared with the app
-windows-core = "=0.62.2"
-windows-numerics = "0.3"
-windows = { version = "=0.62.2", features = [
-  "Foundation", "System", "UI_Composition", "UI_Composition_Desktop", "UI_ViewManagement",
-  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Registry",
-  "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_UI_Controls", "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
-] }
-
-[build-dependencies]
-embed-resource = "3"
-
-[profile.release]
-strip = true
 
 [workspace]

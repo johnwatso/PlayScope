@@ -2,11 +2,17 @@
 
 First version, for the PlayScope Windows app (`app/`). [DESIGN.md](../DESIGN.md) covers the web dashboard and stays the reference for it.
 
-John has agreed a new look for the app, based on [Smooth](https://github.com/fursonek/smooth) and built on its drawing code instead of Raven, the interface library used today. It isn't in the app yet. This guide therefore keeps three things apart:
+The default window in 0.18.0 uses [Smooth](https://github.com/fursonek/smooth) for the compositor, motion and painting. The five pages share the recorder’s view data and form actions. Raven still hosts the tray, form state and compatibility layout. Standard Windows dialogs handle text input, list selection and confirmations.
 
-- **Rules** hold whatever the look or the library. Follow them in any change.
-- **Today** is what the code on `main` does. It is a record, not a target.
-- **[The new look](#the-new-look)** is where the app is going. It says what is decided and what is still open.
+- `app/window/src/views.rs` draws the pages, bar and status pill. `win.rs` handles input, animation, resizing and the Windows screenshot checks.
+- `app/src/fields.rs` reads the visible controls and dispatches changes to the same handlers as the compatibility layout. `editor.rs` hosts native editors.
+- Windows CI uses the `pictures` feature to replace the recorder entry point with fixture data, exercise the controls and save screenshots. The installer and portable releases use the default build.
+- At narrow widths only the current page keeps its label. Pending edits put Discard and Save in the two outer panels. The app version is in Settings. The pill opens connection details and shows live readings.
+- The previous layout is available with `--classic` and runs automatically with a screen reader, high contrast or if compositor setup fails.
+
+## Original design notes
+
+The following notes describe the 0.17.0 compatibility layout and the original design brief. “Today” and “new look” refer to that point in development.
 
 Two labels mark the rest. **[Raven]** means it comes from Raven today and has to be written again for the new look. **[Guess]** means it is a suggestion or was not checked, and needs an answer.
 

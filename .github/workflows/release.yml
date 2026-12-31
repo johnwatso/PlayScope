@@ -53,6 +53,7 @@ jobs:
           cp "$exe" app/src/sensors.ps1 installer/setup.ps1 dist/windows/
           cp LICENSE dist/windows/licenses/PlayScope-LICENSE.txt
           cp README.md dist/windows/
+          for part in compose motion shapes; do cp "app/smooth/$part/LICENSE-MIT" dist/windows/licenses/"Smooth-$part-LICENSE.txt"; done
           cp raven-src/LICENSE dist/windows/licenses/Raven-LICENSE
           cp raven-src/NOTICE raven-src/THIRD_PARTY.md dist/windows/licenses/
           find raven-src/third_party -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) -print0 | while IFS= read -r -d '' file; do

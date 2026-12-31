@@ -1,6 +1,7 @@
 // PlayScope: tray app that identifies game servers and records gaming performance.
-// UI: Raven (https://github.com/oscar-soirey/Raven), linked statically.
+// Smooth draws the window. Raven provides the tray, form model and compatibility UI.
 #![windows_subsystem = "windows"]
+#![cfg_attr(feature = "pictures", allow(dead_code))]
 use appearance::{Accent, Look, Theme, Tone};
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::Provider;
@@ -31,6 +32,13 @@ mod recordings;
 mod week;
 mod settings;
 mod ui;
+#[path = "../window/src/theme.rs"] mod theme;
+#[path = "../window/src/views.rs"] mod views;
+#[path = "../window/src/win.rs"] mod win;
+#[cfg(feature = "pictures")]
+#[path = "../window/src/sample.rs"] mod sample;
+mod fields;
+mod editor;
 mod regions;
 mod ping;
 mod steam;
@@ -1020,7 +1028,12 @@ fn sampler(counts: Counts, status: Arc<Mutex<Status>>) {
 
 // ---------- window + tray (Raven) ----------
 
+unsafe fn show_window(window: Rid) {
+    if !win::show() { Rwindow_focus(window) }
+}
+
 unsafe fn is_shown(window: Rid) -> bool {
+    if let Some(visible) = win::visible() { return visible }
     let mut native: RNativeWindow = std::mem::zeroed();
     window != R_INVALID_ID && Rwindow_get_native_handle(window, &mut native) != 0
         && windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(native.window as _) != 0
@@ -1708,7 +1721,7 @@ fn show_settings() {
     if !SETTINGS_TEST.get_or_init(Default::default).lock().unwrap().is_some() { settings_message("") }
     if !settings_draft() { load_settings_page() }
     open_page(ui::Page::Settings);
-    unsafe { Rwindow_focus(settings_window()) }
+    unsafe { show_window(settings_window()) }
 }
 
 // ---------- where the window was ----------
@@ -1726,8 +1739,11 @@ fn save_geometry(window: Rid) {
     let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
     unsafe {
         if !is_shown(window) { return }
-        Rwindow_get_position(window, &mut x, &mut y);
-        Rwindow_get_size(window, &mut w, &mut h);
+        if let Some(g) = win::geometry() { (x, y, w, h) = g }
+        else {
+            Rwindow_get_position(window, &mut x, &mut y);
+            Rwindow_get_size(window, &mut w, &mut h);
+        }
     }
     if w > 0 && h > 0 { let _ = std::fs::write(geometry_path(), format!("{x} {y} {w} {h}\n")); }
 }
@@ -1763,7 +1779,7 @@ fn leave_request(link: &str) {
 fn poll_request() {
     let Ok(link) = std::fs::read_to_string(request_path()) else { return };
     let _ = std::fs::remove_file(request_path());
-    if link.is_empty() { unsafe { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) } return }
+    if link.is_empty() { unsafe { show_window(WINDOW.load(Ordering::Relaxed)) } return }
     show_settings();
     *SETTINGS_TARGET.lock().unwrap() = Some("enabled");
     if settings_draft() {
@@ -1811,9 +1827,9 @@ fn copy_ip() {
 }
 
 unsafe extern "C" fn on_tray(_: Rid, button: RMouseButton, _: *mut c_void) {
-    if button == R_MOUSE_LEFT { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) }
+    if button == R_MOUSE_LEFT { show_window(WINDOW.load(Ordering::Relaxed)) }
 }
-unsafe extern "C" fn on_show(_: Rid, _: *mut c_void) { Rwindow_focus(WINDOW.load(Ordering::Relaxed)) }
+unsafe extern "C" fn on_show(_: Rid, _: *mut c_void) { show_window(WINDOW.load(Ordering::Relaxed)) }
 unsafe extern "C" fn on_copy(_: Rid, _: *mut c_void) { copy_ip() }
 unsafe extern "C" fn on_open_log(_: Rid, _: *mut c_void) {
     if !log_path().exists() { log_line("(no game servers logged yet)") }
@@ -1938,6 +1954,13 @@ fn startup_error(error: &str) {
 }
 
 fn main() {
+    #[cfg(feature = "pictures")]
+    { win::pictures(); return }
+    #[cfg(not(feature = "pictures"))]
+    recorder();
+}
+
+fn recorder() {
     let data = match storage::prepare() {
         Ok(data) => data,
         Err(error) => {
@@ -2055,7 +2078,16 @@ fn main() {
         if !UPDATES.load(Ordering::Relaxed) { Rwidget_set_visibility(widget_find(window, "check"), R_COLLAPSED) }
         load_settings_page();
         manager::fill_page();
-        if needs_setup() { Rwindow_show(window) }
+        // Raven keeps the tray, form state and a working fallback for older displays.
+        let mut accessibility: RAccessibilitySettings = std::mem::zeroed();
+        Raccessibility_get_system_settings(&mut accessibility);
+        let compatibility = accessibility.screen_reader != 0 || accessibility.high_contrast != 0
+            || std::env::args_os().nth(1).is_some_and(|a| a == "--classic");
+        let _queue = if compatibility { None } else {
+            win::attach(geometry.filter(|g| on_screen(g.0, g.1)), look(&saved_settings()), None)
+                .map_err(|e| log_line(&format!("Glass unavailable, using the standard window: {e}"))).ok()
+        };
+        if needs_setup() { show_window(window) }
 
         let mut shown: Option<(Status, bool, FpsNotice, (Option<String>, bool), settings::Form)> = None;
         let mut overlay = overlay::Overlay::new();
@@ -2065,6 +2097,7 @@ fn main() {
         let mut history: Option<(Vec<week::Recent>, History)> = None;
         let mut tray_text = String::new();
         while Rwait_frame(0.5) != 0 {
+            fields::dispatch();
             poll_settings_test();
             poll_diagnostics_export();
             poll_request();
@@ -2072,7 +2105,7 @@ fn main() {
             main_window.adapt();
             if main_window.page() == ui::Page::Settings {
                 ui::show(widget_find(window, "connection.draft"), has_edits(false));
-                if let Some(control) = SETTINGS_TARGET.lock().unwrap().take() { main_window.jump(control) }
+                if let Some(control) = SETTINGS_TARGET.lock().unwrap().take() { main_window.jump(control); win::jump(control) }
             }
             let wanted = PAGE_WANTED.swap(0, Ordering::Relaxed);
             if wanted > 0 {
@@ -2081,6 +2114,7 @@ fn main() {
                 if ui::Page::ALL[wanted - 1] == ui::Page::Recordings && main_window.page() != ui::Page::Recordings && !manager::draft() { manager::fill_page() }
                 if ui::Page::ALL[wanted - 1] == ui::Page::Tuning { assistant::opened(); }
                 main_window.go(ui::Page::ALL[wanted - 1]);
+                win::go(ui::Page::ALL[wanted - 1]);
                 PAGE_SHOWN.store(wanted - 1, Ordering::Relaxed);
             }
             if REREAD.swap(false, Ordering::Relaxed) || overlay_read.map_or(true, |t| t.elapsed() > Duration::from_secs(1)) {
@@ -2091,6 +2125,7 @@ fn main() {
                 OVERLAY_ON.store(saved.overlay, Ordering::Relaxed);
                 OVERLAY_POS.store(overlay::Position::parse(&saved.overlay_position).index() as u8, Ordering::Relaxed);
                 AUTO_PLAY.store(saved.auto_play, Ordering::Relaxed);
+                win::appearance(look(&saved));
                 main_window.set_look(look(&saved)); // Windows may have changed as well
                 let wanted = if saved.overlay { settings::hotkey(&saved.hotkey) } else { None };
                 if overlay.set_hotkey(wanted) { hotkey_refused.clear() }
@@ -2117,6 +2152,7 @@ fn main() {
                 }
             }
             let now = (status.lock().unwrap().clone(), needs_setup(), FPS_NOTICE.lock().unwrap().clone(), dashboard_status(), saved.clone());
+            win::refresh();
             if shown.as_ref() == Some(&now) { continue }
             // Reads Steam's files, so not again each second of a match.
             if history.as_ref().map_or(true, |(recent, _)| *recent != now.0.recent) { history = Some((now.0.recent.clone(), history_view(&now.0.recent))) }
@@ -2133,6 +2169,7 @@ fn main() {
                 Rtray_set_tooltip(tray, cstr(&tooltip).as_ptr());
                 tray_text = tooltip;
             }
+            win::tell(&view);
             main_window.update(view);
             shown = Some(now);
         }
@@ -2143,6 +2180,7 @@ fn main() {
         perf::stop_pm_session();
         pusher().park(); // rows still waiting for the next upload are sent next time
         drop(updater);
+        win::detach();
         Rshutdown();
     }
     drop(trace); // stops the ETW session

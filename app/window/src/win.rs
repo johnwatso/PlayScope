@@ -4,7 +4,8 @@
 use crate::appearance::{system_dark, Accent, Look};
 use crate::theme::Theme;
 use crate::views::{self, Act, Page, Spot, State, Ui};
-use crate::{model::View, sample};
+use crate::{ui::View, fields};
+#[cfg(feature="pictures")] use crate::sample;
 use smooth_compose::effect::Effect;
 use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::parts::{glide, Frame};
@@ -20,6 +21,7 @@ use windows::core::*;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
+#[cfg(feature="pictures")]
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
@@ -39,7 +41,7 @@ const MIN_SIZE: (i32, i32) = (720, 540);
 const MARGIN: f32 = 16.0;
 const TOP: f32 = 14.0;
 const WIDEST: f32 = 1100.0;
-const LIVE_TIMER: usize = 1;
+#[cfg(feature="pictures")]
 const SHOT_TIMER: usize = 2;
 
 /// Which part of the window something is in. The one in front comes last.
@@ -118,8 +120,7 @@ struct App {
     over: Option<(usize, usize)>,
     down: Option<(usize, Act)>,
     focus: Option<(usize, Act)>,
-    seconds: u64,
-    sample: usize,
+
     shots: Option<(PathBuf, usize)>,
 }
 
@@ -160,10 +161,10 @@ impl App {
         for v in [&open.visual.cast::<Visual>()?, &hover[PILL].visual.cast()?, &ring[PILL].visual.cast()?] { pill_box.Children()?.InsertAtTop(v)? }
         fade(&pill_box, None, 0.0, Duration::ZERO, Duration::ZERO)?;
 
-        let state = State { view: sample::idle(), page: Page::Overview, pill: false, row: None, games: false, filter: 0, theme };
+        let state = State { view: View::default(), form: Default::default(), page: Page::Overview, pill: false, row: None, games: false, filter: 0, theme };
         let mut app = App { hwnd, gfx, _target: target, root, can_blur, system: System::read(), scale: 1.0, size: (0.0, 0.0), behind, tint, scroller, page, page_height: 0.0, scroll: 0.0,
             islands, bar, bar_text, chosen, pill, folded, open, pill_box, hover, ring, spots: Default::default(), origin: [(0.0, 0.0); 3], state,
-            pointer: None, over: None, down: None, focus: None, seconds: 754, sample: 0, shots: shots.map(|p| (p, 0)) };
+            pointer: None, over: None, down: None, focus: None, shots: shots.map(|p| (p, 0)) };
         app.dress()?;
         Ok(app)
     }
@@ -308,6 +309,8 @@ impl App {
         self.open_pill(false)?;
         if self.state.page == page { return self.scroll_to(0.0, true) }
         self.state.page = page;
+        self.state.form = fields::read(page);
+        self.focus = None;
         self.state.row = None;
         self.scroll = 0.0;
         self.hover[PAGE].hide(Duration::ZERO)?;
@@ -323,8 +326,9 @@ impl App {
         let v = &self.state.view;
         let bar = old.pc != v.pc || old.connected != v.connected || old.link != v.link;
         let started = old.live.is_some() != v.live.is_some();
+        if old.recent != v.recent { self.state.row = None; self.state.filter = 0; }
         let page = match self.state.page {
-            Page::Overview => started || v.live.is_some() || old.recent != v.recent || old.recap != v.recap,
+            Page::Overview => old.setup != v.setup || old.fps_notice != v.fps_notice || old.dashboard_notice != v.dashboard_notice || started || v.live.is_some() || old.recent != v.recent || old.recap != v.recap,
             Page::Activity => old.recent != v.recent || old.shelf != v.shelf || old.totals != v.totals,
             _ => false,
         };
@@ -401,22 +405,14 @@ impl App {
             }
         }
         match act {
-            Act::Go(p) => self.go(p),
+            Act::Go(p) => { crate::open_page(p); self.open_pill(false) },
             Act::Pill => self.open_pill(!self.state.pill),
             Act::Row(i) => { self.state.row = if self.state.row == Some(i) { None } else { Some(i) }; self.paint_page() }
             Act::Games => { self.state.games = !self.state.games; self.paint_page() }
             Act::Filter(i) => { self.state.filter = i; self.state.row = None; self.paint_page() }
-            Act::Example => { self.sample = (self.sample + 1) % 3; let v = self.example(); self.tell(v) }
-            Act::Look => {
-                let look = self.state.theme.look;
-                let i = Accent::ALL.iter().position(|a| *a == look.accent).unwrap_or(0);
-                self.look(if look.dark { Look { dark: false, ..look } } else { Look { dark: true, accent: Accent::ALL[(i + 1) % Accent::ALL.len()] } })
-            }
-            Act::Dashboard => Ok(()), // there is none for sample data
+            Act::Field(command) => { fields::queue(command); self.open_pill(false) }
         }
     }
-
-    fn example(&self) -> View { match self.sample { 0 => sample::idle(), 1 => sample::playing(self.seconds), _ => sample::offline() } }
 
     fn key(&mut self, key: VIRTUAL_KEY) -> Result<()> {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
@@ -438,7 +434,7 @@ impl App {
             VK_PRIOR => self.scroll_to(self.scroll - page, true),
             VK_HOME => self.scroll_to(0.0, true),
             VK_END => self.scroll_to(f32::MAX, true),
-            VIRTUAL_KEY(n @ 0x31..=0x35) if held(VK_CONTROL) => self.go(Page::ALL[n as usize - 0x31]),
+            VIRTUAL_KEY(n @ 0x31..=0x35) if held(VK_CONTROL) => self.press(BAR, Act::Go(Page::ALL[n as usize - 0x31]), None),
             _ => Ok(()),
         }
     }
@@ -446,8 +442,9 @@ impl App {
     // ---------- pictures for checking ----------
 
     /// Saves what the last step shows, then takes the next.
+    #[cfg(feature="pictures")]
     fn shoot(&mut self) -> Result<()> {
-        const STEPS: [&str; 15] = ["", "overview", "recording", "pill", "activity-pill", "activity-games", "activity-end", "videos", "offline", "narrow", "narrow-recording", "light-overview", "light-recording", "light-pill", "over-white"];
+        const STEPS: [&str; 20] = ["", "overview", "recording", "pill", "activity-pill", "activity-games", "activity-end", "videos", "offline", "narrow", "narrow-recording", "light-overview", "light-recording", "light-pill", "over-white", "tuning", "settings", "connection", "videos-light", "tuning-light"];
         let Some((dir, step)) = self.shots.clone() else { return Ok(()) };
         if step > 0 && step < STEPS.len() { save(self.hwnd, &dir.join(format!("{:02}-{}.bmp", step, STEPS[step]))) }
         self.shots = Some((dir, step + 1));
@@ -463,27 +460,40 @@ impl App {
                 self.pointer = Some((self.origin[PAGE].0 + 300.0 * self.scale, 440.0 * self.scale));
                 self.point()
             }
-            2 => { self.pointer = None; self.point()?; self.sample = 1; self.tell(sample::playing(754)) }
+            2 => { self.pointer = None; self.point()?; self.tell(sample::playing(754)) }
             3 => self.press(PILL, Act::Pill, None),
             4 => { self.go(Page::Activity)?; self.press(PILL, Act::Pill, None) }
             5 => { self.open_pill(false)?; self.press(PAGE, Act::Games, None)?; self.press(PAGE, Act::Row(1), None) }
             6 => self.scroll_to(f32::MAX, true),
             7 => self.go(Page::Recordings),
-            8 => { self.go(Page::Overview)?; self.sample = 2; self.tell(sample::offline())?; self.open_pill(true) }
-            9 => { self.open_pill(false)?; self.sample = 0; self.tell(sample::idle())?; resize(MIN_SIZE.0, MIN_SIZE.1) }
-            10 => { self.sample = 1; self.tell(sample::playing(754)) }
-            11 => { self.sample = 0; self.tell(sample::idle())?; resize(SIZE.0, SIZE.1)?; self.look(Look { dark: false, accent: Accent::Blue }) }
-            12 => { self.sample = 1; self.tell(sample::playing(754)) }
+            8 => { self.go(Page::Overview)?; self.tell(sample::offline())?; self.open_pill(true) }
+            9 => { self.open_pill(false)?; self.tell(sample::idle())?; resize(MIN_SIZE.0, MIN_SIZE.1) }
+            10 => { self.tell(sample::playing(754)) }
+            11 => { self.tell(sample::idle())?; resize(SIZE.0, SIZE.1)?; self.look(Look { dark: false, accent: Accent::Blue }) }
+            12 => { self.tell(sample::playing(754)) }
             13 => { self.go(Page::Activity)?; self.open_pill(true) }
-            14 => { WHITE.set(true); unsafe { let _ = InvalidateRect(FindWindowW(w!("PlayScopeBehind"), None).ok(), None, true); } self.go(Page::Overview)?; self.sample = 0; self.tell(sample::idle())?; self.look(Look { dark: true, accent: Accent::Blue }) }
-            _ => { unsafe { PostQuitMessage(0) } Ok(()) }
+            14 => { WHITE.set(true); unsafe { let _ = InvalidateRect(FindWindowW(w!("PlayScopeBehind"), None).ok(), None, true); } self.go(Page::Overview)?; self.tell(sample::idle())?; self.look(Look { dark: true, accent: Accent::Blue }) }
+            15 => self.go(Page::Tuning),
+            16 => self.go(Page::Settings),
+            17 => {
+                let w = crate::settings_window();
+                crate::ui::show_details(w, true);
+                unsafe { crate::ui::show(raven::widget_find(w, "connection.draft"), true); }
+                self.state.form = fields::read(Page::Settings);
+                self.paint_page()
+            }
+            18 => { self.look(Look { dark: false, accent: Accent::Purple })?; self.go(Page::Recordings) }
+            19 => self.go(Page::Tuning),
+            _ => { unsafe { raven::Rquit(0) } Ok(()) }
         }
     }
 }
 
+#[cfg(feature="pictures")]
 thread_local! { static WHITE: Cell<bool> = const { Cell::new(false) }; }
 
 /// What is on the screen where this window is, as a bitmap file.
+#[cfg(feature="pictures")]
 fn save(hwnd: HWND, path: &std::path::Path) {
     unsafe {
         let mut r = RECT::default();
@@ -509,6 +519,7 @@ fn save(hwnd: HWND, path: &std::path::Path) {
 }
 
 /// Something colourful to see through the glass in pictures, instead of an empty desktop.
+#[cfg(feature="pictures")]
 unsafe extern "system" fn on_behind(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg != WM_PAINT { return DefWindowProcW(hwnd, msg, w, l) }
     let mut ps = PAINTSTRUCT::default();
@@ -548,6 +559,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => with(|a| { a.system = System::read(); a.dress() }),
         WM_DISPLAYCHANGE => with(|a| if a.gfx.recover() { a.dress() } else { Ok(()) }),
+        #[cfg(feature="pictures")]
         WM_APP => { let _ = SetWindowPos(hwnd, None, 0, 0, w.0 as i32, l.0 as i32, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE); }
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
@@ -591,18 +603,22 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
             a.point()
         }),
         WM_KEYDOWN => with(|a| a.key(VIRTUAL_KEY(w.0 as u16))),
-        WM_TIMER if w.0 == LIVE_TIMER => with(|a| {
-            a.seconds += 1;
-            if a.sample == 1 && a.shots.is_none() { let v = a.example(); a.tell(v) } else { Ok(()) }
-        }),
+        #[cfg(feature="pictures")]
         WM_TIMER if w.0 == SHOT_TIMER => with(|a| a.shoot()),
-        WM_DESTROY => PostQuitMessage(0),
+        WM_CLOSE => {
+            crate::save_geometry(crate::settings_window());
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            with(|a| a.open_pill(false));
+        }
+        WM_DESTROY => HANDLE.set(None),
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     LRESULT(0)
 }
 
-pub fn run(shots: Option<PathBuf>) -> Result<()> {
+thread_local! { static HANDLE: Cell<Option<HWND>> = const { Cell::new(None) }; }
+
+pub fn attach(geometry: Option<(i32,i32,i32,i32)>, look: Look, shots: Option<PathBuf>) -> Result<DispatcherQueueController> {
     unsafe {
         let _queue: DispatcherQueueController = CreateDispatcherQueueController(DispatcherQueueOptions {
             dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
@@ -611,25 +627,177 @@ pub fn run(shots: Option<PathBuf>) -> Result<()> {
         let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: w!("PlayScopeWindow"), hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&class);
         let testing = shots.is_some();
+        #[cfg(feature="pictures")]
         if testing {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_behind), hInstance: instance, lpszClassName: w!("PlayScopeBehind"), ..Default::default() });
             CreateWindowExW(WS_EX_TOOLWINDOW, w!("PlayScopeBehind"), w!(""), WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, Some(instance), None)?;
         }
-        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | if testing { WS_EX_TOPMOST } else { Default::default() }, w!("PlayScopeWindow"), w!("PlayScope window test"), WS_OVERLAPPEDWINDOW,
+        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | if testing { WS_EX_TOPMOST } else { Default::default() }, w!("PlayScopeWindow"), w!("PlayScope"), WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, SIZE.0, SIZE.1, None, None, Some(instance), None)?;
-        // The size asked for is of what is inside the frame, on the screen it opened on.
+        if let Some((x,y,..)) = geometry {
+            let _ = SetWindowPos(hwnd, None, x,y,0,0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         let dpi = GetDpiForWindow(hwnd);
-        let mut r = RECT { left: 0, top: 0, right: SIZE.0 * dpi as i32 / 96, bottom: SIZE.1 * dpi as i32 / 96 };
+        let (w,h) = geometry.map_or(SIZE, |(_,_,w,h)| (w.max(MIN_SIZE.0),h.max(MIN_SIZE.1)));
+        let mut r = RECT { left: 0, top: 0, right: w * dpi as i32 / 96, bottom: h * dpi as i32 / 96 };
         AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, false, WS_EX_NOREDIRECTIONBITMAP, dpi)?;
         SetWindowPos(hwnd, None, 40, 20, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | if testing { Default::default() } else { SWP_NOMOVE })?;
-        let app = App::new(hwnd, shots)?;
+        let app = App::new(hwnd, shots).and_then(|mut a| { a.look(look)?; Ok(a) });
+        if app.is_err() { let _ = DestroyWindow(hwnd); }
+        let app = app?;
         APP.with(|a| *a.borrow_mut() = Some(app));
-        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-        SetTimer(Some(hwnd), LIVE_TIMER, 1000, None);
-        if testing { SetTimer(Some(hwnd), SHOT_TIMER, 1200, None); }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() { DispatchMessageW(&msg); }
-        APP.with(|a| a.borrow_mut().take());
-        Ok(())
+        HANDLE.set(Some(hwnd));
+        Ok(_queue)
     }
+}
+
+pub fn detach() {
+    APP.with(|a| a.borrow_mut().take());
+    if let Some(hwnd) = HANDLE.take() { unsafe { let _ = DestroyWindow(hwnd); } }
+}
+
+pub fn show() -> bool {
+    let Some(hwnd) = HANDLE.get() else { return false };
+    unsafe {
+        let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+pub fn visible() -> Option<bool> {
+    HANDLE.get().map(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() })
+}
+
+pub fn geometry() -> Option<(i32,i32,i32,i32)> {
+    let h = HANDLE.get()?;
+    let (mut pos,mut area) = (RECT::default(), RECT::default());
+    unsafe {
+        GetWindowRect(h,&mut pos).ok()?;
+        GetClientRect(h,&mut area).ok()?;
+        let dpi = GetDpiForWindow(h).max(96) as i32;
+        Some((pos.left,pos.top,area.right*96/dpi,area.bottom*96/dpi))
+    }
+}
+
+pub fn owner() -> windows_sys::Win32::Foundation::HWND {
+    HANDLE.get().map_or(std::ptr::null_mut(), |h| h.0)
+}
+
+pub fn confirm(text: &str) -> bool {
+    unsafe { MessageBoxW(HANDLE.get(), &HSTRING::from(text), w!("PlayScope"), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES }
+}
+
+pub fn tell(v: &View) { with(|a| a.tell(v.clone())) }
+pub fn appearance(look: Look) { with(|a| if a.state.theme.look != look { a.look(look) } else { Ok(()) }) }
+pub fn go(page: Page) { with(|a| a.go(page)) }
+
+pub fn jump(id: &str) {
+    with(|a| {
+        if let Some(s) = a.spots[PAGE].iter().find(|s| matches!(s.act, Act::Field(c) if c.id == id)) {
+            a.scroll_to(s.at.y - 100.0, true)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn refresh() {
+    if visible() != Some(true) { return }
+    with(|a| {
+        let next = fields::read(a.state.page);
+        if next == a.state.form { return Ok(()) }
+        let message = !next.message.is_empty() && next.message != a.state.form.message;
+        let bar = next.draft != a.state.form.draft;
+        a.state.form = next;
+        if bar { a.paint_bar(true)?; }
+        if message { a.scroll = 0.0 }
+        a.paint_page()
+    })
+}
+
+#[cfg(feature="pictures")]
+pub fn pictures() {
+    use raven::*;
+    let Some(dir) = std::env::args().nth(2).map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    unsafe {
+        assert_ne!(Rinit(R_BACKEND_NULL), 0);
+        let look = Look { dark: true, accent: Accent::Blue };
+        let mut main = crate::ui::Main::create(look, env!("CARGO_PKG_VERSION"), SIZE);
+        crate::WINDOW.store(main.window, std::sync::atomic::Ordering::Relaxed);
+        Rwindow_hide(main.window);
+        let v = sample::idle();
+        main.update(v.clone());
+        main.update_recordings(crate::ui::Recordings { title: "Ready to archive".into(), detail: "Choose a network share and folders to start.".into(), ..Default::default() });
+        crate::ui::set_label(widget_find(main.window, "t.gpu"), "AMD Radeon RX 9070 XT");
+        crate::fields::results(false, &[15712.0, 16150.0, 16199.0, 16100.0]);
+        let _queue = attach(None,look,Some(dir.clone())).unwrap_or_else(|e| {
+            let _ = std::fs::write(dir.join("error.txt"), format!("{e:?}"));
+            std::process::exit(1)
+        });
+        tell(&v);
+        show();
+        exercise(main.window);
+        go(Page::Overview);
+        SetTimer(HANDLE.get(), SHOT_TIMER, 1050, None);
+        while Rwait_frame(0.25) != 0 {}
+        detach();
+        Rshutdown();
+    }
+}
+
+/// Exercise production action dispatch and the native editors without touching
+/// any saved user settings or starting capture on the Windows runner.
+#[cfg(feature="pictures")]
+unsafe fn exercise(window: raven::Rid) {
+    use raven::*;
+    use crate::editor;
+    use crate::ui;
+    use std::sync::atomic::Ordering;
+    let target = |page| {
+        with(|a| a.press(BAR,Act::Go(page),None));
+        let requested = crate::PAGE_WANTED.swap(0,Ordering::Relaxed);
+        assert_eq!(Some(&page),Page::ALL.get(requested.wrapping_sub(1)));
+        go(page);
+    };
+    let click = |id| {
+        let mut found = false;
+        with(|a| {
+            let action = a.spots[PAGE].iter().find(|s| matches!(s.act,Act::Field(c) if c.id==id)).map(|s| s.act);
+            if let Some(action) = action { found = true; a.press(PAGE,action,None)?; }
+            Ok(())
+        });
+        assert!(found, "Missing control {id}");
+        fields::dispatch();
+        refresh();
+    };
+    target(Page::Settings);
+    let details = widget_find(window,"details");
+    ui::show_details(window,false);
+    refresh();
+    click("details");
+    assert_ne!(Rexpander_is_expanded(details),0);
+    click("details");
+    assert_eq!(Rexpander_is_expanded(details),0);
+    let checked = crate::checked("enabled");
+    click("enabled");
+    assert_ne!(crate::checked("enabled"),checked);
+    click("enabled");
+    assert_eq!(crate::checked("enabled"),checked);
+    let fired = Rc::new(Cell::new(false));
+    let flag = fired.clone();
+    action_bind("settings.test",move |_,_| flag.set(true));
+    click("settings.test");
+    assert!(fired.get());
+    assert_eq!(editor::edit("PC","Test PC".into(),64,false,None).as_deref(),Some("Test PC"));
+    assert_eq!(editor::edit("Token","masked".into(),4096,true,None).as_deref(),Some("masked"));
+    assert_eq!(editor::choose("Game",&["A".into(),"B".into()],1),Some(1));
+    target(Page::Recordings);
+    click("rec.more");
+    click("rec.more");
+    target(Page::Tuning);
+    click("t.pref0");
+    click("t.pref0");
+    target(Page::Activity);
+    target(Page::Overview);
 }

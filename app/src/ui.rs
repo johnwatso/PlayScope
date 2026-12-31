@@ -129,7 +129,7 @@ pub struct Game {
 /// Behind the initials of a game without a picture.
 const TILES: [Rgb; 5] = [(0.36, 0.16, 0.10), (0.15, 0.22, 0.29), (0.24, 0.20, 0.54), (0.03, 0.31, 0.25), (0.44, 0.17, 0.07)];
 
-fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect::<String>().to_uppercase() }
+pub fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect::<String>().to_uppercase() }
 
 // ---------- icons ----------
 // Outlines in the style of Lucide (ISC licence), the set Raven's own icons come from. Drawn in the colour of the text.
@@ -877,7 +877,7 @@ fn compact_path(text: &str, most: usize) -> String {
     format!("{start}…{}", text.chars().skip(len - tail).collect::<String>())
 }
 
-fn number(value: Option<f64>, unit: &str) -> String { value.map_or("–".into(), |v| format!("{v:.0}{unit}")) }
+pub fn number(value: Option<f64>, unit: &str) -> String { value.map_or("–".into(), |v| format!("{v:.0}{unit}")) }
 
 // ---------- settings ----------
 

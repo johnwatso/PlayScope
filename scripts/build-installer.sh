@@ -35,6 +35,7 @@ unzip -qojp "$cache/winsparkle.zip" WinSparkle-0.9.4/COPYING WinSparkle-0.9.4/CO
 cp "$cache"/*.txt installer/THIRD-PARTY.txt "$payload/licenses/"
 cp amd/build/playscope-amd.exe "$payload/"
 cp LICENSE "$payload/licenses/PlayScope-LICENSE.txt"
+for part in compose motion shapes; do cp "app/smooth/$part/LICENSE-MIT" "$payload/licenses"/"Smooth-$part-LICENSE.txt"; done
 cp raven-src/LICENSE "$payload/licenses/Raven-LICENSE"
 cp raven-src/NOTICE raven-src/THIRD_PARTY.md "$payload/licenses/"
 (cd raven-src && find third_party -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' \) -print0) | while IFS= read -r -d '' file; do

@@ -12,4 +12,4 @@ cmake --build raven-src/build-win --parallel 2
 export RAVEN_LIB_DIR="$PWD/raven-src/build-win"
 export RAVEN_STATIC=1
 cd app
-cargo build --locked --release --target x86_64-pc-windows-gnu
+cargo build --locked --release --target x86_64-pc-windows-gnu "$@"

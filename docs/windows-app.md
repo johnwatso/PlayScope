@@ -45,20 +45,17 @@ To remove PlayScope, use **Settings → Apps**. Your matches and settings are ke
 
 Hover over the tray icon to check recording and upload status. Click it to open the window. Closing the window sends PlayScope back to the tray and recording continues. Choose **Quit** in the tray menu to stop it.
 
-The sidebar has five pages. Press **Ctrl+1** for Overview, **Ctrl+2** for Activity, **Ctrl+3** for Video archive, **Ctrl+4** for Settings and **Ctrl+5** for Tuning.
+The floating bar has five pages. Press **Ctrl+1** for Overview, **Ctrl+2** for Activity, **Ctrl+3** for Videos, **Ctrl+4** for Tuning and **Ctrl+5** for Settings. Press Tab or Shift+Tab to move between controls, then Enter or Space to use one. Use the mouse wheel, arrow keys or Page Up and Page Down to scroll.
 
 - **Overview** shows your last session and the three latest results. Select a row for details. During a match, you can see the game, elapsed time, FPS, 1% low, ping, packet loss, frame rate over the last two minutes, temperatures and the latest network event. Single-player sessions leave out network measurements.
 - **Activity** shows seven-day totals and up to 40 recent results. The game filter applies to those rows only. Expand **Games and network history** to see up to six games and the latest 34 results per game, newest on the right. A green circle means no lag spikes, an amber square means one or more spikes and a grey dash means a play session. Choose **View live** to follow an active recording.
-- **Video archive** opens the [Recording Manager](#recording-manager) for copying gameplay videos to a network share.
-- **Settings** has shortcuts to each group. Choose **Save** or **Discard** for connection and PC name edits. Choose **Apply** for the overlay shortcut. Other settings apply immediately.
+- **Videos** opens the [Recording Manager](#recording-manager) for copying gameplay videos to a network share.
+- **Tuning** opens the [Tuning Assistant](tuning.md) for local benchmark comparisons and practice with a simulated GPU.
+- **Settings** has shortcuts to each group. Choose **Save** or **Discard** for connection and PC name edits. Choose **OK** in the Windows editor to apply the overlay shortcut. Other settings apply immediately.
 
-<img src="preview-live.png" width="640" alt="Windows app preview during a match with frame rate history, a lag event and temperatures">
+Open the status pill at the top for connection details and live readings. Choose **View live** to return to the current recording. The light beside the PC turns green after a successful dashboard check-in. Choose **Check connection** to fix an upload error. When you edit connection or archive settings, **Discard** and **Save** take the outer positions on the bar until the draft is resolved. You can still open your dashboard from the tray.
 
-<img src="preview-activity.png" width="640" alt="Activity preview with weekly totals, a game filter and recent results">
-
-<img src="preview-settings.png" width="640" alt="Settings preview with section shortcuts, connection details and game detection">
-
-The light on the PC icon turns green when the dashboard replies to PlayScope’s check-in and there’s no upload error. It works while idle and in the narrow sidebar. The bottom bar shows the dashboard connection. If uploads fail, choose **Check connection** to open the connection settings. **Open dashboard** remains available in the tray menu. PlayScope remembers the window size and position. The sidebar switches to icons in narrow windows.
+PlayScope remembers the size and position of the window. Narrow windows show the name of the current page and icons for the others. When Windows transparency effects are off, the background is solid. With a screen reader or high contrast enabled at startup, or if the compositor fails to start, PlayScope uses the previous sidebar layout. To use that layout yourself, quit from the tray and start `playscope.exe --classic`.
 
 ## Updates
 
@@ -73,7 +70,7 @@ Updates are signed, and one that has been changed is refused. The check contacts
 ## Which games are recorded
 
 - Steam games are found from Steam's files on your PC, including other drives. No Steam login or internet lookup is needed.
-- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added under **Settings → Game detection → Games from other stores**.
+- The Finals (`Discovery*.exe`) and Call of Duty (`cod.exe`, labelled Modern Warfare 4) are also recognised outside Steam. Other games outside Steam can be added under **Settings → Games → Games from other stores**.
 - A match starts after three seconds of at least 20 packets a second over public UDP.
 - Steam games without an online match are recorded as play sessions, as described below. Games outside Steam can be added for that.
 - A Steam game is found by the folder its program runs from. If its program runs from somewhere else, such as a game moved to another drive behind a link, it is found by the game Steam says it is running, when Steam or that game's own folder started the program.
@@ -87,9 +84,9 @@ Steam lists each game's modes in its store categories, and keeps a copy in its f
 - **Online multiplayer only**: online matches, as before.
 - **Both**, or no categories listed: online matches are recorded as usual. After 3 minutes in the game without a match, a play session starts, and it ends when a match starts. A play session cut short by a match is kept only if it lasted 2 minutes, so lobbies and matchmaking don't add short sessions.
 
-To record only online matches and the games you choose, turn off **Record single-player Steam games** in **Settings → Game detection**. It applies at once. If Steam's files can't be read, Steam games are treated as having both.
+To record only online matches and the games you choose, turn off **Record single-player Steam games** in **Settings → Games**. It applies at once. If Steam's files can't be read, Steam games are treated as having both.
 
-Nothing needs adding: every installed Steam game is recorded this way by itself. To see how a game is recorded, or to change it when Steam has it wrong, open **Change how a Steam game is recorded** in **Settings → Game detection** and choose the game. PlayScope says what Steam lists it as, and how it is recorded because of that. To change it, choose:
+Nothing needs adding: every installed Steam game is recorded this way by itself. To see how a game is recorded, or to change it when Steam has it wrong, open **Steam recording rules** in **Settings → Games** and choose the game. PlayScope says what Steam lists it as, and how it is recorded because of that. To change it, choose:
 
 - **Automatic**: the way Steam describes it, as above.
 - **Play sessions**: a play session while it runs, whatever its network traffic.
@@ -210,7 +207,7 @@ PlayScope runs as administrator, but the Recording Manager reads recordings and 
 
 ## Appearance
 
-In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent colour**. They apply at once. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
+In **Settings → Appearance**, choose **Follow Windows**, **Dark** or **Light**, and a green, blue, purple or rose **Accent colour**. They apply at once. New installations use blue. Follow Windows is the default, and changes when Windows does. It uses the mode Windows has for apps, in **Settings → Personalization → Colors**.
 
 The accent colours buttons, switches, the selected page and icons. Green, amber and red keep their meaning in every accent. The [in-game overlay](#in-game-overlay) stays black. The dashboard has [its own choice](dashboard.md#appearance).
 

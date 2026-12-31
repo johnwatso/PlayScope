@@ -1,5 +1,8 @@
 PlayScope itself is under the MIT licence (PlayScope-LICENSE.txt). It uses Raven (Raven-LICENSE and the files beside it).
 
+The window uses Smooth compose, shapes and motion under the MIT licence (Smooth-*-LICENSE.txt).
+https://github.com/fursonek/smooth
+
 The optional AMD helper, playscope-amd.exe, is not under the MIT licence. It is built with AMD's ADLX SDK and has its own
 agreement (AMD-helper-EULA.txt, installed with it).
 

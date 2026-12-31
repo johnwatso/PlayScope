@@ -1,7 +1,9 @@
 //! What is drawn. Each function paints one part and notes what in it can be used.
 //! Positions are in logical pixels from the part's own corner.
 use crate::appearance::Tone;
-use crate::model::*;
+use crate::ui::{View,Game,Live,clock,number,initials,CHART_SECONDS};
+pub use crate::ui::Page;
+use crate::fields::{self, Command, Form, Kind};
 use crate::theme::Theme;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_shapes::color::{rgb, Color};
@@ -10,16 +12,12 @@ use smooth_shapes::{rect, Rect};
 const REGULAR: u16 = 400;
 const BOLD: u16 = 600;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page { Overview, Activity, Recordings, Tuning, Settings }
-
 impl Page {
-    pub const ALL: [Page; 5] = [Page::Overview, Page::Activity, Page::Recordings, Page::Tuning, Page::Settings];
     pub fn label(self) -> &'static str { match self { Page::Overview => "Overview", Page::Activity => "Activity", Page::Recordings => "Videos", Page::Tuning => "Tuning", Page::Settings => "Settings" } }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Act { Go(Page), Pill, Dashboard, Row(usize), Games, Filter(usize), Example, Look }
+pub enum Act { Go(Page), Pill, Field(Command), Row(usize), Games, Filter(usize) }
 
 /// Something that can be used, and how it says so.
 #[derive(Clone, PartialEq, Debug)]
@@ -28,6 +26,7 @@ pub struct Spot { pub at: Rect, pub radius: f32, pub act: Act, pub label: String
 /// What the window shows now.
 pub struct State {
     pub view: View,
+    pub form: Form,
     pub page: Page,
     pub pill: bool,
     /// The row whose details show.
@@ -85,7 +84,11 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     fn dot(&self, x: f32, y: f32, tone: Tone) { self.p.circle(x, y, 4.0, self.t.tone(tone)) }
     /// A game's initials on a colour of its own.
-    fn tile(&self, at: Rect, name: &str, size: f32) {
+    fn tile(&self, at: Rect, name: &str, size: f32, path: Option<&std::path::PathBuf>) {
+        if let Some(image) = path.and_then(cover) {
+            self.p.image(&image,at,at.w*0.22,1.0);
+            return
+        }
         const TILES: [u32; 5] = [0x5C291A, 0x26384A, 0x3D338A, 0x084F40, 0x702B12];
         self.p.fill(at, at.w * 0.22, rgb(TILES[name.bytes().map(usize::from).sum::<usize>() % TILES.len()]));
         self.put(&initials(name), at, size, BOLD, rgb(0xEBEDF2), Align::Center);
@@ -108,7 +111,7 @@ impl Bar {
 
 pub fn bar_layout(measure: &dyn Fn(&str, f32, u16) -> f32, s: &State, width: f32) -> Bar {
     let layout = |full: bool| {
-        let pc = if full { 14.0 + 18.0 + 10.0 + measure(&s.view.pc, 13.0, BOLD).clamp(50.0, 120.0) + 16.0 } else { BAR };
+        let pc = if s.form.draft.is_some() { 96.0 } else if full { 14.0 + 18.0 + 10.0 + measure(&s.view.pc, 13.0, BOLD).clamp(50.0, 120.0) + 16.0 } else { BAR };
         let mut x = pc + GAP + 5.0;
         let from = x - 5.0;
         // With little room only the selected page says its name.
@@ -119,7 +122,7 @@ pub fn bar_layout(measure: &dyn Fn(&str, f32, u16) -> f32, s: &State, width: f32
             at
         });
         let middle = rect(from, 0.0, x + 3.0 - from, BAR);
-        let last = if full { 16.0 + 8.0 + 9.0 + measure(link_label(&s.view), 13.0, REGULAR) + 10.0 + 14.0 + 16.0 } else { 62.0 };
+        let last = if s.form.draft.is_some() { 98.0 } else if full { 16.0 + 8.0 + 9.0 + measure(link_label(&s.view), 13.0, REGULAR) + 10.0 + 14.0 + 16.0 } else { 62.0 };
         Bar { islands: [rect(0.0, 0.0, pc, BAR), middle, rect(middle.right() + GAP, 0.0, last, BAR)], pages, full }
     };
     let bar = layout(true);
@@ -131,25 +134,37 @@ fn link_label(v: &View) -> &'static str { if v.link.tone == Tone::Bad { "Check c
 pub fn bar(ui: &mut Ui, s: &State, b: &Bar) {
     let t = ui.t;
     let pc = b.islands[0];
+    if let Some((discard,_)) = s.form.draft {
+        ui.button(pc.inset(5.0,5.0),"Discard",Act::Field(discard));
+    } else {
     let icon = if b.full { rect(14.0, 0.0, 18.0, BAR) } else { pc };
     ui.p.icon(glyph::PC, icon, 17.0, t.muted);
     ui.dot(icon.cx() + 9.0, icon.cy() + 7.0, if s.view.connected { Tone::Good } else { Tone::Quiet });
     if b.full {
         ui.put(&s.view.pc, rect(42.0, 0.0, pc.w - 54.0, BAR), 13.0, BOLD, t.text, Align::Left);
     }
+    }
     for (p, at) in Page::ALL.into_iter().zip(b.pages) {
         let on = p == s.page;
         let named = b.full || on;
         ui.p.icon(glyph::page(p), if named { rect(at.x + 12.0, at.y, 18.0, at.h) } else { at }, 16.0, if on { t.accent } else { t.muted });
         if named { ui.put(p.label(), rect(at.x + 38.0, at.y, at.w - 40.0, at.h), 13.0, if on { BOLD } else { REGULAR }, t.text, Align::Left) }
+        if on { ui.p.fill(rect(at.cx()-10.0,at.bottom()-5.0,20.0,2.5),1.25,t.accent); }
         ui.spot(at, 21.0, Act::Go(p), p.label());
     }
     let last = b.islands[2];
+    if let Some((_,save)) = s.form.draft {
+        let at = last.inset(5.0,5.0);
+        ui.p.fill(at,21.0,t.accent);
+        ui.put("Save",at,14.0,BOLD,t.on_accent(),Align::Center);
+        ui.spot(at,21.0,Act::Field(save),"Save changes");
+        return
+    }
     ui.dot(last.x + 20.0, last.cy(), s.view.link.tone);
     if b.full { ui.text(link_label(&s.view), rect(last.x + 33.0, 0.0, last.w, BAR), 13.0) }
     ui.p.icon(if s.view.link.tone == Tone::Bad { glyph::RIGHT } else { glyph::OPEN }, rect(last.right() - 32.0, 0.0, 16.0, BAR), 13.0, t.muted);
     let bad = s.view.link.tone == Tone::Bad;
-    ui.spot(last.inset(5.0, 5.0), 21.0, if bad { Act::Go(Page::Settings) } else { Act::Dashboard }, if bad { "Check connection" } else { "Open dashboard" });
+    ui.spot(last.inset(5.0, 5.0), 21.0, Act::Field(if bad { fields::button("Check connection","settings.connection") } else { fields::button("Dashboard","dashboard.open") }), if bad { "Check connection" } else { "Open dashboard" });
 }
 
 // ---------- the pill ----------
@@ -227,7 +242,7 @@ pub fn page(ui: &mut Ui, s: &State, w: f32, view_h: f32) -> f32 {
     match s.page {
         Page::Overview => overview(ui, s, w, view_h),
         Page::Activity => activity(ui, s, w),
-        p => soon(ui, p, w),
+        _ => form(ui, s, w),
     }
 }
 
@@ -237,16 +252,18 @@ fn overview(ui: &mut Ui, s: &State, w: f32, view_h: f32) -> f32 {
         // The pill is over the middle.
         ui.title(&v.title, w / 2.0 - 100.0);
         ui.muted(&v.place, rect(4.0, 33.0, w, 20.0), 14.0);
-        return live(ui, l, w, 64.0, view_h);
+        let end = live(ui, l, w, 64.0, view_h);
+        return notices(ui,v,w,end + 10.0);
     }
     ui.title("Overview", w / 2.0 - 100.0);
     let mut y = 50.0;
+    y = notices(ui,v,w,y);
     if let Some(r) = &v.recap {
         let at = rect(0.0, y, w, 194.0);
         ui.card(at);
         let first = v.recent.first().filter(|_| r.games == 1);
         let name = first.map_or_else(|| format!("{} games", r.games), |g| g.game.clone());
-        ui.tile(rect(20.0, y + 18.0, 44.0, 44.0), &name, 16.0);
+        ui.tile(rect(20.0, y + 18.0, 44.0, 44.0), &name, 16.0, first.and_then(|r| r.thumbnail.as_ref()));
         ui.muted("Last session", rect(78.0, y + 17.0, w, 18.0), 13.0);
         ui.bold(&name, rect(78.0, y + 36.0, w - 250.0, 28.0), 20.0);
         ui.put(&r.when, rect(0.0, y + 18.0, w - 20.0, 44.0), 14.0, REGULAR, t.muted, Align::Right);
@@ -293,7 +310,7 @@ fn rows(ui: &mut Ui, s: &State, which: Vec<usize>, at: Rect) -> f32 {
     for i in which {
         let r = &s.view.recent[i];
         ui.p.fill(rect(at.x + 12.0, y - 1.0, at.w - 24.0, 1.0), 0.0, t.line);
-        ui.tile(rect(at.x + 12.0, y + 9.0, 32.0, 32.0), &r.game, 12.0);
+        ui.tile(rect(at.x + 12.0, y + 9.0, 32.0, 32.0), &r.game, 12.0, r.thumbnail.as_ref());
         ui.bold(&r.game, rect(at.x + 56.0, y, cols[3].0 - cols[3].1 - at.x - 64.0, 50.0), 14.0);
         let network = if r.network_color == Tone::Quiet { t.muted } else { t.tone(r.network_color) };
         cell(ui, 0, y, 50.0, &r.network, 13.0, REGULAR, network);
@@ -414,10 +431,8 @@ fn activity(ui: &mut Ui, s: &State, w: f32) -> f32 {
     let mut choices = vec!["All games"];
     choices.extend(names.iter().copied());
     let widths: Vec<f32> = choices.iter().map(|n| (ui.p.measure(n, 13.0, BOLD) + 28.0).min(190.0)).collect();
-    let fits = widths.iter().scan(10.0, |sum, w| { *sum += w + 2.0; Some(*sum) }).take_while(|sum| *sum <= w).count();
-    let strip = rect(0.0, y, 8.0 + widths[..fits].iter().map(|w| w + 2.0).sum::<f32>(), 40.0);
-    ui.p.fill(strip, 20.0, t.well);
-    for (i, (name, cw)) in choices.iter().zip(&widths).take(fits).enumerate() {
+    for (i, (name, cw)) in choices.iter().zip(&widths).enumerate() {
+        if x + cw > w { x = 5.0; y += 38.0; }
         let at = rect(x, y + 4.0, *cw, 32.0);
         let on = s.filter == i;
         if on { ui.p.fill(at, 16.0, t.raised) }
@@ -436,7 +451,7 @@ fn activity(ui: &mut Ui, s: &State, w: f32) -> f32 {
 fn game(ui: &mut Ui, g: &Game, at: Rect) {
     let t = ui.t;
     ui.p.fill(rect(at.x, at.y, at.w, 1.0), 0.0, t.line);
-    ui.tile(rect(at.x, at.y + 14.0, 40.0, 54.0), &g.name, 14.0);
+    ui.tile(rect(at.x, at.y + 14.0, 40.0, 54.0), &g.name, 14.0, g.art.as_ref());
     ui.bold(&g.name, rect(at.x + 54.0, at.y + 10.0, at.w - 140.0, 22.0), 15.0);
     ui.muted(&g.summary, rect(at.x + 54.0, at.y + 31.0, at.w - 140.0, 18.0), 12.0);
     if g.fps.is_some() {
@@ -454,13 +469,155 @@ fn game(ui: &mut Ui, g: &Game, at: Rect) {
     }
 }
 
-/// A page that is still to come. In this test program it has the controls for trying the look.
-fn soon(ui: &mut Ui, p: Page, w: f32) -> f32 {
-    ui.title(p.label(), w / 2.0 - 100.0);
-    ui.card(rect(0.0, 50.0, w, 142.0));
-    ui.bold("This page isn't in the test program yet", rect(20.0, 66.0, w - 40.0, 24.0), 17.0);
-    ui.muted("Use these to see the rest of the look.", rect(20.0, 92.0, w - 40.0, 22.0), 14.0);
-    ui.button(rect(20.0, 134.0, 190.0, 36.0), "Next sample: live, offline", Act::Example);
-    ui.button(rect(220.0, 134.0, 190.0, 36.0), "Next theme and accent", Act::Look);
-    192.0
+use smooth_compose::Bitmap;
+use std::{cell::RefCell,collections::HashMap,path::PathBuf,rc::Rc};
+
+fn cover(path: &PathBuf) -> Option<Rc<Bitmap>> {
+    thread_local! { static IMAGES: RefCell<HashMap<PathBuf,Option<Rc<Bitmap>>>> = RefCell::new(HashMap::new()); }
+    IMAGES.with_borrow_mut(|images| {
+        if images.len() >= 96 { images.clear() }
+        images.entry(path.clone()).or_insert_with(|| {
+            let bytes = std::fs::read(path).ok()?;
+            let (mut w,mut h) = (0,0);
+            unsafe {
+                let src = raven::Rimage_decode(bytes.as_ptr().cast(),bytes.len(),&mut w,&mut h);
+                if src.is_null() { return None }
+                let mut pixels = std::slice::from_raw_parts(src,w as usize*h as usize*4).to_vec();
+                raven::Rpixels_free(src);
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0,2);
+                    let alpha = pixel[3] as u16;
+                    for c in &mut pixel[..3] { *c = (*c as u16 * alpha / 255) as u8; }
+                }
+                Some(Bitmap::new(w as u32,h as u32,pixels))
+            }
+        }).clone()
+    })
+}
+
+fn notices(ui: &mut Ui, v: &View, w: f32, mut y: f32) -> f32 {
+    let mut notice = |text: &str, buttons: &[Command]| {
+        let h = ui.p.height(text,14.0,REGULAR,w-40.0) + 30.0 + if buttons.is_empty() { 0.0 } else { 46.0 };
+        ui.card(rect(0.0,y,w,h));
+        ui.para(text,20.0,y+14.0,w-40.0,14.0,ui.t.text);
+        let mut x = 20.0;
+        for c in buttons {
+            let width = ui.p.measure(c.title,13.0,BOLD)+32.0;
+            ui.button(rect(x,y+h-48.0,width,34.0),c.title,Act::Field(*c));
+            x += width + 8.0;
+        }
+        y += h+12.0;
+    };
+    if v.setup {
+        notice("Connect this PC to your dashboard to see matches across devices. You can also keep recording locally.", &[
+            fields::button("Connect this PC","settings.connection"),fields::button("Setup guide","dashboard.open"),fields::button("Keep local","setup.skip")]);
+    }
+    if let Some((text,fix)) = &v.fps_notice {
+        let actions = [fields::button("Fix FPS recording","fps.fix")];
+        notice(text,if *fix { &actions } else { &[] });
+    }
+    if let Some(text) = &v.dashboard_notice { notice(text,&[fields::button("Dashboard settings","dashboard.settings")]); }
+    y
+}
+
+fn form(ui: &mut Ui, s: &State, w: f32) -> f32 {
+    use fields::Row;
+    let t = ui.t;
+    ui.title(match s.page { Page::Recordings => "Video archive", Page::Tuning => "Tuning Assistant", _ => "Settings" }, w/2.0-88.0);
+    let mut y = 48.0;
+    if s.form.draft.is_some() {
+        ui.put("Unsaved changes",rect(w-160.0,0.0,156.0,34.0),13.0,BOLD,t.accent,Align::Right);
+    }
+    if !s.form.message.is_empty() {
+        let h = ui.p.height(&s.form.message,14.0,REGULAR,w-36.0) + 28.0;
+        ui.p.fill(rect(0.0,y,w,h),16.0,t.accent.alpha(0.13));
+        ui.para(&s.form.message,18.0,y+14.0,w-36.0,14.0,t.text);
+        y += h+10.0;
+    }
+    for (i,row) in s.form.rows.iter().enumerate() {
+        match row {
+            Row::Section(name) => {
+                y += 8.0;
+                ui.bold(name,rect(5.0,y,w-10.0,32.0),17.0);
+                y += 39.0;
+            }
+            Row::Note(text) => {
+                if i==0 {
+                    ui.bold(text,rect(5.0,y,w-10.0,28.0),17.0);
+                    y += 31.0;
+                } else {
+                    y += ui.para(text,8.0,y+2.0,w-16.0,13.0,t.muted)+12.0;
+                }
+            }
+            Row::Value(c, value, on, active) => {
+                let outer = rect(0.0,y,w,54.0);
+                ui.p.fill(outer,14.0,t.card);
+                let width = match c.kind { Kind::Switch | Kind::Expand => 78.0, _ => (w*0.48).max(280.0) };
+                let area = rect(w-width-10.0,y+9.0,width,36.0);
+                ui.put(c.title,rect(18.0,y,w-width-38.0,54.0),14.0,BOLD,if *active { t.text } else { t.muted },Align::Left);
+                match c.kind {
+                    Kind::Switch => {
+                        ui.p.fill(rect(w-64.0,y+15.0,44.0,24.0),12.0,if *on { t.accent } else { t.rim });
+                        ui.p.circle(if *on { w-32.0 } else { w-52.0 },y+27.0,8.0,if *on { t.on_accent() } else { t.text });
+                    }
+                    Kind::Expand => ui.p.icon(if *on { '\u{E70E}' } else { '\u{E70D}' },rect(w-54.0,y,36.0,54.0),14.0,t.accent),
+                    _ => {
+                        ui.p.fill(area,10.0,t.well);
+                        ui.put(if value.is_empty() { "Enter value…" } else { value },rect(area.x+13.0,area.y,area.w-49.0,area.h),13.0,REGULAR,if *active && !value.is_empty() { t.text } else { t.muted },Align::Left);
+                        if *active { ui.p.icon(if matches!(c.kind,Kind::Choice|Kind::List) { '\u{E70D}' } else { '\u{E70F}' },rect(area.right()-32.0,area.y,24.0,area.h),12.0,t.muted); }
+                    }
+                }
+                if *active { ui.spot(outer,14.0,Act::Field(*c),c.title); }
+                y += 60.0;
+            }
+            Row::Actions(buttons) => {
+                let mut x = 2.0;
+                for (c, active) in buttons {
+                    let width = ui.p.measure(c.title,13.0,BOLD)+34.0;
+                    if x + width > w { y += 42.0; x = 2.0; }
+                    let at = rect(x,y+2.0,width,36.0);
+                    if *active {
+                        if matches!(c.id,"t.start"|"t.finish") {
+                            ui.p.fill(at,18.0,t.accent);
+                            ui.put(c.title,at,13.0,BOLD,t.on_accent(),Align::Center);
+                            ui.spot(at,18.0,Act::Field(*c),c.title);
+                        } else { ui.button(at,c.title,Act::Field(*c)); }
+                    } else { ui.put(c.title,at,13.0,REGULAR,t.muted,Align::Center); }
+                    x += width+8.0;
+                }
+                if !buttons.is_empty() { y += 48.0; }
+            }
+            Row::Stats(stats) => {
+                for ((label,value),area) in stats.iter().zip(rect(0.0,y,w,78.0).columns(3,10.0)) {
+                    ui.card(area);
+                    ui.muted(label,rect(area.x+16.0,y+11.0,area.w-32.0,20.0),13.0);
+                    ui.bold(value,rect(area.x+16.0,y+31.0,area.w-32.0,36.0),23.0);
+                }
+                y += 88.0;
+            }
+            Row::Progress(done) => {
+                ui.p.fill(rect(8.0,y,w-16.0,6.0),3.0,t.well);
+                ui.p.fill(rect(8.0,y,(w-16.0)*done,6.0),3.0,t.accent);
+                y += 16.0;
+            }
+            Row::Plot(values) => {
+                ui.card(rect(0.0,y,w,120.0));
+                let plot = rect(75.0,y+16.0,w-96.0,88.0);
+                let lo = values.iter().copied().fold(f64::INFINITY,f64::min)*0.995;
+                let hi = values.iter().copied().fold(f64::NEG_INFINITY,f64::max)*1.005;
+                let points = values.iter().map(|n| ((n-lo)/(hi-lo).max(0.001)) as f32).collect::<Vec<_>>();
+                for (value,at) in [(lo,plot.bottom()),(hi,plot.y)] {
+                    ui.put(&format!("{value:.0}"),rect(5.0,at-10.0,58.0,20.0),12.0,REGULAR,t.muted,Align::Right);
+                    ui.p.fill(rect(plot.x,at,plot.w,1.0),0.0,t.line);
+                }
+                if points.len()>1 { ui.p.chart(plot,&points,2.0,t.accent,true) }
+                for (i,v) in points.iter().enumerate() {
+                    let f = if points.len()>1 { i as f32/(points.len()-1) as f32 } else { 0.5 };
+                    ui.p.circle(plot.x+f*plot.w,plot.bottom()-v*plot.h,3.5,t.accent);
+                }
+                y += 132.0;
+            }
+        }
+    }
+    y
 }

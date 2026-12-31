@@ -6,23 +6,24 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+## 0.18.0 - 2026-12-31
+
+PlayScope 0.18.0 brings Glass to the Windows recorder and the dashboard, with live readings on every Windows page and a choice of Glass or Classic in the browser.
+
 ### 📊 Dashboard
 
 - The new **Glass** dashboard pairs a floating sidebar with translucent panels over a soft gradient. Switch back to **Classic** in the gear menu or **Settings → Dashboard style**. Each browser remembers its choice.
 
-### 🐛 Bug fixes
+### 🪟 Windows app
 
-- In the Windows app, the dots on the **Tuning** chart follow your accent colour instead of always being blue.
-- The **Tuning** page title in the Windows app is the same size as on the other pages.
-- When the Windows app's sidebar shrinks to icons, the **Tuning** label is hidden like the others.
+- Glass now runs inside the Windows recorder. Use the floating bar to switch between Overview, Activity, Videos, Tuning and Settings. Open the status pill on any page to see live readings and return to the match.
+- The Windows app keeps your saved theme and accent. New installations start with blue. The in-game overlay stays black.
+- Save and Discard stay within reach while you scroll through connection or video archive settings. Text and list controls open Windows dialogs with searchable lists.
+- Windows uses the previous layout when a screen reader or high contrast is active at launch, or if Glass cannot start. You can also launch with `--classic`.
 
 ### 🧰 Building PlayScope
 
-- The script that draws the Windows app's pages for checking a design now runs on Linux as well as a Mac. The app itself is unchanged.
-
-### 🪟 New Windows app window
-
-- A new look for the Windows app is being built as a separate test program with sample data. The installed app looks and works as before.
+- Windows checks exercise the recorder's controls and capture all five Glass pages. The compatibility window can also be checked on Linux and macOS.
 
 ## 0.17.0 - 2026-12-28
 

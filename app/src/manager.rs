@@ -606,7 +606,11 @@ fn save() {
     if let Err(e) = f.check() { message(&e); return }
     if let Some(days) = f.earlier_deletion(&saved) {
         *CONFIRMING.lock().unwrap() = Some(f);
-        ui::confirm_retention(window(), days, Some(confirmed));
+        if crate::win::visible().is_some() {
+            let when = match days { 0 => "immediately after verification".into(), 1 => "one day after archiving".into(), n => format!("{n} days after archiving") };
+            let yes = crate::win::confirm(&format!("Delete original videos from this PC {when}?\n\nThis includes previously archived videos. Those already due may be deleted as soon as the archive runs. The verified copy stays on the network share."));
+            unsafe { confirmed(window(), yes as i32, std::ptr::null_mut()) }
+        } else { ui::confirm_retention(window(), days, Some(confirmed)); }
     } else { commit(f) }
 }
 

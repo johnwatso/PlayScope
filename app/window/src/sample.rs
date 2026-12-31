@@ -1,6 +1,6 @@
 //! Made-up readings and history.
 use crate::appearance::Tone;
-use crate::model::*;
+use crate::ui::*;
 
 fn row(day: &str, game: &str, time: &str, minutes: u32, fps: Option<u32>, spikes: u32) -> Row {
     let short = if day.len() > 9 { &day[..3] } else { day };

@@ -29,11 +29,9 @@ It starts the dashboard and prints its local address. You can also [set it up wi
 2. Choose **Next**, then **Install**. Everything it needs is included and already ticked. On a PC with an AMD graphics card it also shows AMD's terms; choose **I Agree**.
 3. Open the dashboard in a browser on the gaming PC, go to **Settings → Upload tokens**, and create a token pinned to this PC’s name. Choose **Connect this PC** in the one-time result. PlayScope opens with everything filled in; choose **Save**.
 
-Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Game detection** in the Windows app. Repeat on each gaming PC, giving each its own name.
+Now play an online match. Steam games are recognised automatically, and single-player Steam games are recorded too. To change how a Steam game is recorded, or to add a game from another store, use **Settings → Games** in the Windows app. Repeat on each gaming PC, giving each its own name.
 
-<img src="docs/preview-overview.png" width="640" alt="Windows app preview with a session summary and three recent matches">
-
-The app sits in the system tray; click its icon to open its window, with **Overview**, **Activity**, **Tuning**, **Video archive** and **Settings** in the sidebar. **Video archive** can copy your gameplay videos to a network share outside online matches; it is off until you turn it on ([details](docs/windows-app.md#recording-manager)).
+Click the PlayScope tray icon to open the Glass window. Use the floating bar for **Overview**, **Activity**, **Videos**, **Tuning** and **Settings**. Open the status pill to check a live recording from any page. Under **Videos**, you can [archive gameplay videos](docs/windows-app.md#recording-manager) to a network share between matches. Archiving starts off.
 
 The app also [works without a dashboard](docs/windows-app.md#without-a-dashboard), keeping the last seven days on the PC.
 

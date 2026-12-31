@@ -535,7 +535,7 @@ unsafe extern "C" fn clicked(
     }
     if event == R_NOTIFICATION_ACTIVATED || event == R_NOTIFICATION_ACTION_INVOKED {
         crate::open_page(ui::Page::Tuning);
-        Rwindow_focus(w)
+        crate::show_window(w)
     }
 }
 
@@ -831,6 +831,7 @@ pub unsafe fn poll(w: Rid, playing: bool) {
             &n.map(|x| format!("{x:.0}")).unwrap_or("–".into()),
         );
     }
+    crate::fields::results(paused, &scores[scores.len().saturating_sub(30)..]);
     ui::tuning_plot(w, &scores[scores.len().saturating_sub(30)..]);
     let same = reference.and_then(Run::key) == current;
     let variation = tuning::review::spread;

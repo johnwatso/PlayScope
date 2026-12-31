@@ -7,7 +7,7 @@
 pub enum Theme { #[default] System, Dark, Light }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Accent { #[default] Green, Blue, Purple, Rose }
+pub enum Accent { Green, #[default] Blue, Purple, Rose }
 
 impl Theme {
     /// In the order Settings lists them.
@@ -205,7 +205,7 @@ mod tests {
     fn names_survive_and_anything_else_is_the_default() {
         for t in Theme::ALL { assert_eq!(Theme::parse(t.name()), t) }
         for a in Accent::ALL { assert_eq!(Accent::parse(a.name()), a) }
-        assert_eq!((Theme::parse("sepia"), Accent::parse("")), (Theme::System, Accent::Green));
+        assert_eq!((Theme::parse("sepia"), Accent::parse("")), (Theme::System, Accent::Blue));
     }
     #[test]
     fn only_follow_windows_asks_windows() {
