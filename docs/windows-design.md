@@ -8,7 +8,7 @@ The default window in 0.18.0 uses [Smooth](https://github.com/fursonek/smooth) f
 - `app/src/fields.rs` reads the visible controls and dispatches changes to the same handlers as the compatibility layout. `editor.rs` hosts native editors.
 - Windows CI uses the `pictures` feature to replace the recorder entry point with fixture data, exercise the controls and save screenshots. The installer and portable releases use the default build.
 - At narrow widths only the current page keeps its label. Pending edits put Discard and Save in the two outer panels. The app version is in Settings. The pill opens connection details and shows live readings.
-- The previous layout is available with `--classic` and runs automatically with a screen reader, high contrast or if compositor setup fails.
+- Use `SPI_GETSCREENREADER` for the automatic sidebar choice. Raven also counts ordinary UI Automation listeners. Preserve the high-contrast fallback and support explicit `--classic` and `--glass` launches. If blur fails, retry Glass with the solid background before using the compatibility window.
 
 ## Original design notes
 

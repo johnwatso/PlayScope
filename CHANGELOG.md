@@ -6,6 +6,11 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- The Windows app no longer switches to the old sidebar just because a desktop automation tool is listening. If Windows rejects a blur effect, PlayScope now tries Glass with a solid background. The tray log explains when Classic is used.
+- Start the Windows app with `--glass` to request Glass for one launch, or `--classic` to use the sidebar.
+
 ## 0.18.0 - 2026-12-31
 
 PlayScope 0.18.0 brings Glass to the Windows recorder and the dashboard, with live readings on every Windows page and a choice of Glass or Classic in the browser.

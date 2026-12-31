@@ -179,8 +179,23 @@ impl App {
 
     /// The colours, after the theme or a setting of Windows changed.
     fn dress(&mut self) -> Result<()> {
-        let (t, c) = (self.state.theme, self.gfx.compositor.clone());
         let live = self.can_blur && self.system.transparent;
+        match self.apply_style(live) {
+            Err(error) if live => {
+                // A driver can advertise backdrop support but reject an effect.
+                // Keep the Glass controls and retry only the background without blur.
+                self.can_blur = false;
+                if self.shots.is_none() {
+                    crate::log_line(&format!("Glass blur unavailable, using the solid background: {error:?}"));
+                }
+                self.apply_style(false)
+            }
+            result => result,
+        }
+    }
+
+    fn apply_style(&mut self, live: bool) -> Result<()> {
+        let (t, c) = (self.state.theme, self.gfx.compositor.clone());
         if live {
             // Blurring washes colours out.
             let source = CompositionEffectSourceParameter::Create(h!("behind"))?;
@@ -683,6 +698,20 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
 
 thread_local! { static HANDLE: Cell<Option<HWND>> = const { Cell::new(None) }; }
 
+pub fn classic_reason(arg: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    let mut settings: raven::RAccessibilitySettings = unsafe { std::mem::zeroed() };
+    let mut reader = BOOL(0);
+    unsafe {
+        raven::Raccessibility_get_system_settings(&mut settings);
+        // Raven's screen_reader flag also includes UiaClientsAreListening().
+        // Use it only as a conservative fallback if Windows cannot answer.
+        if SystemParametersInfoW(SPI_GETSCREENREADER, 0, Some((&mut reader as *mut BOOL).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_err() {
+            reader = BOOL(settings.screen_reader);
+        }
+    }
+    crate::startup::classic_reason(arg, settings.high_contrast != 0, reader.as_bool())
+}
+
 pub fn attach(geometry: Option<(i32,i32,i32,i32)>, look: Look, shots: Option<PathBuf>) -> Result<DispatcherQueueController> {
     unsafe {
         let _queue: DispatcherQueueController = CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -787,6 +816,8 @@ pub fn pictures() {
         main.update_recordings(crate::ui::Recordings { title: "Ready to archive".into(), detail: "Choose a network share and folders to start.".into(), ..Default::default() });
         crate::ui::set_label(widget_find(main.window, "t.gpu"), "AMD Radeon RX 9070 XT");
         crate::fields::results(false, &[15712.0, 16150.0, 16199.0, 16100.0]);
+        assert_eq!(classic_reason(Some(std::ffi::OsStr::new("--glass"))), None);
+        assert!(classic_reason(Some(std::ffi::OsStr::new("--classic"))).is_some());
         let _queue = attach(None,look,Some(dir.clone())).unwrap_or_else(|e| {
             let _ = std::fs::write(dir.join("error.txt"), format!("{e:?}"));
             std::process::exit(1)

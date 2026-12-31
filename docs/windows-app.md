@@ -55,7 +55,9 @@ The floating bar has five pages. Press **Ctrl+1** for Overview, **Ctrl+2** for A
 
 Open the status pill at the top for connection details and live readings. Choose **View live** to return to the current recording. The light beside the PC turns green after a successful dashboard check-in. Choose **Check connection** to fix an upload error. When you edit connection or archive settings, **Discard** and **Save** take the outer positions on the bar until the draft is resolved. You can still open your dashboard from the tray.
 
-PlayScope remembers the size and position of the window. Narrow windows show the name of the current page and icons for the others. When Windows transparency effects are off, the background is solid. With a screen reader or high contrast enabled at startup, or if the compositor fails to start, PlayScope uses the previous sidebar layout. To use that layout yourself, quit from the tray and start `playscope.exe --classic`.
+PlayScope remembers the size and position of the window. Narrow windows show the name of the current page and icons for the others. If transparency effects are off or a blur effect fails, Glass uses a solid background. PlayScope uses the Classic sidebar when Windows reports a screen reader or high contrast at startup, or when the compositor cannot start. Other Windows automation clients can listen without changing the layout.
+
+If the sidebar appears unexpectedly, choose **Open log** from the tray menu to see why. To request a layout for one launch, quit from the tray first, then run `playscope.exe --glass` or `playscope.exe --classic`. Glass still needs a working compositor.
 
 ## Updates
 

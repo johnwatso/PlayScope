@@ -35,6 +35,7 @@ mod ui;
 #[path = "../window/src/theme.rs"] mod theme;
 #[path = "../window/src/views.rs"] mod views;
 #[path = "../window/src/win.rs"] mod win;
+#[path = "../window/src/startup.rs"] mod startup;
 #[cfg(feature = "pictures")]
 #[path = "../window/src/sample.rs"] mod sample;
 mod fields;
@@ -2079,13 +2080,12 @@ fn recorder() {
         load_settings_page();
         manager::fill_page();
         // Raven keeps the tray, form state and a working fallback for older displays.
-        let mut accessibility: RAccessibilitySettings = std::mem::zeroed();
-        Raccessibility_get_system_settings(&mut accessibility);
-        let compatibility = accessibility.screen_reader != 0 || accessibility.high_contrast != 0
-            || std::env::args_os().nth(1).is_some_and(|a| a == "--classic");
-        let _queue = if compatibility { None } else {
+        let _queue = if let Some(reason) = win::classic_reason(std::env::args_os().nth(1).as_deref()) {
+            log_line(&format!("Using the Classic window because {reason}."));
+            None
+        } else {
             win::attach(geometry.filter(|g| on_screen(g.0, g.1)), look(&saved_settings()), None)
-                .map_err(|e| log_line(&format!("Glass unavailable, using the standard window: {e}"))).ok()
+                .map_err(|e| log_line(&format!("Glass unavailable, using the standard window: {e:?}"))).ok()
         };
         if needs_setup() { show_window(window) }
 
