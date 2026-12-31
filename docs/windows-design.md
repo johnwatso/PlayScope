@@ -12,7 +12,7 @@ The default window in 0.18.0 uses [Smooth](https://github.com/fursonek/smooth) f
 
 ## Original design notes
 
-The following notes describe the 0.17.0 compatibility layout and the original design brief. “Today” and “new look” refer to that point in development.
+The following notes describe the 0.17.0 compatibility layout and the original design brief. “Today” and “new look” refer to that point in development. Problems fixed since then say so.
 
 Two labels mark the rest. **[Raven]** means it comes from Raven today and has to be written again for the new look. **[Guess]** means it is a suggestion or was not checked, and needs an answer.
 
@@ -78,9 +78,9 @@ Accents:
 
 Known problems:
 
-- The default green accent is the same colour as good. A selected page and a healthy state look alike. John chose blue as the new default. Green stays as a choice.
+- The default green accent is the same colour as good. A selected page and a healthy state look alike. John chose blue as the new default, used since 0.18.0. Green stays as a choice.
 - An accent already saved in `push.ini` should stay when the default changes. Someone who has never saved settings gets blue.
-- The Tuning chart never sets a colour, so its dots are the library's blue in every accent. **[Raven]**
+- The Tuning chart never sets a colour, so its dots are the library's blue in every accent. **[Raven]** Fixed in 0.18.0: the dots use the accent.
 
 ## Type
 
@@ -103,7 +103,7 @@ The pages use 15 sizes: 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 26, 28 a
 | Role | Today | Suggested **[Guess]** |
 | :--- | :--- | :--- |
 | Main reading (live FPS, last session) | 32 | 32 |
-| Page title, live game name | 28, but 26 on Tuning | 28 |
+| Page title, live game name | 28 (26 on Tuning until 0.18.0) | 28 |
 | Secondary reading (totals, temperatures, scores) | 22, 23, 24 | 24 |
 | Section heading, main name on a card | 17, 18, 20, 21 | 18 |
 | Card heading, game name | 14, 15, 16 | 16 |
@@ -111,7 +111,7 @@ The pages use 15 sizes: 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 26, 28 a
 | Supporting text, table values | 13 | 13 |
 | Labels, table headings, notes | 12 | 12 |
 
-The suggested column takes the app from 15 sizes to 7. It is a starting point for the new look. Moving today's sizes into shared values doesn't have to wait for it.
+The suggested column takes the app from 15 sizes to 7. Since 0.18.0 the compatibility layout's sizes, spacing and rounding are named values in `appearance.rs`, and 26 is gone.
 
 ## Spacing and layout
 
@@ -138,7 +138,7 @@ The suggested column takes the app from 15 sizes to 7. It is a starting point fo
 
 Suggested **[Guess]**: page margins of 28, 24, 28, 28 everywhere, 16 between blocks, and card padding of 16, or 20 for the main card on a page.
 
-Known problem: when the sidebar shrinks to icons, `ui.rs` hides every page label except Tuning's. From the code, "Tuning" stays visible and keeps the sidebar wider than it should be. This was not checked on screen.
+Known problem: when the sidebar shrinks to icons, `ui.rs` hides every page label except Tuning's. Fixed in 0.18.0.
 
 ## Rounding, outlines and depth
 
@@ -188,7 +188,7 @@ Suggested **[Guess]**: 4 for controls, 6 for artwork, 8 for cards inside a page 
 - Icons are drawn from a 24 grid with a 1.75 line, at 16, 18, 20, 22, 26 or 44.
 - The selected page has a tinted background and a 3 × 18 accent bar.
 - Button, field, switch, menu, scrollbar and focus drawing, their hover and pressed states, and their screen-reader names all come from Raven's Windows 11 style. **[Raven]** A replacement has to supply every one of these.
-- Ctrl+1 to Ctrl+3 follow the sidebar, but Ctrl+4 opens Settings and Ctrl+5 opens Tuning, the reverse of the order shown.
+- Ctrl+1 to Ctrl+3 follow the sidebar, but Ctrl+4 opens Settings and Ctrl+5 opens Tuning, the reverse of the order shown. In Glass, all five follow the bar.
 - Windows high contrast is not handled in the app's own code. How the window looks with it on is unknown. **[Guess]**
 
 ## Charts
