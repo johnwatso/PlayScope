@@ -86,6 +86,11 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(rows[1]["unclear"], "No finals.id round at this time")
         self.assertNotIn("round", rows[0])
 
+    def test_a_session_spanning_two_complete_rounds_is_ambiguous(self):
+        row = finals.pair([recording(self.t, 21)], [self.match])[0]
+        self.assertIn("More than one", row["unclear"])
+        self.assertNotIn("round", row)
+
     def test_arena_names_become_safe_paths(self):
         self.assertEqual(finals.slug("SYS$HORIZON"), "sys-horizon")
         self.assertEqual(finals.slug("NOZOMI/CITADEL"), "nozomi-citadel")
@@ -218,6 +223,10 @@ class PageTests(unittest.TestCase):
         first, second = page["rounds"]
         self.assertEqual((first["map"], first["mode"], first["res"], first["round_no"]), ("Kyoto", "QuickCash", "1920×1080", 1))
         self.assertEqual(page["matches"]["m1"]["server"]["city"], "Sydney")
+        self.assertEqual(first["round_timing"], {"version": 1, "id": "m1-0", "start": m["start"],
+                         "end": m["start"] + 600, "overlap": 1, "match": "m1", "mode": "QuickCash"})
+        self.assertNotEqual(first["start"], first["round_timing"]["start"])
+        self.assertNotIn("round_timing", second)
         self.assertIn("unclear", second)
 
     def test_the_windows_app_can_name_a_recording_by_its_round(self):

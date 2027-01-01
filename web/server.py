@@ -1451,6 +1451,11 @@ def finals_rounds(p) -> dict:
                "ping_estimated": bool(m.get("ping_estimated")),
                "res": f"{d['width']}×{d['height']}" if d.get("width") and d.get("height") else None}
         r, fm = row.get("round"), row.get("match")
+        if r and r["id"]:
+            # The PC session and the provider round have independent clocks.
+            out["round_timing"] = {"version": 1, "id": r["id"], "start": r["start"], "end": r["end"],
+                                   "overlap": row["overlap"], "match": fm["id"],
+                                   "mode": "Ranked" if (fm.get("kind") or "").lower() == "ranked" else fm["mode"]}
         if r and r["map"]:
             out.update(match=fm["id"], map=r["map"], arena=finals.slug(r["map"]), art=ARENAS.url(r["map"]), mode=r["mode"] or fm["mode"],
                        twist=(r["twists"] or [None])[0], round_no=row["number"])

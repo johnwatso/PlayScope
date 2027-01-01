@@ -133,15 +133,19 @@ def pair(recordings: list[dict], matches: list[dict]) -> list[dict]:
     for rec in recordings:
         lo = bisect.bisect_left(starts, rec["start"] - 4 * 3600)
         hi = bisect.bisect_left(starts, rec["end"])
-        best, share = None, 0.0
+        best, share, qualified = None, 0.0, 0
         for r, m in rounds[lo:hi]:
             overlap = min(rec["end"], r["end"]) - max(rec["start"], r["start"])
             if overlap > 0:
                 s = overlap / max(1, min(rec["end"] - rec["start"], r["end"] - r["start"]))
+                if s >= MIN_OVERLAP:
+                    qualified += 1
                 if s > share:
                     best, share = (r, m), s
         row = {"recording": rec}
-        if best and share >= MIN_OVERLAP:
+        if qualified > 1:
+            row["unclear"] = "More than one finals.id round overlaps this recording"
+        elif best and share >= MIN_OVERLAP:
             r, m = best
             row.update(round=r, match=m, number=m["rounds"].index(r) + 1, overlap=round(min(share, 1), 2))
         else:

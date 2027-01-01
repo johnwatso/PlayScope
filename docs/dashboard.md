@@ -144,6 +144,8 @@ The dashboard checks the key with finals.id, then reads your matches from this s
 
 Each recording is paired with the finals.id round it covers. The Windows app starts a new recording for each game server, which in THE FINALS is one round, so a Ranked match is three recordings. A recording gets an arena only when at least 80% of it, or of the round, overlaps that round. Anything else is listed as an unclear match. It still counts everywhere else in the dashboard, and **Hide unclear matches** leaves it out of this page. That choice is saved in the browser.
 
+Highlighter can use the dashboard’s `/api/finals` response to align video with these rounds. Each unambiguous pairing with a round ID includes `round_timing` version 1, with the Finals ID `id`, `match`, `mode`, UTC Unix seconds `start` and `end`, and the fraction `overlap` of the shorter interval. The outer times describe the PC session. Neither interval is a video timestamp. Sessions with multiple qualifying rounds stay unclear.
+
 - **Arenas** are sorted by average FPS, weighted by time played. **+13% vs avg** compares an arena with your average across every arena shown. Arenas with fewer than 3 rounds are marked **Not much data**. The badges are the resolutions you played there; **Unknown** means recordings from Windows apps that didn't save the resolution.
 - The mode buttons, resolution list and date range filter the whole page, and choosing an arena filters the matches table.
 - The matches table has the same columns as **Matches**. Open a Ranked match to see its rounds, and choose a date to open the recording.
