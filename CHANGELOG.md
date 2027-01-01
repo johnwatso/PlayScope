@@ -6,14 +6,19 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
-### 🎮 The Finals
+## 0.18.1 - 2027-01-01
 
-- The dashboard shares the exact Finals ID round and timing with Highlighter. Sessions that cover multiple rounds now show as unclear.
+PlayScope 0.18.1 helps Highlighter line up video with rounds in THE FINALS and fixes two cases where the Windows app switched to Classic unexpectedly.
+
+### 🎮 THE FINALS
+
+- The dashboard now shares the round ID and start and end times from finals.id with Highlighter. If more than one round meets the overlap threshold, the dashboard marks the recording as unclear and leaves out the timing.
 
 ### 🐛 Bug fixes
 
-- The Windows app no longer switches to the old sidebar just because a desktop automation tool is listening. If Windows rejects a blur effect, PlayScope now tries Glass with a solid background. The tray log explains when Classic is used.
+- The Windows app no longer switches to Classic just because a desktop automation tool is listening. If Windows rejects a blur effect, PlayScope now tries Glass with a solid background. Choose **Open log** from the tray menu to see why PlayScope started in Classic.
 - Start the Windows app with `--glass` to request Glass for one launch, or `--classic` to use the sidebar.
+- The Windows design guide now identifies the Tuning and sidebar issues fixed in 0.18.0.
 
 ## 0.18.0 - 2026-12-31
 
