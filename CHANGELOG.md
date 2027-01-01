@@ -6,6 +6,10 @@ Each version's section becomes its release notes on GitHub and in the Windows ap
 
 ## Unreleased
 
+### 🎮 The Finals
+
+- The dashboard shares the exact Finals ID round and timing with Highlighter. Sessions that cover multiple rounds now show as unclear.
+
 ### 🐛 Bug fixes
 
 - The Windows app no longer switches to the old sidebar just because a desktop automation tool is listening. If Windows rejects a blur effect, PlayScope now tries Glass with a solid background. The tray log explains when Classic is used.
